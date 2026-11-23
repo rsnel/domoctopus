@@ -1,3 +1,18 @@
 setserial /dev/ttyUSB_P1 closing_wait 50
 setserial /dev/ttyUSB_arduino closing_wait 50
 
+
+Building and testing
+--------------------
+
+make            builds domoctopus (needs libmosquitto, jansson, libev,
+                libmodbus, mariadb connector/c and libcurl)
+make check      unit tests for codec.c (COBS/fletcher16 of the arduino
+                link, CRC16 and field parsers of P1, big endian readers
+                of the SMA speedwire packets); needs no extra libraries
+make install    installs to /usr/local/bin and restarts the service,
+                the previous binary is kept for 'make restore'
+
+Options: -q (quiet, only warnings and errors), -h (help)
+
+Copy credentials_sample.h to credentials.h and fill in the passwords.

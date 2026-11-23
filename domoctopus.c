@@ -1673,8 +1673,10 @@ void send_packet(arduino_t *a) {
 
         //verbose_buffer("COBS encoded buffer", buf, len + 3);
 
-        write(a->fds->fd, buf, a->buffer_out_size + 3);
-        write(a->fds->fd, &delimiter, 1);
+        // a short write is handled by the retransmit on timeout
+        if (write(a->fds->fd, buf, a->buffer_out_size + 3) != a->buffer_out_size + 3 ||
+                        write(a->fds->fd, &delimiter, 1) != 1)
+                WARNING("short write to arduino: %s", strerror(errno));
 }
 
 int open_serial_port(const char *port) {
@@ -2251,7 +2253,7 @@ start:
 typedef struct parse_s {
         char *title, *search, *value, *better_value, after, before;
         int search_len, value_len, better_value_len, removedot;
-	int optional; /* field may be absent (1-phase meter, no gasmeter) */
+	int optional; /* field may be absent (L2 and L3 on a 1-phase meter) */
 	size_t offset;
 	int (*parse)(void*, const char*, size_t);
 } parse_t;
