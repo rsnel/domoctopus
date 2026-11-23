@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <strings.h>
 #include "sma.h"
 #include "verbose.h"
 
@@ -279,13 +280,33 @@ static const sma_translate_t sma_translate[] = {
         { "EndOfTagLst", 16777214 }
 };
 
-char *sma_tag(sma_tag_t i) {
+const char *sma_tag_name(uint32_t i) {
 	for (int j = 0; j < sizeof(sma_translate)/sizeof(*sma_translate); j++) {
 		const sma_translate_t *t = &sma_translate[j];
 		if (i == t->tag) return t->meaning;
 	}
 
+	return NULL;
+}
+
+char *sma_tag(sma_tag_t i) {
+	const char *name = sma_tag_name(i);
+
+	if (name) return (char*)name;
+
 	WARNING("unknown sma tag value %d", i);
 
 	return "UNKNOWN";
+}
+
+int sma_tag_lookup(const char *name, uint32_t *out) {
+	for (int j = 0; j < sizeof(sma_translate)/sizeof(*sma_translate); j++) {
+		const sma_translate_t *t = &sma_translate[j];
+		if (!strcasecmp(name, t->meaning)) {
+			*out = t->tag;
+			return 1;
+		}
+	}
+
+	return 0;
 }

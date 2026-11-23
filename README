@@ -13,6 +13,27 @@ make check      unit tests for codec.c (COBS/fletcher16 of the arduino
 make install    installs to /usr/local/bin and restarts the service,
                 the previous binary is kept for 'make restore'
 
+Writing to the SMA inverters (persistent modbus TCP connection each)
+--------------------------------------------------------------------
+
+mosquitto_pub -t domoctopus/<inverter>/modbus/<register> -m <value>
+
+<inverter> is sb40, si60, sb15left or sb15right. Only writable registers
+from the SMA modbus lists (modbus_regs.c) are accepted; the data type
+(U32, S32, ...), the scaling (FIX0..FIX4) and the allowed values come
+from those lists. Give values in the units of the documentation:
+
+  mosquitto_pub -t domoctopus/si60/modbus/40151 -m Act      (or 802, Active)
+  mosquitto_pub -t domoctopus/si60/modbus/40149 -m 13800    (W)
+  mosquitto_pub -t domoctopus/sb40/modbus/41255 -m 50.5     (%, FIX2)
+  mosquitto_pub -t domoctopus/si60/modbus/40541 -m 06:30    (time of day)
+
+NaN writes the 'no value' code of the data type. Retained commands are
+ignored. After a successful write, the value is published (retained) on
+domoctopus/<inverter>/modbus/<register>/state. Refused values are
+explained in the log. The connection status is on
+domoctopus/<inverter>/modbus_status.
+
 Options: -q (quiet, only warnings and errors), -h (help)
 
 Copy credentials_sample.h to credentials.h and fill in the passwords.

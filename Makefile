@@ -1,11 +1,11 @@
 CFLAGS=-Wall -I/usr/include/modbus -g
 LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
-.PHONY: all clean install restore check
+.PHONY: all clean install restore check regs
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h
 
 strenum_helper: strenum_helper.c strenum.c strenum.h verbose.c verbose.h
 
@@ -13,11 +13,22 @@ strenum_helper: strenum_helper.c strenum.c strenum.h verbose.c verbose.h
 test_codec: test_codec.c codec.c codec.h verbose.c verbose.h
 	$(CC) $(CFLAGS) -o $@ test_codec.c codec.c verbose.c -lpthread
 
-check: test_codec
+test_mbcmd: test_mbcmd.c mbcmd.c modbus_regs.c modbus_regs.h sma.c sma.h codec.h verbose.c verbose.h
+	$(CC) $(CFLAGS) -o $@ test_mbcmd.c mbcmd.c modbus_regs.c sma.c verbose.c -lpthread
+
+check: test_codec test_mbcmd
 	./test_codec
+	./test_mbcmd
+
+# regenerate the table of writable registers from SMA's HTML modbus
+# lists (after a firmware update), e.g.
+# make regs SB15=modbuslist_en-1vl.html SB40=Parameters_and_Measured_Values.html SI60=si60.html
+regs:
+	./gen_modbus_regs.py sb15=$(SB15) sb40=$(SB40) si60=$(SI60) > modbus_regs.c.new
+	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper test_codec
+	rm -f domoctopus strenum_helper test_codec test_mbcmd
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep

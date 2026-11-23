@@ -18,6 +18,8 @@
 #ifndef INCLUDE_DOMOCTOPUS_SMA_H
 #define INCLUDE_DOMOCTOPUS_SMA_H 1
 
+#include <stdint.h>
+
 typedef enum sma_tag_e {
 	SMA_Illegal = 0,
 	SMA_AbsOpTms = 22,
@@ -291,6 +293,12 @@ typedef enum sma_tag_e {
 } sma_tag_t;
 
 char *sma_tag(sma_tag_t i);
+
+/* NULL if unknown, no warning */
+const char *sma_tag_name(uint32_t);
+
+/* case insensitive lookup of a tag name, returns 1 if found */
+int sma_tag_lookup(const char*, uint32_t*);
 
 #endif /* INCLUDE_DOMOCTOPUS_SMA_H */
 

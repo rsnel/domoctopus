@@ -42,6 +42,7 @@
 #include "mq.h"
 #include "sma.h"
 #include "codec.h"
+#include "modbus_regs.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -135,6 +136,15 @@
 		.elt.key = a##_SENSOR, \
 		.priv = &data.vs[b], \
 		.handler = on_sensor \
+	}
+
+/* one wildcard subscription per inverter, the state topics have one
+ * level more and don't match */
+#define TOPICS_MODBUS(a) \
+	{ \
+		.elt.key = "domoctopus/" #a "/modbus/+", \
+		.priv = &data.a, \
+		.raw_handler = on_modbus_command \
 	}
 
 #define TOPICS_RADIATOR(a,b) \
@@ -389,13 +399,35 @@ typedef struct mangrid_s {
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
 	int reason;
-	modbus_t *mb_bat, *mb_front;
 } mangrid_t;
 
+/* a pending write to an SMA inverter over modbus TCP */
+typedef struct modbus_cmd_s {
+	struct modbus_cmd_s *next;
+	const mb_reg_t *reg;
+	int64_t raw;
+	int tries;
+	char canon[32];	/* published on the state topic after success */
+} modbus_cmd_t;
+
+/* persistent modbus TCP connection to one inverter, commands arrive
+ * on MQTT and are queued here, the modbus_io thread writes them */
 typedef struct modbus_io_s {
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
 	modbus_t *mb;
+
+	const char *host;
+	int unit_id;
+	const mb_model_t *model;
+
+	/* protected by mutex */
+	modbus_cmd_t *first, **last;
+
+	/* only used in the mqtt thread: cyclic write warning given */
+	uint8_t *warned;
+
+	char thread_name[24];
 } modbus_io_t;
 
 typedef struct emeter_s {
@@ -470,6 +502,7 @@ typedef struct phase_s {
 } phase_t;
 
 typedef struct inverter_s {
+        const char *name; /* used in topics: domoctopus/<name>/... */
         size_t target;
         const char *url;
         const char *data_topic;
@@ -522,6 +555,8 @@ typedef struct inverter_s {
         sma_tag_t grid_connection;
         sma_tag_t grid_status;
 	sma_tag_t digital_input;
+
+	modbus_io_t io;
 } inverter_t;
 
 typedef struct p1_data_s {
@@ -599,8 +634,10 @@ typedef struct data_s {
 } data_t;
 
 typedef struct topic_s {
-	shashtbl_elt_t elt;
+	shashtbl_elt_t elt; /* key may contain MQTT wildcards */
 	void (*handler)(data_t*, json_t *j, const char*, void*);
+	/* if set, called instead of handler with the payload as it is */
+	void (*raw_handler)(data_t*, const struct mosquitto_message*, void*);
 	void (*init)(data_t*, void*);
 	void *priv;
 	int oneshot;
@@ -1069,12 +1106,130 @@ void on_boiler(data_t *d, json_t *j, const char *topic, void *priv) {
 #endif
 }
 
+/* MQTT topics for modbus commands, per inverter:
+ *   domoctopus/<name>/modbus/<register>        command (not retained)
+ *   domoctopus/<name>/modbus/<register>/state  last value written (retained)
+ *   domoctopus/<name>/modbus_status            online/offline */
+#define MODBUS_TOPIC_FMT	"domoctopus/%s/modbus/%d"
+#define MODBUS_STATE_FMT	"domoctopus/%s/modbus/%d/state"
+#define MODBUS_STATUS_FMT	"domoctopus/%s/modbus_status"
+
+/* called with io->mutex held */
+static modbus_cmd_t *find_modbus_cmd(modbus_io_t *io, const mb_reg_t *reg) {
+	for (modbus_cmd_t *c = io->first; c; c = c->next)
+		if (c->reg == reg) return c;
+
+	return NULL;
+}
+
+static void queue_modbus_command(const char *name, modbus_io_t *io,
+		const mb_reg_t *reg, int64_t raw, const char *canon) {
+	modbus_cmd_t *c;
+
+	pthread_mutex_lock(&io->mutex);
+
+	// a setpoint that is still waiting is replaced, the inverter
+	// doesn't need to see the value we already know is outdated
+	if ((c = find_modbus_cmd(io, reg))) {
+		VERBOSE("%s: replacing pending value %s of register %d by %s",
+				name, c->canon, reg->addr, canon);
+	} else if ((c = calloc(1, sizeof(*c)))) {
+		c->reg = reg;
+		*io->last = c;
+		io->last = &c->next;
+	} else {
+		pthread_mutex_unlock(&io->mutex);
+		WARNING("unable to allocate memory for modbus command");
+		return;
+	}
+
+	c->raw = raw;
+	c->tries = 0;
+	snprintf(c->canon, sizeof(c->canon), "%s", canon);
+
+	pthread_cond_signal(&io->cond);
+	pthread_mutex_unlock(&io->mutex);
+}
+
+/* domoctopus/<name>/modbus/<register>, payload is the value in the
+ * units of the SMA documentation (13800 for 13800 W) or a tag
+ * (Act, 802 or Active) */
+void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	inverter_t *i = priv;
+	modbus_io_t *io = &i->io;
+	const char *slash = strrchr(msg->topic, '/'), *err;
+	const mb_reg_t *reg;
+	char payload[64], canon[32], *end;
+	int64_t raw;
+	long addr;
+
+	if (msg->retain) {
+		// a retained command would be executed again at every
+		// restart of domoctopus, that is probably not intended
+		WARNING("ignoring retained message on %s, publish commands "
+				"without retain flag", msg->topic);
+		return;
+	}
+
+	addr = strtol(slash + 1, &end, 10);
+	if (!slash[1] || *end) {
+		WARNING("%s: last level of topic must be a register number", msg->topic);
+		return;
+	}
+
+	if (!(reg = mb_find_reg(io->model, addr))) {
+		WARNING("%s: %ld is not a writable register of the %s", msg->topic,
+				addr, i->name);
+		return;
+	}
+
+	if (msg->payloadlen >= sizeof(payload)) {
+		WARNING("%s: payload too long", msg->topic);
+		return;
+	}
+	memcpy(payload, msg->payload, msg->payloadlen);
+	payload[msg->payloadlen] = '\0';
+
+	if ((err = mb_parse_value(reg, payload, &raw, canon, sizeof(canon)))) {
+		WARNING("%s: \"%s\" refused for %s%s%s: %s", msg->topic, payload,
+				reg->name, *reg->unit ? " in " : "", reg->unit, err);
+		return;
+	}
+
+	if (reg->flags&MB_CYCLIC) {
+		size_t index = reg - io->model->regs;
+		if (!io->warned) io->warned = calloc(io->model->no_regs, 1);
+		if (!io->warned || !io->warned[index]) {
+			WARNING("%s: SMA warns against writing %s (register %d) "
+					"cyclically, it is stored in flash memory; "
+					"this warning is given once", i->name,
+					reg->name, reg->addr);
+			if (io->warned) io->warned[index] = 1;
+		}
+	}
+
+	queue_modbus_command(i->name, io, reg, raw, canon);
+}
+
 #define SBAV41 0x01
 #define SIXH13 0x02
 #define SBVL40 0x04
 #define SMA_PV (SBAV41|SBVL40)
 #define SMA_BAT (SIXH13)
 #define SMA_ALL (SMA_PV|SMA_BAT)
+
+/* SMA inverters use modbus unit id 3 */
+#define MODBUS_IO_INIT(inv, h, mdl) \
+	.name = #inv, \
+	.io = { \
+		.mutex = PTHREAD_MUTEX_INITIALIZER, \
+		.cond = PTHREAD_COND_INITIALIZER, \
+		.host = h, \
+		.unit_id = 3, \
+		.model = &mb_model_##mdl, \
+		.first = NULL, \
+		.last = &data.inv.io.first \
+	}
 
 data_t data = {
 	.a = {
@@ -1209,24 +1364,28 @@ data_t data = {
 		.target = SBAV41,
 		.data_topic = "domoctopus/sb40/data",
 		.status_topic = "domoctopus/sb40/status",
+		MODBUS_IO_INIT(sb40, "sb40.sma.example.org", sb40),
 	},
 	.si60 = {
         	.url = "http://si60.sma.example.org",
         	.target = SIXH13,
         	.data_topic = "domoctopus/si60/data",
         	.status_topic = "domoctopus/si60/status",
+		MODBUS_IO_INIT(si60, "si60.sma.example.org", si60),
 	},
 	.sb15left = {
         	.url = "http://sb15links.sma.example.org",
         	.target = SBVL40,
         	.data_topic = "domoctopus/sb15left/data",
         	.status_topic = "domoctopus/sb15left/status",
+		MODBUS_IO_INIT(sb15left, "sb15links.sma.example.org", sb15),
 	},
 	.sb15right = {
         	.url = "http://sb15rechts.sma.example.org",
         	.target = SBVL40,
         	.data_topic = "domoctopus/sb15right/data",
         	.status_topic = "domoctopus/sb15right/status",
+		MODBUS_IO_INIT(sb15right, "sb15rechts.sma.example.org", sb15),
 	}
 };
 
@@ -1284,12 +1443,29 @@ topic_t topics_list[] = {
 	TOPICS_RADIATOR(KEUKEN, 2),
 	TOPICS_RADIATOR(VOORSLAAPKAMER, 3),
 	//TOPICS_RADIATOR(ACHTERSLAAPKAMER, 4),
+	TOPICS_MODBUS(sb40),
+	TOPICS_MODBUS(si60),
+	TOPICS_MODBUS(sb15left),
+	TOPICS_MODBUS(sb15right),
 };
+
+static void *match_wildcard(void *e, void *topic) {
+	topic_t *t = e;
+	bool result;
+
+	if (!strpbrk(t->elt.key, "+#")) return NULL;
+
+	if (mosquitto_topic_matches_sub(t->elt.key, topic, &result) != MOSQ_ERR_SUCCESS)
+		return NULL;
+
+	return result ? t : NULL;
+}
 
 void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *msg) {
 	data_t *d = arg;
 	pthread_mutex_lock(&d->mutex);
 	topic_t *t = shashtbl_search_elt_bykey(&d->topics, msg->topic);
+	if (!t) t = shashtbl_iterator(&d->topics, match_wildcard, msg->topic);
 	if (!t) {
 		// happens with a retained message on a oneshot topic that
 		// arrives right after we unsubscribed; returning without
@@ -1298,7 +1474,9 @@ void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *
 		pthread_mutex_unlock(&d->mutex);
 		return;
 	}
-	if (t->handler) {
+	if (t->raw_handler) {
+		(*t->raw_handler)(d, msg, t->priv);
+	} else if (t->handler) {
 		json_error_t error;
 		json_t *j = json_loadb(msg->payload, msg->payloadlen,
 				JSON_DECODE_ANY|JSON_REJECT_DUPLICATES, &error);
@@ -3035,80 +3213,201 @@ start:
 	VERBOSE("exiting mangrid loop");
 }
 
+/* the mangrid thread used to open its own modbus TCP connections to the
+ * si60 and sb40 here, only to read the serial numbers; the inverters
+ * are now reached through the persistent connections of the modbus_io
+ * threads (one per inverter, see below) and mangrid doesn't depend on
+ * modbus being available anymore */
 void *mangrid_thread(void *priv) {
 	data_t *d = priv;
-	mangrid_t *g = &d->g;
-	int backoff = 1;
 
 	verbose_set_thread_name("mangrid");
+
+	mangrid_loop(d);
+
+	return NULL;
+}
+
+#define MODBUS_TCP_PORT		"502"
+#define MODBUS_KEEPALIVE_S	60	/* read the serial number when idle */
+#define MODBUS_SMA_SERIAL	30057
+#define MODBUS_MAX_TRIES	2	/* a write fails twice: give up */
+
+/* returns 0 on success, 1 if the inverter rejected the value (no use
+ * trying again), -1 on a connection problem */
+static int modbus_io_write(inverter_t *i, modbus_cmd_t *c) {
+	modbus_io_t *io = &i->io;
+	const mb_reg_t *reg = c->reg;
+	uint16_t regs[4];
+	char topic[96];
+	int n = mb_encode(reg, c->raw, regs);
+
+	if (modbus_write_registers(io->mb, reg->addr, n, regs) == n) {
+		VERBOSE("%s: register %d (%s) := %s %s", i->name, reg->addr,
+				reg->name, c->canon, reg->unit);
+		snprintf(topic, sizeof(topic), MODBUS_STATE_FMT, i->name, reg->addr);
+		mq_publishf(data.m, topic, "%s", c->canon);
+		return 0;
+	}
+
+	if (errno >= EMBXILFUN && errno <= EMBXGTAR) {
+		WARNING("%s: inverter refused %s for register %d (%s): %s%s",
+				i->name, c->canon, reg->addr, reg->name,
+				modbus_strerror(errno), reg->flags&MB_GRIDGUARD ?
+				" (this parameter requires the SMA Grid Guard code)" : "");
+		return 1;
+	}
+
+	WARNING("%s: writing register %d: %s", i->name, reg->addr, modbus_strerror(errno));
+
+	return -1;
+}
+
+/* handles commands until the connection fails or shutdown, returns the
+ * number of successful operations */
+static int modbus_io_loop(inverter_t *i) {
+	modbus_io_t *io = &i->io;
+	struct timeval now;
+	struct timespec timeout;
+	int ok = 0;
+
+	pthread_mutex_lock(&io->mutex);
+
+	while (keep_running) {
+		modbus_cmd_t *c = io->first;
+
+		if (!c) {
+			gettimeofday(&now, NULL);
+			timeout.tv_sec = now.tv_sec + MODBUS_KEEPALIVE_S;
+			timeout.tv_nsec = now.tv_usec*1000;
+
+			int ret = pthread_cond_timedwait(&io->cond, &io->mutex, &timeout);
+
+			if (ret == ETIMEDOUT && keep_running && !io->first) {
+				uint32_t serial;
+
+				// detect a dead connection before we need it
+				pthread_mutex_unlock(&io->mutex);
+				if (mb_read_uint32(io->mb, &serial, MODBUS_SMA_SERIAL)) {
+					WARNING("%s: modbus keepalive failed", i->name);
+					return ok;
+				}
+				ok++;
+				pthread_mutex_lock(&io->mutex);
+			}
+			continue;
+		}
+
+		io->first = c->next;
+		if (!io->first) io->last = &io->first;
+		c->next = NULL;
+		pthread_mutex_unlock(&io->mutex);
+
+		int ret = modbus_io_write(i, c);
+
+		if (ret == -1) {
+			pthread_mutex_lock(&io->mutex);
+			if (++c->tries < MODBUS_MAX_TRIES && !find_modbus_cmd(io, c->reg)) {
+				// put it back in front, it is sent after reconnect
+				if (!(c->next = io->first)) io->last = &c->next;
+				io->first = c;
+			} else {
+				WARNING("%s: giving up on writing %s to register %d",
+						i->name, c->canon, c->reg->addr);
+				free(c);
+			}
+			pthread_mutex_unlock(&io->mutex);
+			return ok;
+		}
+
+		if (ret == 0) ok++;
+		free(c);
+
+		pthread_mutex_lock(&io->mutex);
+	}
+
+	pthread_mutex_unlock(&io->mutex);
+
+	return ok;
+}
+
+void *modbus_io_thread(void *priv) {
+	inverter_t *i = priv;
+	modbus_io_t *io = &i->io;
+	int backoff = 1; // exponential backoff in seconds
+	char status_topic[64], unique_id[64];
+	uint32_t serial;
+
+	snprintf(io->thread_name, sizeof(io->thread_name), "modbus_%s", i->name);
+	verbose_set_thread_name(io->thread_name);
+
+	snprintf(status_topic, sizeof(status_topic), MODBUS_STATUS_FMT, i->name);
+	snprintf(unique_id, sizeof(unique_id), "%s_modbus_status", i->name);
+
+	char config[128];
+	snprintf(config, sizeof(config), "homeassistant/sensor/%s/config", unique_id);
+	mq_publishj(data.m, config, "{ s: s+, s: s, s: s, s: s, s: O }",
+			"name", i->name, " modbus status",
+			"state_topic", status_topic,
+			"availability_topic", "domoctopus/status",
+			"unique_id", unique_id,
+			"device", data.device);
+
+	mq_publishf(data.m, status_topic, "offline");
 
 	goto start;
 
 	while (keep_running) {
-		interruptible_sleep(1000*backoff);
-                if (backoff < 64) backoff <<= 1;
-
+		if (interruptible_sleep(1000*backoff)) break;
+		if (backoff < 64) backoff <<= 1;
 start:
-		if ((g->mb_bat = modbus_new_tcp("192.168.1.3", 502)) == NULL) {
-			WARNING("initializing context for battery inverter: %s",
-					modbus_strerror(errno));
-			break;
+		if (!(io->mb = modbus_new_tcp_pi(io->host, MODBUS_TCP_PORT))) {
+			WARNING("modbus_new_tcp_pi(%s): %s, retry in %d seconds",
+					io->host, modbus_strerror(errno), backoff);
+			continue;
 		}
 
-		if ((g->mb_front = modbus_new_tcp("192.168.1.2", 502)) == NULL) {
-			WARNING("initializing context for front solar inverter: %s",
-					modbus_strerror(errno));
-			goto cleanup01;
+		if (modbus_set_slave(io->mb, io->unit_id) == -1 ||
+				modbus_set_response_timeout(io->mb, 3, 0) == -1 ||
+				modbus_connect(io->mb) == -1) {
+			WARNING("connecting to %s: %s, retry in %d seconds",
+					io->host, modbus_strerror(errno), backoff);
+			modbus_free(io->mb);
+			io->mb = NULL;
+			continue;
 		}
 
-		if (modbus_connect(g->mb_bat) == -1) {
-			WARNING("opening connection to battery inverter: %s",
-					modbus_strerror(errno));
-			goto cleanup02;
+		if (mb_read_uint32(io->mb, &serial, MODBUS_SMA_SERIAL)) {
+			WARNING("reading serial number of %s failed, retry in %d seconds",
+					io->host, backoff);
+		} else {
+			VERBOSE("connected to %s, serial number %u", io->host, serial);
+			mq_publishf(data.m, status_topic, "online");
+
+			// only reset the backoff if the connection was usable,
+			// otherwise an inverter that accepts and then drops
+			// connections would be hammered with new ones
+			if (modbus_io_loop(i) > 0) backoff = 1;
+
+			mq_publishf(data.m, status_topic, "offline");
 		}
 
-		if (modbus_connect(g->mb_front) == -1) {
-			WARNING("opening connection to front solar inverter: %s",
-					modbus_strerror(errno));
-			goto cleanup03;
-		}
-
-		if (modbus_set_slave(g->mb_bat, 3) == -1) {
-			WARNING("setting slave address to 3 on battery inverter: %s",
-					modbus_strerror(errno));
-			goto cleanup04;
-		}
-
-		if (modbus_set_slave(g->mb_front, 3) == -1) {
-			WARNING("setting slave address to 3 on front solar inverter: %s",
-					modbus_strerror(errno));
-			goto cleanup04;
-		}
-
-		uint32_t serial;
-		if (mb_read_uint32(g->mb_bat, &serial, 30057)) goto cleanup04;
-
-		VERBOSE("battery inverter serial: %u", serial);
-
-		if (mb_read_uint32(g->mb_front, &serial, 30057)) goto cleanup04;
-
-		VERBOSE("front solar inverter serial: %u", serial);
-
-		mangrid_loop(d);
-		VERBOSE("mangrid loop ended, do some cleanup");
-
-cleanup04:
-		VERBOSE("closing mb_front");
-		modbus_close(g->mb_front);
-cleanup03:
-		VERBOSE("closing mb_bat");
-		modbus_close(g->mb_bat);
-cleanup02:
-		VERBOSE("freeing mb_front and mb_bat");
-		modbus_free(g->mb_front);
-cleanup01:
-		modbus_free(g->mb_bat);
+		modbus_close(io->mb);
+		modbus_free(io->mb);
+		io->mb = NULL;
 	}
+
+	// drop what was not sent
+	pthread_mutex_lock(&io->mutex);
+	while (io->first) {
+		modbus_cmd_t *c = io->first;
+		io->first = c->next;
+		WARNING("%s: not sent because of shutdown: register %d := %s",
+				i->name, c->reg->addr, c->canon);
+		free(c);
+	}
+	io->last = &io->first;
+	pthread_mutex_unlock(&io->mutex);
 
 	return NULL;
 }
@@ -4487,6 +4786,8 @@ int main(int argc, char *argv[]) {
 	pthread_t si60;
 	pthread_t sb15left;
 	pthread_t sb15right;
+	inverter_t *modbus_inverters[] = { &data.sb40, &data.si60, &data.sb15left, &data.sb15right };
+	pthread_t modbus_io[ARRAY_SIZE(modbus_inverters)];
 	struct ev_loop *loop = EV_DEFAULT;
 	struct ev_timer warmtevraag_timer = { .data = &data };
 	struct ev_timer alive_timer = { .data = &data };
@@ -4626,6 +4927,9 @@ int main(int argc, char *argv[]) {
 
 	pthread_create(&sb15right, NULL, sb15right_thread, &data);
 
+	for (int i = 0; i < ARRAY_SIZE(modbus_inverters); i++)
+		pthread_create(&modbus_io[i], NULL, modbus_io_thread, modbus_inverters[i]);
+
 	ev_run(loop, 0);
 
 	// the signal handler for SIGINT en SIGTERM set keep_running to zero,
@@ -4645,6 +4949,12 @@ int main(int argc, char *argv[]) {
 	pthread_mutex_lock(&data.a.mutex);
 	pthread_cond_signal(&data.a.cond);
 	pthread_mutex_unlock(&data.a.mutex);
+
+	for (int i = 0; i < ARRAY_SIZE(modbus_inverters); i++) {
+		pthread_mutex_lock(&modbus_inverters[i]->io.mutex);
+		pthread_cond_signal(&modbus_inverters[i]->io.cond);
+		pthread_mutex_unlock(&modbus_inverters[i]->io.mutex);
+	}
 
 	VERBOSE("waiting on mqtt thread");
 	pthread_join(mqtt, NULL);
@@ -4694,6 +5004,13 @@ int main(int argc, char *argv[]) {
 	VERBOSE("waiting on si60 thread");
 	pthread_join(si60, NULL);
 	VERBOSE("si60 thread exited");
+
+	for (int i = 0; i < ARRAY_SIZE(modbus_inverters); i++) {
+		VERBOSE("waiting on modbus thread of %s", modbus_inverters[i]->name);
+		pthread_join(modbus_io[i], NULL);
+		free(modbus_inverters[i]->io.warned);
+	}
+	VERBOSE("modbus threads exited");
 
 	json_decref(data.device);
 
