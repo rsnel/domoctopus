@@ -1,0 +1,178 @@
+// domoctopus.jsonc - heating configuration (DESIGN, not read by domoctopus yet)
+//
+// JSON plus // comments: domoctopus strips the comments (outside strings)
+// and hands the rest to jansson, which is already a dependency, so the
+// file can be checked with json_unpack() formats like the rest of the code.
+//
+// Everything has an id (the key of its object). Things refer to each
+// other by id. Ids of rooms are used in the existing MQTT topics, so
+// domoctopus/radiator_<room>/... and the Home Assistant entities stay
+// the same as now.
+//
+// Values below marked TODO are unknown to me (new pumps, airco).
+{
+	// the heat source that everything hangs on
+	"boiler": {
+		"data_topic": "ems-esp/boiler_data",		// tapwateractive, heatingpump, heatingtemp
+		"heatingtemp_topic": "ems-esp/boiler/heatingtemp",
+		"min_supply_temp": 45,
+		"max_supply_temp": 70,				// default, overridable from HA (max_heatingtemp)
+
+		// the boiler only fires if the EMS thermostat asks for heat, domoctopus
+		// pushes its setpoint 2 degrees above/below the room temperature
+		"thermostat": {
+			"data_topic": "ems-esp/thermostat_data",
+			"temperature": "hc1.currtemp",
+			"setpoint": "hc1.seltemp",
+			"setpoint_topic": "ems-esp/thermostat/hc1/seltemp",
+			"nudge": 2.0
+		}
+	},
+
+	// floor heating pumps, each with its own zones (valves)
+	"pumps": {
+		"pump_beneden": {
+			"relay": { "topic": "/dingtian/relay1234/in/r5", "on": "ON", "off": "OFF" },
+			"state_topic": "/dingtian/relay1234/out/r5",
+			"max_supply_temp": 45,			// floor heating, never hotter
+			"only_when_boiler_heats": true,		// heatingpump && !tapwateractive
+			"zones": {
+				// normally_open valves: relay ON closes the zone
+				"zone_recreatiekamer": { "relay": { "topic": "/dingtian/relay1234/in/r1", "open": "OFF", "close": "ON" } },
+				"zone_logeerkamer":     { "relay": { "topic": "/dingtian/relay1234/in/r2", "open": "OFF", "close": "ON" } },
+				"zone_opslaghok":      { "relay": { "topic": "/dingtian/relay1234/in/r3", "open": "OFF", "close": "ON" } },
+				"zone_badkamer":       { "relay": { "topic": "/dingtian/relay1234/in/r4", "open": "OFF", "close": "ON" },
+				                         "max_supply_temp": 95 }	// as in the current code
+			}
+		},
+		"pump2": {						// TODO name, relay and zones
+			"relay": { "topic": "TODO", "on": "ON", "off": "OFF" },
+			"max_supply_temp": 45,
+			"only_when_boiler_heats": true,
+			"zones": {
+				"zone2_a": { "relay": { "topic": "TODO", "open": "OFF", "close": "ON" } },
+				"zone2_b": { "relay": { "topic": "TODO", "open": "OFF", "close": "ON" } }
+			}
+		},
+		"pump3": {						// TODO
+			"relay": { "topic": "TODO", "on": "ON", "off": "OFF" },
+			"max_supply_temp": 45,
+			"only_when_boiler_heats": true,
+			"zones": {
+				"zone3_a": { "relay": { "topic": "TODO", "open": "OFF", "close": "ON" } }
+			}
+		}
+	},
+
+	// zigbee thermostatic radiator valves
+	"radiators": {
+		"radiator_salon": {
+			"topic": "zigbee2mqtt/radiator_salon",
+			"set_topic": "zigbee2mqtt/radiator_salon/set",
+			"position": "position",				// 100 = fully open -> heat demand
+			"supply_temp": 95
+		},
+		"radiator_nerdkamer":      { "topic": "zigbee2mqtt/radiator_nerdkamer", "set_topic": "zigbee2mqtt/radiator_nerdkamer/set", "position": "position", "supply_temp": 95 },
+		"radiator_keuken":         { "topic": "zigbee2mqtt/radiator_keuken", "set_topic": "zigbee2mqtt/radiator_keuken/set", "position": "position", "supply_temp": 95 },
+		"radiator_voorslaapkamer": { "topic": "zigbee2mqtt/radiator_voorslaapkamer", "set_topic": "zigbee2mqtt/radiator_voorslaapkamer/set", "position": "position", "supply_temp": 95 }
+	},
+
+	// air conditioners used as heat pump; interface TODO (how is it on MQTT?)
+	"aircos": {
+		"airco_salon": {
+			"state_topic": "TODO",
+			"command_topic": "TODO",
+			"mode_payload": { "heat": "TODO", "off": "TODO" },
+			"setpoint_topic": "TODO",
+			"rated_heat_w": 3500,				// TODO from datasheet
+			// COP as function of outdoor temperature (datasheet), linear in between
+			"cop": [ [-7, 2.4], [2, 3.0], [7, 3.9], [12, 4.5] ]
+		}
+	},
+
+	// temperature sources; a sensor can live on a radiator or airco topic,
+	// then the topic of that device is used and only the path differs
+	"sensors": {
+		"sensor_salon":          { "topic": "zigbee2mqtt/sensor_salon", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_recreatiekamer": { "topic": "zigbee2mqtt/sensor_recreatiekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_logeerkamer":     { "topic": "zigbee2mqtt/sensor_logeerkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_opslaghok":      { "topic": "zigbee2mqtt/sensor_opslaghok", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_badkamer":       { "topic": "zigbee2mqtt/sensor_badkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_nerdkamer":      { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_keuken":         { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_voorslaapkamer": { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"radiator_salon_temp":   { "radiator": "radiator_salon", "temperature": "local_temperature" },
+		"thermostat_temp":       { "thermostat": true },	// boiler.thermostat.temperature
+		"airco_salon_temp":      { "airco": "airco_salon", "temperature": "TODO" }
+	},
+
+	// rooms tie it all together
+	"rooms": {
+		"salon": {
+			"name": "Salon",
+			// how the room temperature is derived from its sensors:
+			//   priority: first fresh sensor in this list (default)
+			//   median, mean: of all fresh sensors (weight per sensor for mean)
+			"combine": "priority",
+			"sensors": [
+				{ "sensor": "sensor_salon" },
+				{ "sensor": "thermostat_temp" },
+				{ "sensor": "radiator_salon_temp", "offset": -1.0 },	// TRV sits in the heat
+				{ "sensor": "airco_salon_temp", "offset": -1.5 }	// unit hangs high
+			],
+			"max_age": 900,					// seconds, older readings are ignored
+			"heat_sources": {
+				"radiators": [ "radiator_salon" ],
+				"aircos": [ "airco_salon" ]
+			},
+			"setpoint_step": 0.5
+		},
+		"recreatiekamer": { "name": "Recreatiekamer", "sensors": [ { "sensor": "sensor_recreatiekamer" } ], "heat_sources": { "zones": [ "zone_recreatiekamer" ] } },
+		"logeerkamer":     { "name": "Logeerkamer", "sensors": [ { "sensor": "sensor_logeerkamer" } ], "heat_sources": { "zones": [ "zone_logeerkamer" ] } },
+		"opslaghok":      { "name": "Opslaghok", "sensors": [ { "sensor": "sensor_opslaghok" } ], "heat_sources": { "zones": [ "zone_opslaghok" ] } },
+		"badkamer": {
+			"name": "Badkamer",
+			"sensors": [ { "sensor": "sensor_badkamer" } ],
+			"heat_sources": {
+				"zones": [ "zone_badkamer" ],
+				// extra outputs that follow the heat demand of the room
+				"relays": [ { "topic": "/dingtian/relay1234/in/r8", "on": "ON", "off": "OFF" } ]
+			}
+		},
+		"nerdkamer":      { "name": "Nerdkamer", "sensors": [ { "sensor": "sensor_nerdkamer" } ], "heat_sources": { "radiators": [ "radiator_nerdkamer" ] } },
+		"keuken":         { "name": "Keuken", "sensors": [ { "sensor": "sensor_keuken" } ], "heat_sources": { "radiators": [ "radiator_keuken" ] } },
+		"voorslaapkamer": { "name": "Voorslaapkamer", "sensors": [ { "sensor": "sensor_voorslaapkamer" } ], "heat_sources": { "radiators": [ "radiator_voorslaapkamer" ] } }
+	},
+
+	// FUTURE: choose between gas (boiler) and electricity (airco) per room
+	"heat_price": {
+		"enabled": false,
+
+		// cost of 1 kWh of heat:
+		//   gas:   gas_price / (kwh_per_m3 * boiler_efficiency)
+		//   airco: electricity_price / COP(outdoor temperature)
+		"gas": {
+			"price_topic": "TODO",				// EUR/m3, e.g. from HA
+			"price": "price",				// path in payload
+			"fallback_price": 1.40,				// TODO when topic is silent
+			"kwh_per_m3": 9.77,				// upper calorific value, NL gas
+			"boiler_efficiency": 0.95
+		},
+		"electricity": {
+			"price_topic": "TODO",				// EUR/kWh incl. taxes, dynamic contract
+			"price": "price",
+			"fallback_price": 0.30,
+			// while we export (grid power < 0, see domoctopus/mangrid/power) the
+			// marginal price of electricity is what we get for exporting it
+			"export_price_topic": "TODO",
+			"fallback_export_price": 0.05
+		},
+		"outdoor_temperature": { "topic": "ems-esp/boiler_data", "temperature": "outdoortemp" },
+
+		"hysteresis": 0.10,				// switch only if 10% cheaper
+		"min_switch_interval": 1800,			// seconds between switches
+		// floor heating is slow: never switch a room with floor heating to
+		// the airco only, let the airco boost on top of it
+		"keep_floor_heating": true
+	}
+}
