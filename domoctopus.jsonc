@@ -13,8 +13,8 @@
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {
-		"dingtian01": { "topic": "/dingtian/relay1234", "on": "ON", "off": "OFF" },
-		"dingtian02": { "topic": "/dingtian/TODO", "on": "ON", "off": "OFF" }
+		"dingtian01": { "topic": "/dingtian/relay1234" },
+		"dingtian02": { "topic": "/dingtian/relay5678" }	// TODO leading / like relay1234?
 	},
 
 	// the heat source that everything hangs on
@@ -38,36 +38,46 @@
 	// floor heating pumps, each with its own zones; a pump runs while one
 	// of its zones is open and the boiler heats (heatingpump && !tapwateractive)
 	//
-	// valve: "NO" (normally open, relay on closes it) or "NC" (normally
-	// closed, relay on opens it)
+	// supply_temp: boiler supply temperature requested while the zone (or
+	// radiator) asks for heat, the highest request wins
+	//
+	// All floor heating valves are NC. Still, the current code opens a
+	// dingtian01 zone with OFF and closes it with ON, and switches all zone
+	// relays OFF (= open) when the pump stops, so they must be wired through
+	// the NC contact of the relay. The payloads are therefore explicit.
 	"pumps": {
 		"pump_beneden": {
-			"relay": { "board": "dingtian01", "channel": 5 },
-			"max_supply_temp": 45,			// floor heating, never hotter
+			"relay": { "board": "dingtian01", "channel": 5, "on": "ON", "off": "OFF" },
+			"supply_temp": 45,
+			"zones_when_idle": "open",		// as now: all zone relays OFF
 			"zones": {
-				"zone_recreatiekamer": { "relay": { "board": "dingtian01", "channel": 1 }, "valve": "NO" },
-				"zone_logeerkamer":     { "relay": { "board": "dingtian01", "channel": 2 }, "valve": "NO" },
-				"zone_opslaghok":      { "relay": { "board": "dingtian01", "channel": 3 }, "valve": "NO" },
-				// the old badkamer, maxtemp 95 as in the current code
-				"zone_douchekamer":    { "relay": { "board": "dingtian01", "channel": 4 }, "valve": "NO",
-				                         "max_supply_temp": 95 }
+				"zone_recreatiekamer": { "relay": { "board": "dingtian01", "channel": 1, "open": "OFF", "close": "ON" } },
+				"zone_logeerkamer":     { "relay": { "board": "dingtian01", "channel": 2, "open": "OFF", "close": "ON" } },
+				"zone_opslaghok":      { "relay": { "board": "dingtian01", "channel": 3, "open": "OFF", "close": "ON" } },
+				// the old badkamer; the code asks 95 here, probably for the
+				// radiator that now has its own entry: 45 should do, TODO
+				"zone_douchekamer":    { "relay": { "board": "dingtian01", "channel": 4, "open": "OFF", "close": "ON" },
+				                         "supply_temp": 95 }
 			}
 		},
 		"pump_badkamer": {
-			"relay": { "board": "dingtian02", "channel": 3 },
-			"max_supply_temp": 45,
+			"relay": { "board": "dingtian02", "channel": 3, "on": "ON", "off": "OFF" },
+			"supply_temp": 45,
+			"zones_when_idle": "open",
 			"zones": {
-				"zone_badkamer":   { "relay": { "board": "dingtian02", "channel": 4 }, "valve": "NO" },	// TODO NO or NC?
-				"zone_sportkamer": { "relay": { "board": "dingtian02", "channel": 5 }, "valve": "NO" }	// TODO NO or NC?
+				// TODO wired like dingtian01 (NC contact, OFF opens)?
+				"zone_badkamer":   { "relay": { "board": "dingtian02", "channel": 4, "open": "OFF", "close": "ON" } },
+				"zone_sportkamer": { "relay": { "board": "dingtian02", "channel": 5, "open": "OFF", "close": "ON" } }
 			}
 		},
 		"pump_dakterras": {
-			"relay": { "board": "dingtian02", "channel": 6 },
-			"max_supply_temp": 45,
+			"relay": { "board": "dingtian02", "channel": 6, "on": "ON", "off": "OFF" },
+			"supply_temp": 45,
+			"zones_when_idle": "open",
 			"zones": {
-				"zone_dakterraskeuken": { "relay": { "board": "dingtian02", "channel": 7 }, "valve": "NO" },	// TODO NO or NC?
-				// not connected to a room: always kept closed, never opened
-				"zone_loop8":           { "relay": { "board": "dingtian02", "channel": 8 }, "valve": "NO",
+				"zone_dakterraskeuken": { "relay": { "board": "dingtian02", "channel": 7, "open": "OFF", "close": "ON" } },
+				// not connected to a room: always kept closed
+				"zone_loop8":           { "relay": { "board": "dingtian02", "channel": 8, "open": "OFF", "close": "ON" },
 				                          "disconnected": true }
 			}
 		}
@@ -87,24 +97,25 @@
 		"radiator_keuken":         { "type": "trv", "topic": "zigbee2mqtt/radiator_keuken", "set_topic": "zigbee2mqtt/radiator_keuken/set", "position": "position", "supply_temp": 95 },
 		"radiator_voorslaapkamer": { "type": "trv", "topic": "zigbee2mqtt/radiator_voorslaapkamer", "set_topic": "zigbee2mqtt/radiator_voorslaapkamer/set", "position": "position", "supply_temp": 95 },
 
-		// opened by domoctopus when the room asks for heat
-		"radiator_nc1": { "type": "valve", "relay": { "board": "dingtian02", "channel": 1 }, "valve": "NC", "supply_temp": 95 },	// TODO relay
-		"radiator_nc2": { "type": "valve", "relay": { "board": "dingtian02", "channel": 2 }, "valve": "NC", "supply_temp": 95 }	// TODO relay
+		// NC valves, opened (relay ON) when the room asks for heat; the
+		// douchekamer one is the r8 that the code now switches for the badkamer
+		"radiator_douchekamer": { "type": "valve", "relay": { "board": "dingtian01", "channel": 8, "open": "ON", "close": "OFF" }, "supply_temp": 95 },
+		"radiator_badkamer":    { "type": "valve", "relay": { "board": "dingtian02", "channel": 1, "open": "ON", "close": "OFF" }, "supply_temp": 95 }
 	},
 
 	// Daikin units with a Faikin ESP32 (github.com/revk/ESP32-Faikin):
-	//   state/<hostname>             JSON: online, inlet, outside, liquid, home, ...
-	//   command/<hostname>/control   JSON: power, mode (H/C/A/D/F), temp, target, env
+	//   state/<mqtt_name>             JSON: online, inlet, outside, liquid, home, ...
+	//   command/<mqtt_name>/control   JSON: power, mode (H/C/A/D/F), temp, target, env
 	// In "remote" control domoctopus sends the room temperature (env) and
 	// the band around the setpoint (target: [min, max]) every
 	// control_interval seconds; Faikin regulates the unit itself.
 	// "home" in the state is then our own env, the unit's sensor is "inlet".
 	"aircos": {
-		"airco_kelderhal":      { "type": "faikin", "hostname": "TODO-kelderhal" },
-		"airco_salon":          { "type": "faikin", "hostname": "TODO-salon" },
-		"airco_voorslaapkamer": { "type": "faikin", "hostname": "TODO-voorslaapkamer" },
-		"airco_sportkamer":     { "type": "faikin", "hostname": "TODO-sportkamer" },
-		"airco_zolder":         { "type": "faikin", "hostname": "TODO-zolder" }
+		"airco_kelderhal":      { "type": "faikin", "host": "kelder.daikin.iot.example.org", "mqtt_name": "kelder.daikin.iot" },
+		"airco_salon":          { "type": "faikin", "host": "salon.daikin.iot.example.org", "mqtt_name": "salon.daikin.iot" },
+		"airco_voorslaapkamer": { "type": "faikin", "host": "voorslaapkamer.daikin.iot.example.org", "mqtt_name": "voorslaapkamer.daikin.iot" },
+		"airco_sportkamer":     { "type": "faikin", "host": "sportkamer.daikin.iot.example.org", "mqtt_name": "sportkamer.daikin.iot" },
+		"airco_omvormers":      { "type": "faikin", "host": "omvormers.daikin.iot.example.org", "mqtt_name": "omvormers.daikin.iot" }
 	},
 
 	// defaults for every airco, overridable per airco
@@ -117,39 +128,44 @@
 		"cop": [ [-7, 2.4], [2, 3.0], [7, 3.9], [12, 4.5] ]
 	},
 
-	// temperature sources; a sensor can be on the topic of a radiator,
-	// airco or the thermostat, then only the path in the payload is given
-	"sensors": {
-		"sensor_salon":          { "topic": "zigbee2mqtt/sensor_salon", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_recreatiekamer": { "topic": "zigbee2mqtt/sensor_recreatiekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_logeerkamer":     { "topic": "zigbee2mqtt/sensor_logeerkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_opslaghok":      { "topic": "zigbee2mqtt/sensor_opslaghok", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		// TODO: this sensor was in the old badkamer, is it still there (douchekamer)?
-		"sensor_badkamer":       { "topic": "zigbee2mqtt/sensor_badkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_nerdkamer":      { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_keuken":         { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_voorslaapkamer": { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_new_badkamer":   { "topic": "TODO", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_sportkamer":     { "topic": "TODO", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_dakterraskeuken":{ "topic": "TODO", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+	// exhaust fans, ordinary MQTT switches; TODO names
+	"fans": {
+		"fan_badkamer":    { "command_topic": "TODO/fan_badkamer/set", "state_topic": "TODO/fan_badkamer", "on": "ON", "off": "OFF" },
+		"fan_douchekamer": { "command_topic": "TODO/fan_douchekamer/set", "state_topic": "TODO/fan_douchekamer", "on": "ON", "off": "OFF" }
+	},
 
-		"radiator_salon_temp":   { "radiator": "radiator_salon", "temperature": "local_temperature" },
+	// temperature (and humidity) sources; a sensor can be on the topic of a
+	// radiator, airco or the thermostat, then only the path is given
+	"sensors": {
+		"sensor_salon":           { "topic": "zigbee2mqtt/sensor_salon", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_recreatiekamer":  { "topic": "zigbee2mqtt/sensor_recreatiekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_logeerkamer":      { "topic": "zigbee2mqtt/sensor_logeerkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_opslaghok":       { "topic": "zigbee2mqtt/sensor_opslaghok", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_badkamer":        { "topic": "zigbee2mqtt/sensor_badkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_douchekamer":     { "topic": "zigbee2mqtt/sensor_douchekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },	// TODO spelling (doucekamer?)
+		"sensor_nerdkamer":       { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_keuken":          { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_voorslaapkamer":  { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_sportkamer":      { "topic": "zigbee2mqtt/sensor_sportkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },		// TODO name
+		"sensor_dakterraskeuken": { "topic": "zigbee2mqtt/sensor_dakterraskeuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },	// TODO name
+
+		"radiator_salon_temp":          { "radiator": "radiator_salon", "temperature": "local_temperature" },
 		"radiator_voorslaapkamer_temp": { "radiator": "radiator_voorslaapkamer", "temperature": "local_temperature" },
-		"thermostat_temp":       { "thermostat": true },	// boiler.thermostat.temperature
+		"thermostat_temp":              { "thermostat": true },	// boiler.thermostat.temperature
 
 		"airco_kelderhal_temp":      { "airco": "airco_kelderhal", "temperature": "inlet" },
 		"airco_salon_temp":          { "airco": "airco_salon", "temperature": "inlet" },
 		"airco_voorslaapkamer_temp": { "airco": "airco_voorslaapkamer", "temperature": "inlet" },
 		"airco_sportkamer_temp":     { "airco": "airco_sportkamer", "temperature": "inlet" },
-		"airco_zolder_temp":         { "airco": "airco_zolder", "temperature": "inlet" },
+		"airco_omvormers_temp":      { "airco": "airco_omvormers", "temperature": "inlet" },
 
 		// every outdoor unit measures the outside temperature
-		"outside_kelderhal": { "airco": "airco_kelderhal", "temperature": "outside" },
-		"outside_salon":     { "airco": "airco_salon", "temperature": "outside" },
-		"outside_sportkamer":{ "airco": "airco_sportkamer", "temperature": "outside" },
-		"outside_boiler":    { "topic": "ems-esp/boiler_data", "temperature": "outdoortemp" },	// TODO if there is a sensor
+		"outside_kelderhal":  { "airco": "airco_kelderhal", "temperature": "outside" },
+		"outside_salon":      { "airco": "airco_salon", "temperature": "outside" },
+		"outside_sportkamer": { "airco": "airco_sportkamer", "temperature": "outside" },
+		"outside_boiler":     { "topic": "ems-esp/boiler_data", "temperature": "outdoortemp" },	// TODO if there is a sensor
 
-		// for the zolder airco, published by domoctopus itself
+		// for the airco near the inverters, published by domoctopus itself
 		"si60_inverter_temp":    { "topic": "domoctopus/si60/data", "temperature": "inverter_temp" },
 		"si60_transformer_temp": { "topic": "domoctopus/si60/data", "temperature": "transformer_temp" }
 	},
@@ -161,6 +177,13 @@
 	//   median, mean: of all fresh readings
 	// offset: added to that sensor's reading (calibration, bad location)
 	// max_age: seconds, older readings don't count (default 900)
+	//
+	// humidity (optional): exhaust fans on when the relative humidity is
+	// above on_above, or rises more than on_rise points above the slow
+	// baseline (the median of the last baseline_window seconds), which
+	// catches a shower also in a damp season; off when below off_below and
+	// within off_rise of the baseline, but not before min_on, and never
+	// longer than max_on
 	"rooms": {
 		"salon": {
 			"name": "Salon",
@@ -188,17 +211,26 @@
 		},
 		"badkamer": {
 			"name": "Badkamer",
-			"sensors": [ { "sensor": "sensor_new_badkamer" } ],
-			"heat_sources": { "zones": [ "zone_badkamer" ] }
+			"sensors": [ { "sensor": "sensor_badkamer" } ],
+			"heat_sources": { "zones": [ "zone_badkamer" ], "radiators": [ "radiator_badkamer" ] },
+			"humidity": {
+				"sensors": [ "sensor_badkamer" ],
+				"fans": [ "fan_badkamer" ],
+				"on_above": 80, "off_below": 70,
+				"on_rise": 10, "off_rise": 5, "baseline_window": 86400,
+				"min_on": 300, "max_on": 3600
+			}
 		},
 		"douchekamer": {
-			"name": "Douchekamer",
-			"sensors": [ { "sensor": "sensor_badkamer" } ],
-			"heat_sources": {
-				"zones": [ "zone_douchekamer" ],
-				// outputs that follow the heat demand of the room (was tied to
-				// the old badkamer in the code: r8 on dingtian01)
-				"relays": [ { "board": "dingtian01", "channel": 8 } ]
+			"name": "Douchekamer",				// the old badkamer
+			"sensors": [ { "sensor": "sensor_douchekamer" } ],
+			"heat_sources": { "zones": [ "zone_douchekamer" ], "radiators": [ "radiator_douchekamer" ] },
+			"humidity": {
+				"sensors": [ "sensor_douchekamer" ],
+				"fans": [ "fan_douchekamer" ],
+				"on_above": 80, "off_below": 70,
+				"on_rise": 10, "off_rise": 5, "baseline_window": 86400,
+				"min_on": 300, "max_on": 3600
 			}
 		},
 		"dakterraskeuken": {
@@ -211,12 +243,13 @@
 			"sensors": [ { "sensor": "airco_kelderhal_temp" } ],
 			"heat_sources": { "aircos": [ "airco_kelderhal" ] }
 		},
-		"zolder": {
-			"name": "Zolder",
-			"sensors": [ { "sensor": "airco_zolder_temp" } ],
-			"heat_sources": { "aircos": [ "airco_zolder" ] },
-			// cooling for the inverters: start cooling when one of these is
-			// above 'above', stop when all are below 'below'; TODO thresholds
+		"omvormers": {
+			"name": "Omvormers",				// attic, across from the inverters
+			"sensors": [ { "sensor": "airco_omvormers_temp" } ],
+			"cooling_only": true,
+			"heat_sources": { "aircos": [ "airco_omvormers" ] },
+			// start cooling when one of these is above 'above', stop when all
+			// are below 'below'; TODO thresholds
 			"cool_for": {
 				"sensors": [ "si60_inverter_temp", "si60_transformer_temp" ],
 				"above": 50,
@@ -228,11 +261,7 @@
 		"logeerkamer":     { "name": "Logeerkamer", "sensors": [ { "sensor": "sensor_logeerkamer" } ], "heat_sources": { "zones": [ "zone_logeerkamer" ] } },
 		"opslaghok":      { "name": "Opslaghok", "sensors": [ { "sensor": "sensor_opslaghok" } ], "heat_sources": { "zones": [ "zone_opslaghok" ] } },
 		"nerdkamer":      { "name": "Nerdkamer", "sensors": [ { "sensor": "sensor_nerdkamer" } ], "heat_sources": { "radiators": [ "radiator_nerdkamer" ] } },
-		"keuken":         { "name": "Keuken", "sensors": [ { "sensor": "sensor_keuken" } ], "heat_sources": { "radiators": [ "radiator_keuken" ] } },
-
-		// TODO: rooms of the two radiators on NC valves
-		"TODO_room_nc1": { "name": "TODO", "sensors": [], "heat_sources": { "radiators": [ "radiator_nc1" ] } },
-		"TODO_room_nc2": { "name": "TODO", "sensors": [], "heat_sources": { "radiators": [ "radiator_nc2" ] } }
+		"keuken":         { "name": "Keuken", "sensors": [ { "sensor": "sensor_keuken" } ], "heat_sources": { "radiators": [ "radiator_keuken" ] } }
 	},
 
 	// FUTURE: choose between gas (boiler) and electricity (airco) per room
