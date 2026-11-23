@@ -127,10 +127,20 @@
 		"cop": [ [-7, 2.4], [2, 3.0], [7, 3.9], [12, 4.5] ]
 	},
 
-	// exhaust fans, ordinary MQTT switches; TODO names
+	// exhaust fans, zigbee2mqtt switches: the command is sent as payload
+	// on command_topic, the state is read from 'state' in the JSON on
+	// state_topic (so a fan switched by hand is noticed)
 	"fans": {
-		"fan_badkamer":    { "command_topic": "TODO/fan_badkamer/set", "state_topic": "TODO/fan_badkamer", "on": "ON", "off": "OFF" },
-		"fan_douchekamer": { "command_topic": "TODO/fan_douchekamer/set", "state_topic": "TODO/fan_douchekamer", "on": "ON", "off": "OFF" }
+		"fan_badkamer": {
+			"state_topic": "zigbee2mqtt/badkamerventilator", "state": "state",
+			"command_topic": "zigbee2mqtt/badkamerventilator/set",
+			"on": "{\"state\": \"ON\"}", "off": "{\"state\": \"OFF\"}"
+		},
+		"fan_douchekamer": {
+			"state_topic": "zigbee2mqtt/douchekamerventilator", "state": "state",
+			"command_topic": "zigbee2mqtt/douchekamerventilator/set",
+			"on": "{\"state\": \"ON\"}", "off": "{\"state\": \"OFF\"}"
+		}
 	},
 
 	// temperature (and humidity) sources; a sensor can be on the topic of a
@@ -145,7 +155,7 @@
 		"sensor_nerdkamer":       { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_keuken":          { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_voorslaapkamer":  { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_sportkamer":      { "topic": "zigbee2mqtt/sensor_sportkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },		// TODO name
+		"sensor_sportkamer":      { "topic": "zigbee2mqtt/sensor_sportkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_dakterraskeuken": { "topic": "zigbee2mqtt/sensor_dakterraskeuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },	// TODO name
 
 		"radiator_salon_temp":          { "radiator": "radiator_salon", "temperature": "local_temperature" },
