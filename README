@@ -1,0 +1,3 @@
+setserial /dev/ttyUSB_P1 closing_wait 50
+setserial /dev/ttyUSB_arduino closing_wait 50
+
