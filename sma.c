@@ -7,7 +7,7 @@ typedef struct sma_translate_s {
 	sma_tag_t tag;
 } sma_translate_t;
 
-sma_translate_t sma_translate[] = {
+static const sma_translate_t sma_translate[] = {
 	{ "Illegal", 0 },
         { "AbsOpTms", 22 },
         { "Adj", 27 },
@@ -281,7 +281,7 @@ sma_translate_t sma_translate[] = {
 
 char *sma_tag(sma_tag_t i) {
 	for (int j = 0; j < sizeof(sma_translate)/sizeof(*sma_translate); j++) {
-		sma_translate_t *t = &sma_translate[j];
+		const sma_translate_t *t = &sma_translate[j];
 		if (i == t->tag) return t->meaning;
 	}
 

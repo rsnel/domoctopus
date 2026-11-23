@@ -16,7 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #ifndef INCLUDE_DOMOCTOPUS_SMA_H
-#define INCLUDE_DOMOCTOPUS_SMAL_H 1
+#define INCLUDE_DOMOCTOPUS_SMA_H 1
 
 typedef enum sma_tag_e {
 	SMA_Illegal = 0,
@@ -30,6 +30,7 @@ typedef enum sma_tag_e {
 	SMA_GriFlt = 231,
 	SMA_GriOp = 235,
 	SMA_GriSwStt = 238,
+	SMA_InfoDerat = 261,
 	SMA_Inverter = 267,
 	SMA_Metering = 290,
 	SMA_Mpp = 295,

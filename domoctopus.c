@@ -32,6 +32,8 @@
 #include <mariadb/mysql.h>
 #include <mariadb/errmsg.h>
 #include <curl/curl.h>
+#include <ctype.h>
+#include <getopt.h>
 
 #include "credentials.h"
 #include "verbose.h"
@@ -39,6 +41,11 @@
 #include "shashtbl.h"
 #include "mq.h"
 #include "sma.h"
+#include "codec.h"
+
+/* above this current (in A) on any phase, the emeter and P1 threads
+ * signal the mangrid thread */
+#define OVERCURRENT_A			35
 
 //#define SETPOINT_STATE			"temperature_state"
 //#define SETPOINT_COMMAND		"temperature_command"
@@ -140,6 +147,9 @@
 pthread_mutex_t interruptible_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t interruptible_sleep_cond = PTHREAD_COND_INITIALIZER;
 
+static volatile sig_atomic_t keep_running = 1;
+static volatile sig_atomic_t p1_debug = 0;
+
 typedef struct common_value_info_s {
 	uint64_t expiry_ms;
 	int device_id;
@@ -177,7 +187,15 @@ int interruptible_sleep(int milliseconds) {
 	//VERBOSE("interruptile sleep called for %d.%09d seconds", seconds, nanos);
 
 	int ret = pthread_mutex_lock(&interruptible_sleep_mutex);
-	if (ret) FATAL("pthread_mutex_lock: %s", strerror(errno));
+	if (ret) FATAL("pthread_mutex_lock: %s", strerror(ret));
+
+	/* main() broadcasts the condition only once, at shutdown; a
+	 * thread that starts sleeping after that would otherwise sleep
+	 * the full duration (up to 64 seconds) */
+	if (!keep_running) {
+		pthread_mutex_unlock(&interruptible_sleep_mutex);
+		return 1;
+	}
 
 	ret = gettimeofday(&now, NULL);
 	if (ret) FATAL("gettimeofday: %s", strerror(errno));
@@ -191,21 +209,20 @@ int interruptible_sleep(int milliseconds) {
 	//VERBOSE("timeout %ld.%09ld", timeout.tv_sec, timeout.tv_nsec);
 	//VERBOSE("waiting with timeout");
 
+	/* also guard against spurious wakeups: only a wakeup while
+	 * keep_running == 0 counts as an interruption */
 	do {
 		ret_timedwait = pthread_cond_timedwait(&interruptible_sleep_cond, &interruptible_sleep_mutex, &timeout);
 		//VERBOSE("return code %d", ret_timedwait);
-	} while (ret_timedwait == EINTR);
+	} while (ret_timedwait == EINTR || (ret_timedwait == 0 && keep_running));
 
 	ret = pthread_mutex_unlock(&interruptible_sleep_mutex);
-	if (ret) FATAL("pthread_mutex_unlock: %s", strerror(errno));
+	if (ret) FATAL("pthread_mutex_unlock: %s", strerror(ret));
 
 	if (ret_timedwait == 0) return 1;
 	else if (ret_timedwait == ETIMEDOUT) return 0;
 	else FATAL("unknown error from pthread_cond_timedwait: %s", strerror(ret_timedwait));
 }
-
-static volatile sig_atomic_t keep_running = 1;
-static volatile sig_atomic_t p1_debug = 0;
 
 static void sig_handler(int s)
 {
@@ -303,6 +320,7 @@ typedef struct mysql_command_s {
 	void *priv;
 
 	int ret;
+	int done;
 
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
@@ -314,6 +332,7 @@ typedef struct mysql_s {
 	shashtbl_t stmts;
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
+	int stopped; /* set by mysql thread on exit, protected by mutex */
 } mysql_t;
 
 typedef struct version_s {
@@ -399,7 +418,7 @@ struct obis_info_s;
 
 typedef struct obis_rsp_info_s {
         int size;
-        void (*read)(void*, void*);
+        void (*read)(void*, const void*);
         int (*store)(struct obis_info_s*, void*);
         int (*print)(int (*)(void*, const char*, ...), void*, struct obis_info_s*);
 } obis_rsp_info_t;
@@ -506,7 +525,6 @@ typedef struct inverter_s {
 } inverter_t;
 
 typedef struct p1_data_s {
-	pthread_t mutex;
 	int valid;
 	char elec_id[18];
 	time_t elec_time;
@@ -550,8 +568,10 @@ typedef struct data_s {
 	shashtbl_t topics;
 	struct mosquitto *m;
 
-	vloerverwarming_t vs[9];
-	radiator_t rs[5];
+	/* vs[0..3] are floor heating zones (relay1234 r1..r4), vs[4..7]
+	 * are controlled through the zigbee radiator valves in rs[0..3] */
+	vloerverwarming_t vs[8];
+	radiator_t rs[4];
 
 	/* boiler */
 	int pump_active_for_heating;
@@ -567,7 +587,8 @@ typedef struct data_s {
 	double setpoint;
 	bool valid;
 
-	bool on;
+	/* int, not bool, because json_unpack("i") writes an int */
+	int on;
 
 	emeter_t e;
 	mangrid_t g;
@@ -648,7 +669,7 @@ void warmtevraag(data_t *d) {
 	bool vraag = false;
 	double requested_heatingtemp = d->min_heatingtemp;
 	//VERBOSE("max_heatingtemp=%.1f (%s)", d->max_heatingtemp, d->max_heatingtemp_valid?"valid":"invalid");
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < ARRAY_SIZE(d->vs); i++) {
 		vloerverwarming_t *v = &d->vs[i];
 		VERBOSE("vloerverwarming %s set %3.1f (%s) current %4.2f (%s), mode: %s", v->area, v->setpoint, v->setpoint_valid?"valid":"invalid", v->temp, v->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, v->mode));
 		if (v->temp_valid && v->setpoint_valid) {
@@ -671,7 +692,7 @@ void warmtevraag(data_t *d) {
 
 		}
 	}
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < ARRAY_SIZE(d->rs); i++) {
 		radiator_t *r = &d->rs[i];
 		VERBOSE("radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f force=%s (%s)", r->area, r->position, r->setpoint, r->temp, strenum_to_string(&ocn, r->force), r->valid?"valid":"invalid");
 		if (r->valid && r->position == 100) {
@@ -896,18 +917,25 @@ int do_mysql_query(data_t *d, MYSQL_BIND *bind_result, const char *query, MYSQL_
 		.priv = d,
 		.mutex = PTHREAD_MUTEX_INITIALIZER,
                 .cond = PTHREAD_COND_INITIALIZER,
-		.ret = 0
+		.ret = -1,
+		.done = 0
 	};
 
-	if (!keep_running) return 0;
+	if (!keep_running) return -1;
 
 	pthread_mutex_lock(&c.mutex);
 	pthread_mutex_lock(&d->sql.mutex);
+	if (d->sql.stopped) {
+		// the mysql thread is gone, nobody would ever answer
+		pthread_mutex_unlock(&d->sql.mutex);
+		pthread_mutex_unlock(&c.mutex);
+		return -1;
+	}
 	*d->sql.last = &c;
 	d->sql.last = &c.next;
 	pthread_cond_signal(&d->sql.cond);
 	pthread_mutex_unlock(&d->sql.mutex);
-	pthread_cond_wait(&c.cond, &c.mutex);
+	while (!c.done) pthread_cond_wait(&c.cond, &c.mutex);
 	pthread_mutex_unlock(&c.mutex);
 
 	return c.ret;
@@ -916,7 +944,11 @@ int do_mysql_query(data_t *d, MYSQL_BIND *bind_result, const char *query, MYSQL_
 void queue_arduino_command(data_t *d, void (*callback)(arduino_command_t*), int cmdlen, ...) {
 	va_list ap;
 
-	arduino_command_t *c = calloc(1, sizeof(*c));
+	arduino_command_t *c;
+
+	assert(cmdlen >= 0 && cmdlen <= sizeof(c->buffer_out));
+
+	c = calloc(1, sizeof(*c));
 
 	if (!c) {
 		WARNING("unable to allocate memory for arduino command");
@@ -1259,7 +1291,11 @@ void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *
 	pthread_mutex_lock(&d->mutex);
 	topic_t *t = shashtbl_search_elt_bykey(&d->topics, msg->topic);
 	if (!t) {
+		// happens with a retained message on a oneshot topic that
+		// arrives right after we unsubscribed; returning without
+		// unlocking would deadlock the whole daemon
 		WARNING("message received on %s while not subscribed", msg->topic);
+		pthread_mutex_unlock(&d->mutex);
 		return;
 	}
 	if (t->handler) {
@@ -1491,6 +1527,10 @@ void on_connect(struct mosquitto *m, void *priv, int rc) {
 	pthread_mutex_unlock(&d->mutex);
 }
 
+/* consecutive read failures before the UPS modbus link is reopened,
+ * was effectively 1 (the code had 4 commented out) */
+#define MODBUS_MAX_READ_FAIL 1
+
 void *modbus_thread(void *priv) {
 	data_t *d = priv;
 	int backoff = 1; // exponential backoff in seconds
@@ -1530,7 +1570,7 @@ void *modbus_thread(void *priv) {
 	goto start;
 
 	while (keep_running) {
-		sleep(backoff);
+		if (interruptible_sleep(1000*backoff)) break;
 		if (backoff < 64) backoff <<= 1;
 start:
 
@@ -1555,6 +1595,7 @@ start:
         	}
 
 		VERBOSE("modbus connected ttyUSB_modbus");
+		read_fail = 0;
 		mq_publishf(d->m, "domoctopus/modbus_ups/connected", "yes");
 
 		while (keep_running) {
@@ -1562,14 +1603,14 @@ start:
 
 			if (ret < 0) {
 				read_fail++;
-				if (read_fail >= 1 /*4*/) {
+				if (read_fail >= MODBUS_MAX_READ_FAIL) {
 					WARNING("modbus_read_input_registers(): %s, "
 							"attempting reconnect in %d seconds",
 							modbus_strerror(errno), backoff);
 					break;
 				} else WARNING("modbus_read_input_registers(): %s, reconnect after "
-						"%d more consecutive read failues",
-						modbus_strerror(errno), 4 - read_fail);
+						"%d more consecutive read failures",
+						modbus_strerror(errno), MODBUS_MAX_READ_FAIL - read_fail);
 			} else {
 				mq_publishf(d->m, "domoctopus/modbus_ups/status", "online");
 
@@ -1587,7 +1628,7 @@ start:
 						state[5]+state[6]*65536, state[7]*.1,
 						state[8]*0.01);
 			}
-			sleep(1);
+			if (interruptible_sleep(1000)) break;
 		}
 
 		mq_publishf(d->m, "domoctopus/modbus_ups/status", "offline");
@@ -1597,66 +1638,6 @@ start:
 	}
 
 	return NULL;
-}
-
-uint16_t fletcher16_calc(uint8_t *buf, size_t len) {
-        uint16_t sum1 = 0, sum2 = 0;
-        assert((len > 0 && buf != NULL) || len == 0);
-
-        for (int i = 0; i < len; i++) {
-                sum1 = (sum1 + buf[i])%255;
-                sum2 = (sum2 + sum1)%255;
-        }
-
-        return (sum2<<8)|sum1;
-}
-
-int fletcher16_check(uint8_t *buf, size_t len) {
-	return *((uint16_t*)(buf + len)) == fletcher16_calc(buf, len);
-}
-
-// len <= 253 because we use the simplified algorithm (251 bytes + 2bytes
-// checksum should be long enough for our purposes)
-// buf must be 1 byte longer than the message it contains
-// to accommodate one byte for COBS encoding
-void inplace_COBS_encode(unsigned char *buf, size_t len) {
-        unsigned char ctr = 1;
-	assert(len <= 253);
-
-        // we go through the buffer from back to front
-        while (len--) {
-                unsigned char next = buf[len];
-                if (buf[len] == 0x00) {
-                        next = ctr;
-                        ctr = 0;
-                }
-                ctr++;
-                buf[len+1] = next;
-        }
-        buf[0] = ctr;
-}
-
-// len is the length BEFORE decoding
-int inplace_COBS_decode(unsigned char *buf, size_t len) {
-        unsigned char run;
-
-        while (len) {
-                run = *buf;
-                //VERBOSE("Considering prefix %02x", run);
-                //VERBOSE("run=%u len=%ld\n", run, len);
-                if (run > len) return -1; // framing error
-                len -= run;
-                while (--run > 0) {
-                        //VERBOSE("shift through %02x", *(buf+1));
-                        *buf = *(buf+1);
-                        if (*buf == 0) FATAL("illegal byte (0) in packet");
-                        buf++;
-                }
-                *(buf++) = 0;
-        }
-
-        return 0; //ok
-
 }
 
 //void send_packet(int fd, unsigned char *smallbuffer, size_t len) {
@@ -1683,7 +1664,8 @@ void send_packet(arduino_t *a) {
 
         //verbose_buffer("only_buffer", buf, len);
 
-        *((uint16_t*)(buf + a->buffer_out_size)) = fletcher16_calc(buf, a->buffer_out_size);
+        uint16_t sum = fletcher16_calc(buf, a->buffer_out_size);
+        memcpy(buf + a->buffer_out_size, &sum, sizeof(sum));
 
         //verbose_buffer("buffer with checksum", buf, len + 2);
 
@@ -1791,6 +1773,7 @@ int arduino_in(arduino_t *a) {
 								//else verbose_buffer("arduino (E) <", a->buffer_in + 1, a->buffer_in_size - 1);
 								return 0;
 							} else WARNING("expected EVEN, didn't get it");
+							break;
 						case ODD:
 							if (a->buffer_in_size > 0 &&
 									a->buffer_in[0] == 0x55) {
@@ -1799,12 +1782,13 @@ int arduino_in(arduino_t *a) {
 								//else verbose_buffer("arduino (O) <", a->buffer_in + 1, a->buffer_in_size - 1);
 								return 0;
 							} else WARNING("expected ODD, didn't get it");
+							break;
 						default:
 							WARNING("impossible expect");
 					}
 				} else WARNING("checksum failed");
 			} else WARNING("invalid COBS encoding encountered in packet");
-		} else WARNING("packet received with raw length <= 3, impossible");
+		} else WARNING("packet received with raw length < 3, impossible");
 		a->buffer_in_size = 0;
 	} else {
 		if (a->buffer_in_size == ARDUINO_MAX_IN_PACKET_SIZE) {
@@ -1827,8 +1811,8 @@ void arduino_loop(data_t *d) {
 
 	assert(a->expect == EVEN);
 
-	// loop until error
-	while (1) {
+	// loop until error or shutdown
+	while (keep_running) {
 		arduino_command_t *c;
 
 		pthread_mutex_lock(&a->mutex);
@@ -1841,6 +1825,11 @@ void arduino_loop(data_t *d) {
 			timeout.tv_nsec = now.tv_usec*1000;
 
 			ret = pthread_cond_timedwait(&a->cond, &a->mutex, &timeout);
+
+			if (!keep_running) {
+				pthread_mutex_unlock(&a->mutex);
+				return;
+			}
 
 			if (ret == ETIMEDOUT) {
 				//VERBOSE("timeout occured, attempt to send PING");
@@ -1944,12 +1933,19 @@ void mysql_loop(data_t *d) {
 
 				if (!(stmt->stmt = mysql_stmt_init(m->mysql))) {
 					WARNING("mysql_stmt_init(): %s", mysql_error(d->sql.mysql));
+					// don't keep a cache entry without statement
+					shashtbl_del_elt(&m->stmts, stmt);
+					stmt = NULL;
 					goto end;
 				}
 
 				if (mysql_stmt_prepare(stmt->stmt, c->query, strlen(c->query))) {
 					WARNING("mysql_stmt_prepare(\"%s\"): %s", c->query, mysql_stmt_error(stmt->stmt));
-						goto end;
+					// remove it, otherwise every later request with this
+					// query would execute an unprepared statement
+					shashtbl_del_elt(&m->stmts, stmt);
+					stmt = NULL;
+					goto end;
 				}
 
 				stmt->field_count = mysql_stmt_field_count(stmt->stmt);
@@ -1968,8 +1964,8 @@ void mysql_loop(data_t *d) {
 				goto end;
 			}
 
-			if (c->bind_result) { 
-				if (stmt->field_count == 0) BUG("impossibke");
+			if (c->bind_result) {
+				if (stmt->field_count == 0) BUG("query with bind_result returns no fields: %s", c->query);
 
 				if (mysql_stmt_bind_result(stmt->stmt, c->bind_result)) {
 					WARNING("mysql_stmt_bind_result: %s", mysql_stmt_error(stmt->stmt));
@@ -1989,13 +1985,14 @@ void mysql_loop(data_t *d) {
 					//VERBOSE("got data, check that there is no more data");
 					if (mysql_stmt_fetch(stmt->stmt) != MYSQL_NO_DATA) {
 						WARNING("weird, too much data returned");
+						c->ret = -1;
 						goto end;
 					}
 				}
 				c->ret = 0; // no error
 
 			} else {
-				if (stmt->field_count != 0) BUG("impossibke");
+				if (stmt->field_count != 0) BUG("query without bind_result returns fields: %s", c->query);
 				c->ret = mysql_stmt_insert_id(stmt->stmt);
 				// FIXME: should return affected rows in case of UPDATE
                                 //VERBOSE("query does not return data, return last insert id %d", c->ret);
@@ -2004,10 +2001,14 @@ void mysql_loop(data_t *d) {
 
 
 end:
+			// don't leave unread rows behind, they cause
+			// 'commands out of sync' on the next execute
+			if (stmt && stmt->field_count) mysql_stmt_free_result(stmt->stmt);
 			requests++;
 			pthread_mutex_lock(&m->mutex);
 			m->first = c->next;
 			pthread_mutex_lock(&c->mutex);
+			c->done = 1;
 			pthread_cond_signal(&c->cond);
 			pthread_mutex_unlock(&c->mutex);
 		}
@@ -2046,7 +2047,7 @@ end:
 }
 
 void free_stmt(void *s) {
-	if (mysql_stmt_close(((stmt_t*)s)->stmt))
+	if (((stmt_t*)s)->stmt && mysql_stmt_close(((stmt_t*)s)->stmt))
 		WARNING("mysql_statement_close: error");
 
 	free(s);
@@ -2087,12 +2088,33 @@ void *mysql_thread(void *priv) {
 		mysql_loop(d);
 		VERBOSE("exiting mysql_loop");
 
+		// prepared statements don't survive a reconnect, without
+		// this every query fails after the first lost connection
+		shashtbl_empty(&m->stmts);
+
 		mq_publishf(d->m, "domoctopus/mysql/status", "disconnected");
 	}
 
-	mysql_close(m->mysql);
+	// let do_mysql_query() fail from now on and release the threads
+	// that are still waiting for an answer, otherwise they (and
+	// therefore pthread_join() in main) would wait forever
+	pthread_mutex_lock(&m->mutex);
+	m->stopped = 1;
+	while (m->first) {
+		mysql_command_t *c = m->first;
+		m->first = c->next;
+		pthread_mutex_lock(&c->mutex);
+		c->ret = -1;
+		c->done = 1;
+		pthread_cond_signal(&c->cond);
+		pthread_mutex_unlock(&c->mutex);
+	}
+	m->last = &m->first;
+	pthread_mutex_unlock(&m->mutex);
 
 	shashtbl_free(&m->stmts);
+
+	if (m->mysql) mysql_close(m->mysql);
 
 	return NULL;
 }
@@ -2156,7 +2178,7 @@ void *arduino_thread(void *priv) {
 	goto start;
 
 	while (keep_running) {
-		sleep(backoff);
+		if (interruptible_sleep(1000*backoff)) break;
 		if (backoff < 64) backoff <<= 1;
 start:
 
@@ -2226,143 +2248,10 @@ start:
 
 #define MAX_SIZE        65536
 
-static int parse_dec_char(int *out, char in) {
-	if (in >= '0' && in <= '9') {
-		*out = in - '0';
-	} else {
-		WARNING("impossible decimal digit %c, sbould be 0-9", in);
-		return -1;
-	}
-
-	return 0;
-}
-
-static int parse_hex_char(int *out, char in) {
-	if (in >= '0' && in <= '9') {
-		*out = in - '0';
-	} else if (in >= 'A' && in <= 'F') {
-		*out = in - 'A' + 10;
-	} else if (in >= 'a' && in <= 'f') {
-		*out = in - 'a' + 10;
-	} else {
-		WARNING("impossible hex digit %c, sbould be 0-9, A-F or a-f", in);
-		return -1;
-	}
-
-	return 0;
-}
-
-static int parse_id(void *o, const char *in, size_t in_size) {
-	char *out = o;
-	if (in[in_size] != 0) BUG("last character of null terminated string must be 0");
-	if (in_size != 34) {
-		WARNING("unexpected in_size of %lu, should be 34", in_size);
-		return -1;
-	}
-	if (in_size%2) BUG("this is impossible");
-	//VERBOSE("parsing %s or size %lu", in, in_size);
-	int i;
-	for (i = 0; i < in_size/2; i++) {
-		int high, low;
-		if (parse_hex_char(&high, in[i<<1])) return -1;
-		if (parse_hex_char(&low, in[(i<<1)+1])) return -1;
-		//VERBOSE("got low=%d, high=%d", low, high);
-		out[i] = (high<<4) + low;
-		if (!isprint(out[i])) {
-			WARNING("unprintable character code=%02x in meter ID", out[i]);
-			return -1;
-		}
-	}
-
-	if (i != 17) BUG("this is impossible");
-
-	out[i] = '\0';
-	//VERBOSE("got id=%s", out);
-
-	return 0;
-}
-
-static int parse_time(void *o, const char *in, size_t in_size) {
-	//VERBOSE("parsing time %s", in);
-	struct tm tm = { };
-	time_t *t = o;
-	int high, low;
-	if (in_size != 13) {
-		WARNING("unexpected length of P1 time %lu, expected length 13", in_size);
-		return -1;
-	}
-
-	if (parse_dec_char(&high, *in++)) return -1;
-	if (parse_dec_char(&low, *in++)) return -1;
-	tm.tm_year = 100 + high*10 + low;
-
-	if (parse_dec_char(&high, *in++)) return -1;
-	if (parse_dec_char(&low, *in++)) return -1;
-	tm.tm_mon = high*10 + low - 1;
-
-	if (parse_dec_char(&high, *in++)) return -1;
-	if (parse_dec_char(&low, *in++)) return -1;
-	tm.tm_mday = high*10 + low;
-
-	if (parse_dec_char(&high, *in++)) return -1;
-	if (parse_dec_char(&low, *in++)) return -1;
-	tm.tm_hour = high*10 + low;
-
-	if (parse_dec_char(&high, *in++)) return -1;
-	if (parse_dec_char(&low, *in++)) return -1;
-	tm.tm_min = high*10 + low;
-
-	if (parse_dec_char(&high, *in++)) return -1;
-	if (parse_dec_char(&low, *in++)) return -1;
-	tm.tm_sec = high*10 + low;
-
-	if (*in == 'S') {
-		tm.tm_isdst = 1;
-	} else if (*in == 'W') {
-		tm.tm_isdst = 0;
-	} else {
-		WARNING("time field of P1 meter should end with S or W");
-		return -1;
-	}
-
-	*t = mktime(&tm);
-
-	if (*t < 0) {
-		WARNING("error parsing time: %s", strerror(errno));
-		return -1;
-	}
-
-	return 0;
-}
-
-static int parse_num(void *o, const char *in, size_t in_size) {
-	double *d = o;
-	char *endptr;
-	if (in[in_size] != 0) BUG("last character of null terminated string must be 0");
-
-	*d = strtod(in, &endptr);
-	if (*d == 0 && endptr == in) {
-		WARNING("no conversion occured, invalid input data");
-		return -1;
-	}
-	if (errno == ERANGE) {
-		WARNING("underflow or overflow while converting input to double");
-		return -1;
-	}
-
-	if (*endptr) {
-		WARNING("contents of endptr expected to be 0 after conversion to double");
-		return -1;
-	}
-
-	//VERBOSE("found %lf, endptr=%02x", *d, *endptr);
-
-	return 0;
-}
-
 typedef struct parse_s {
         char *title, *search, *value, *better_value, after, before;
         int search_len, value_len, better_value_len, removedot;
+	int optional; /* field may be absent (1-phase meter, no gasmeter) */
 	size_t offset;
 	int (*parse)(void*, const char*, size_t);
 } parse_t;
@@ -2373,42 +2262,42 @@ parse_t parse[] = {
                 .search = "0-0:96.1.1",
 		.after = ')',
 		.before = '(',
-		.parse = parse_id,
+		.parse = p1_parse_id,
 		.offset = offsetof(p1_data_t, elec_id)
         }, {
                 .title = "elec_timestamp",
                 .search = "0-0:1.0.0",
 		.after = ')',
 		.before = '(',
-		.parse = parse_time,
+		.parse = p1_parse_time,
 		.offset = offsetof(p1_data_t, elec_time)
         }, {
                 .title = "elec_in_1",
                 .search = "1-0:1.8.1",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, energy_in_1)
         }, {
                 .title = "elec_in_2",
                 .search = "1-0:1.8.2",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, energy_in_2)
         }, {
                 .title = "elec_out_1",
                 .search = "1-0:2.8.1",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, energy_out_1)
         }, {
                 .title = "elec_out_2",
                 .search = "1-0:2.8.2",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, energy_out_2)
         }, {
                 .title = "elec_tariff",
@@ -2421,7 +2310,7 @@ parse_t parse[] = {
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_in)
         }, {
                 .title = "elec_power_out",
@@ -2429,7 +2318,7 @@ parse_t parse[] = {
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_out)
         }, {
                 .title = "elec_power_fails",
@@ -2446,14 +2335,14 @@ parse_t parse[] = {
                 .search = "1-0:31.7.0",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, current_l1)
         }, {
                 .title = "elec_voltage_l1",
                 .search = "1-0:32.7.0",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, voltage_l1)
         }, {
                 .title = "elec_power_in_l1",
@@ -2461,7 +2350,7 @@ parse_t parse[] = {
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_in_l1)
         }, {
                 .title = "elec_power_out_l1",
@@ -2469,91 +2358,107 @@ parse_t parse[] = {
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_out_l1)
         }, {
                 .title = "elec_current_l2",
+		.optional = 1,
                 .search = "1-0:51.7.0",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, current_l2)
         }, {
                 .title = "elec_voltage_l2",
+		.optional = 1,
                 .search = "1-0:52.7.0",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, voltage_l2)
         }, {
                 .title = "elec_power_in_l2",
+		.optional = 1,
                 .search = "1-0:41.7.0",
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_in_l2)
         }, {
                 .title = "elec_power_out_l2",
+		.optional = 1,
                 .search = "1-0:42.7.0",
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_out_l2)
         }, {
                 .title = "elec_current_l3",
+		.optional = 1,
                 .search = "1-0:71.7.0",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, current_l3)
         }, {
                 .title = "elec_voltage_l3",
+		.optional = 1,
                 .search = "1-0:72.7.0",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, voltage_l3)
         }, {
                 .title = "elec_power_in_l3",
+		.optional = 1,
                 .search = "1-0:61.7.0",
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_in_l3)
         }, {
                 .title = "elec_power_out_l3",
+		.optional = 1,
                 .search = "1-0:62.7.0",
 		.after = '*',
 		.before = '(',
 		.removedot = 1,
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, power_out_l3)
         }, {
                 .title = "gas_id",
                 .search = "0-1:96.1.0",
 		.after = ')',
 		.before = '(',
-		.parse = parse_id,
+		.parse = p1_parse_id,
 		.offset = offsetof(p1_data_t, gas_id)
         }, {
                 .title = "gas_time",
                 .search = "0-1:24.2.1",
 		.after = ')',
 		.before = '(',
-		.parse = parse_time,
+		.parse = p1_parse_time,
 		.offset = offsetof(p1_data_t, gas_time)
         }, {
                 .title = "gas",
                 .search = "0-1:24.2.1",
 		.after = '*',
 		.before = '(',
-		.parse = parse_num,
+		.parse = p1_parse_num,
 		.offset = offsetof(p1_data_t, gas)
         }
 };
+
+/* was field with this title present in the last telegram? */
+static int p1_present(const char *title) {
+	for (int i = 0; i < ARRAY_SIZE(parse); i++)
+		if (!strcmp(parse[i].title, title)) return parse[i].value != NULL;
+
+	BUG("unknown P1 field %s", title);
+}
 
 parse_t *get_info(const char *search) {
         for (int i = 0; i < sizeof(parse)/sizeof(*parse); i++) {
@@ -2575,14 +2480,14 @@ int open_serial_canon(const char *dev) {
 
 	if (ioctl(fd, TIOCGSERIAL, &serinfo) < 0) {
 		WARNING("cannot get serial info from %s: %s", dev, strerror(errno));
-		return -1;
+		goto fail;
 	}
 
 	if (serinfo.closing_wait > 50) WARNING("closing_wait=%.2fs on %s, this wastes time on shutdown", serinfo.closing_wait/100., dev);
 
         if (tcgetattr(fd, &serial_port_settings) == -1) {
                 WARNING("tcgetattr %s: %s", dev, strerror(errno));
-		return -1;
+		goto fail;
 	}
 
         serial_port_settings.c_iflag &= ~(INLCR|ICRNL|IGNCR);
@@ -2591,51 +2496,25 @@ int open_serial_canon(const char *dev) {
 
         if (cfsetispeed(&serial_port_settings, B115200) == -1) {
                 WARNING("cfsetispeed to B115200: %s", strerror(errno));
-		return -1;
+		goto fail;
 	}
 
         if (tcsetattr(fd, TCSAFLUSH, &serial_port_settings) == -1) {
                 WARNING("tcsetattr %s: %s", dev, strerror(errno));
-		return -1;
+		goto fail;
 	}
 
         return fd;
-}
 
-uint16_t calc_crc16(const void* in, size_t size_in) {
-        const uint8_t *buf = in;
-        uint16_t crc = 0;
-        for (size_t j = 0; j < size_in; j++) {
-                uint8_t b = buf[j];
-                for (int i = 0; i < 8; i++) {
-                        crc = ((b^((uint8_t)crc))&1)?((crc>>1)^0xA001):(crc>>1);
-                        b >>= 1;
-                }
-        }
-
-        return crc;
+fail:
+	// was leaked on every reconnect attempt
+	if (close(fd) == -1) WARNING("closing %s: %s", dev, strerror(errno));
+	return -1;
 }
 
 #define EMETER_GROUP	"239.12.255.254"
 #define EMETER_PORT	9522
 #define EMETER_LOCAL_IP	"192.168.1.1"
-
-void read_uint16(void *out, void *ptr) {
-        uint8_t *buf = ptr;
-        *((uint16_t*)out) = (buf[0]<<8) + buf[1];
-}
-
-void read_uint32(void *out, void *ptr) {
-        uint8_t *buf = ptr;
-        *((uint32_t*)out) = (buf[0]<<24) + (buf[1]<<16) + (buf[2]<<8) + buf[3];
-}
-
-void read_uint64(void *out, void *ptr) {
-        uint8_t *buf = ptr;
-        *((uint64_t*)out) = ((uint64_t)buf[0]<<56) + ((uint64_t)buf[1]<<48) +
-                ((uint64_t)buf[2]<<40) + ((uint64_t)buf[3]<<32) +
-                (buf[4]<<24) + (buf[5]<<16) + (buf[6]<<8) + buf[7];
-}
 
 static int store_number32(obis_info_t *i, void *arg) {
         obis_data_t *n = (void*)&data.e + i->offset;
@@ -2723,6 +2602,8 @@ static int bprint(void *priv, const char *fmt, ...) {
 
         int ret = vsnprintf(b->buf + b->length, b->size - b->length, fmt, ap);
 
+        va_end(ap);
+
         if (ret == -1) {
 		WARNING("error printing to buffer: %s", strerror(errno));
 		return -1;
@@ -2734,8 +2615,6 @@ static int bprint(void *priv, const char *fmt, ...) {
 	}
 
         b->length += ret;
-
-        va_end(ap);
 
 	return 0;
 }
@@ -3011,7 +2890,7 @@ int print_json(bufout_t *b) {
         for (int i = 0; i < sizeof(obiss)/sizeof(obiss[0]); i++) {
                 obis_data_t *d = (void*)&data.e + obiss[i].info.offset;
                 obis_t *o = &obiss[i];
-                if (!d->valid) break;
+                if (!d->valid) continue;
 		if (bprint(b, ",\"%s\":", o->info.name) == -1) return -1;
                 if ((o->info.info->print)(bprint, b, &o->info) == -1) return -1;
         }
@@ -3136,8 +3015,7 @@ void mangrid_loop(data_t *d) {
 //		VERBOSE("locked!");
 		if (g->reason) continue;
 start:
-		int ret = gettimeofday(&now, NULL);
-		if (ret) WARNING("gettimeofday: %s", strerror(errno));
+		if (gettimeofday(&now, NULL)) WARNING("gettimeofday: %s", strerror(errno));
       		timeout.tv_sec = now.tv_sec + 10;
               	timeout.tv_nsec = now.tv_usec*1000;
 //		VERBOSE("now     %ld.%06ld000", now.tv_sec, now.tv_usec);
@@ -3146,11 +3024,8 @@ start:
 
 		//pthread_cond_wait(&g->cond, &g->mutex);
 
-		do {
-			/*int ret = */pthread_cond_timedwait(&g->cond, &g->mutex, &timeout);
-		//	VERBOSE("return code %d", ret);
-
-		} while (ret == EINTR);
+		// timeout or signal, both are fine: we recheck everything
+		pthread_cond_timedwait(&g->cond, &g->mutex, &timeout);
 		//VERBOSE("OK!");
 
 	}
@@ -3364,7 +3239,7 @@ int insert_value(data_t *d, int prev_value_id, int aspect_id, uint64_t value_fir
 
 	int ret = do_mysql_query(d, NULL, "INSERT INTO `values` ( prev_value_id, aspect_id, value_firstseen_ms, value_lastseen_ms, value ) VALUES ( ?, ?, ?, ?, ? )", bind_params);
 
-	if (ret == 0) {
+	if (ret <= 0) {
 		WARNING("error inserting value");
 		return 0;
 	//} else {
@@ -3445,7 +3320,7 @@ int get_prev_value_id(data_t *d, int aspect_id) {
 		.buffer = &prev_value_id,
 	};
 
-	int ret = do_mysql_query(d, &bind_result, "SELECT MAX(value_id) FROM values WHERE aspect_id = ?", bind_param);
+	int ret = do_mysql_query(d, &bind_result, "SELECT MAX(value_id) FROM `values` WHERE aspect_id = ?", bind_param);
 	if (ret != 0) return 0;
 
 	return prev_value_id;
@@ -3569,6 +3444,27 @@ void store_value(data_t *d, value_info_t *v, uint64_t time_ms, int value) {
 	v->info.value_lastseen_ms = time_ms;
 }
 
+/* signal the mangrid thread if the current on one of the three
+ * phases is too high, flag_l1 is the MANGRID_*_OVERCURRENT_L1 flag,
+ * the flags for L2 and L3 are flag_l1<<1 and flag_l1<<2 */
+void check_overcurrent(data_t *d, const double current[3], int flag_l1, const char *source) {
+	int reason = 0;
+
+	for (int i = 0; i < 3; i++) {
+		if (current[i] > OVERCURRENT_A) {
+			WARNING("%s: current high on l%d %.03lf A", source, i + 1, current[i]);
+			reason |= flag_l1<<i;
+		}
+	}
+
+	if (!reason) return;
+
+	pthread_mutex_lock(&d->g.mutex);
+	d->g.reason |= reason;
+	pthread_cond_signal(&d->g.cond);
+	pthread_mutex_unlock(&d->g.mutex);
+}
+
 void *emeter_thread(void *priv) {
 	struct timespec clock_realtime_coarse;
 	uint64_t time_ms;
@@ -3600,6 +3496,7 @@ start:
 	        int yes = 1;
         	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char*) &yes, sizeof(yes)) < 0) {
                		WARNING("reusing ADDR failed: %s, retry in %d milliseconds", strerror(errno), backoff);
+			close(fd); // was leaked on every retry
 			continue;
 		}
 
@@ -3613,6 +3510,7 @@ start:
 		// bind to receive address
         	if (bind(fd, (struct sockaddr*) &addr, sizeof(addr)) < 0) {
                 	WARNING("bind: %s, retry in %d milliseconds", strerror(errno), backoff);
+			close(fd); // was leaked on every retry
 			continue;
 		}
 
@@ -3622,6 +3520,7 @@ start:
 		mreq.imr_interface.s_addr = inet_addr(EMETER_LOCAL_IP);
 		if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char*) &mreq, sizeof(mreq)) < 0) {
                 	WARNING("set membership to multicast group: %s, retry in %d milliseconds", strerror(errno), backoff);
+			close(fd); // was leaked on every retry
 			continue;
 		}
 
@@ -3630,6 +3529,7 @@ start:
         	tv.tv_usec = 100000;
         	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv) < 0) {
                 	WARNING("set timeout on socket: %s, retry in %d milliseconds", strerror(errno), backoff);
+			close(fd); // was leaked on every retry
 			continue;
 		}
 
@@ -3664,13 +3564,10 @@ start:
 
 			analyze_buffer(buf, buf_len);
 
-			if (data.e.l1.va.current.number > 35) {
-				WARNING("current high on l1 %.03lf A", data.e.l1.va.current.number);
-				pthread_mutex_lock(&d->g.mutex);
-				d->g.reason |= MANGRID_EMETER_OVERCURRENT_L1;
-				pthread_cond_signal(&d->g.cond);
-				pthread_mutex_unlock(&d->g.mutex);
-			}
+			check_overcurrent(d, (double[]){ data.e.l1.va.current.number,
+					data.e.l2.va.current.number,
+					data.e.l3.va.current.number },
+					MANGRID_EMETER_OVERCURRENT_L1, "emeter");
 			if (data.e.valid == 1) {
 
 				if (cvi.device_id == 0) {
@@ -3686,8 +3583,8 @@ start:
 				store_value(d, &current_l3, time_ms, 1000*data.e.l3.va.current.number);
 				backoff = 100;
 				mq_publishf(d->m, "domoctopus/emeter/status", "online");
-				print_json(&b);
-				mq_publishf(d->m, "domoctopus/emeter/data", output);
+				if (!print_json(&b))
+					mq_publishf(d->m, "domoctopus/emeter/data", "%s", output);
 			}
 
 			pthread_mutex_unlock(&data.e.mutex);
@@ -3885,7 +3782,8 @@ start:
 							char *ptr = p->value;
 							char rmz[5]; // rmz is remove leading zeroes (used to multiply by thousand for power in and out; as specified by removedot member)
 							if (!ptr) {
-								WARNING("ptr == NULL, incomplete telegram with valid CRC?");
+								if (p->optional) continue;
+								WARNING("%s missing, incomplete telegram with valid CRC?", p->title);
 								break;
 							}
 							//VERBOSE("%.*s", p->value_len, p->value);
@@ -3941,7 +3839,6 @@ start:
 
 							if (!val) {
 								WARNING("unable to allocate json string");
-								json_decref(out2);
 								break;
 							}
 
@@ -3953,7 +3850,6 @@ start:
 
 							if (json_object_set_new(out2, p->title, val) == -1) {
 								WARNING("unable to add key to output json object");
-								json_decref(out2);
 								break;
 							}
 
@@ -3961,10 +3857,21 @@ start:
                                         	}
 						//VERBOSE("energy_in_1=%lf", d->p1.energy_in_1);
 						if (i != sizeof(parse)/sizeof(parse[0])) {
+							json_decref(out2); // was leaked
 							break; // break because of previous errors
 						}
 						mq_publishf(d->m, "domoctopus/p1/status", "online");
 						mq_publishj(d->m, "home/meterkast/P1HA", "o", out2);
+
+						// don't put values of a telegram that we
+						// couldn't parse completely in the database
+						if (!d->p1.valid) {
+							WARNING("P1 telegram not parsed completely, not stored");
+						} else {
+
+						check_overcurrent(d, (double[]){ d->p1.current_l1,
+								d->p1.current_l2, d->p1.current_l3 },
+								MANGRID_P1_OVERCURRENT_L1, "P1");
 						if (cvigas.device_id == 0) {
 							cvigas.device_id = get_device_id(d, d->p1.gas_id);
 						}
@@ -3985,13 +3892,18 @@ start:
 						store_value(d, &power_sell_l1, time_ms, d->p1.power_out_l1);
 						store_value(d, &current_l1, time_ms, d->p1.current_l1);
 						store_value(d, &gas_buy, time_ms, 1000*d->p1.gas);
-						store_value(d, &power_buy_l2, time_ms, d->p1.power_in_l2);
-						store_value(d, &power_sell_l2, time_ms, d->p1.power_out_l2);
-						store_value(d, &current_l2, time_ms, d->p1.current_l2);
-						store_value(d, &power_buy_l3, time_ms, d->p1.power_in_l3);
-						store_value(d, &power_sell_l3, time_ms, d->p1.power_out_l3);
-						store_value(d, &current_l3, time_ms, d->p1.current_l3);
+						if (p1_present("elec_current_l2")) {
+							store_value(d, &power_buy_l2, time_ms, d->p1.power_in_l2);
+							store_value(d, &power_sell_l2, time_ms, d->p1.power_out_l2);
+							store_value(d, &current_l2, time_ms, d->p1.current_l2);
+						}
+						if (p1_present("elec_current_l3")) {
+							store_value(d, &power_buy_l3, time_ms, d->p1.power_in_l3);
+							store_value(d, &power_sell_l3, time_ms, d->p1.power_out_l3);
+							store_value(d, &current_l3, time_ms, d->p1.current_l3);
+						}
 
+						} // d->p1.valid
 
 						backoff = 1;
                                 	} else {
@@ -4079,7 +3991,7 @@ void *mqtt_thread(void *priv) {
 
 int parsetag(void *out, json_t *j, double factor) {
         json_error_t error;
-        int ret = json_unpack(j, "{s: [{s: i}]}", "val", "tag", out);
+        int ret = json_unpack_ex(j, &error, 0, "{s: [{s: i}]}", "val", "tag", out);
 
         if (ret) WARNING("unable to unpack JSON data on line %d and column %d "
                         "of format string: %s (%s)",
@@ -4099,17 +4011,20 @@ static int parsedouble(void *out, json_t *j, double factor) {
         json_t *val;
         int ret = json_unpack_ex(j, &error, 0, "{s: o}", "val", &val);
 
-        if (ret) WARNING("unable to unpack JSON data on line %d and column %d "
+        if (ret) {
+                WARNING("unable to unpack JSON data on line %d and column %d "
                         "of format string: %s (%s)",
                         error.line, error.column, error.text, error.source);
+                return ret; // val is not initialized
+        }
 
         if (json_is_number(val)) {
                 in = json_number_value(val);
         } else if (json_is_null(val)) {
                 in = 0;
         } else {
-                ret = -1;
                 WARNING("expected number or null as json value");
+                return -1; // in is not initialized
         }
 
         *o = factor*in;
@@ -4128,9 +4043,12 @@ static int parseint(void *out, json_t *j, double factor) {
         json_t *val;
         int ret = json_unpack_ex(j, &error, 0, "{s: o}", "val", &val);
 
-        if (ret) WARNING("unable to unpack JSON data on line %d and column %d "
+        if (ret) {
+                WARNING("unable to unpack JSON data on line %d and column %d "
                         "of format string: %s (%s)",
                         error.line, error.column, error.text, error.source);
+                return ret; // val is not initialized
+        }
 
         if (json_is_integer(val)) {
                 *o = json_integer_value(val);
@@ -4235,12 +4153,15 @@ void build_request(inverter_t *i) {
 }
 
 int print_smajson(bufout_t *b, inverter_t *i) {
+        const char *sep = "";
+
         if (bprint(b, "{") == -1) return -1;
 
         for (int j = 0; j < NO_INFOS; j++) {
                 inverter_info_t *n = &infos[j];
                 if (!(n->flags&i->target)) continue;
-                if (bprint(b, "%s\"%s\": ", (j==0)?"":",", n->name) == -1) return -1;
+                if (bprint(b, "%s\"%s\": ", sep, n->name) == -1) return -1;
+                sep = ",";
                 if ((n->io->print)(bprint, b, (void*)i + n->offset, n->format) == -1) return -1;
         }
 
@@ -4282,7 +4203,7 @@ void smajson_loop(curl_t *c, inverter_t *i, data_t *d, int *backoff) {
 	goto start;
 
 	while (keep_running) {
-		sleep(2);
+		if (interruptible_sleep(2000)) return;
 start:
 
 		bufout_t b = {
@@ -4295,7 +4216,7 @@ start:
 
 		json_t *result;
 
-		if (!mq_unpackj(j, "/dyn/sessionCheck.json",
+		if (!mq_unpackj(j, "/dyn/getValues.json",
 					"{ s: o }", "result", &result)) {
 			json_decref(j);
 			return;
@@ -4322,12 +4243,9 @@ start:
 				json_decref(j);
                                 return;
                         }
+			// this used to unlock and decref here and then again in
+			// the next if, a double unlock and a double free
 			if (!(data = json_vofe(data))) {
-				WARNING("unexpected structure of data from /dyn/getValues.json");
-				pthread_mutex_unlock(&i->mutex);
-				json_decref(j);
-			}
-                        if (!data) {
                                 WARNING("expected enclosing dummy object not found in %s (%s)", n->name, n->id);
 				pthread_mutex_unlock(&i->mutex);
 				json_decref(j);
@@ -4399,7 +4317,7 @@ start:
 		*backoff = 1;
 
 		mq_publishf(d->m, i->status_topic, "online");
-		mq_publishf(d->m, i->data_topic, output);
+		mq_publishf(d->m, i->data_topic, "%s", output);
 
 	}
 }
@@ -4428,7 +4346,7 @@ void smajson_common(curl_t *c, inverter_t *i, data_t *d) {
 
 		if ((ret = curl_url_set(c->url, CURLUPART_QUERY, "", 0))
 				!= CURLUE_OK) {
-			WARNING("curl_url_set(CURLUPOART_QUERY, \"\", 0): %s",
+			WARNING("curl_url_set(CURLUPART_QUERY, \"\", 0): %s",
                                 curl_url_strerror(ret));
 			continue;
 		}
@@ -4549,6 +4467,12 @@ void *hitachi_thread(void *priv) {
 	verbose_set_thread_name("hitachi");
 	*/
 
+static void usage(const char *argv0) {
+	fprintf(stderr, "usage: %s [-q] [-h]\n"
+			"  -q  quiet, only print warnings and errors\n"
+			"  -h  show this help\n", argv0);
+}
+
 int main(int argc, char *argv[]) {
 	pthread_t modbus;
 	pthread_t arduino;
@@ -4567,6 +4491,27 @@ int main(int argc, char *argv[]) {
 	struct ev_periodic periodic = { .data = &data };
 
 	verbose_init(argv[0]);
+
+	int opt;
+	while ((opt = getopt(argc, argv, "qh")) != -1) {
+		switch (opt) {
+			case 'q':
+				verbose = 0;
+				debug = 0;
+				break;
+			case 'h':
+				usage(argv[0]);
+				exit(EXIT_SUCCESS);
+			default:
+				usage(argv[0]);
+				exit(EXIT_FAILURE);
+		}
+	}
+
+	if (optind != argc) {
+		usage(argv[0]);
+		exit(EXIT_FAILURE);
+	}
 
 	// set timezone for P1 time
 	if (setenv("TZ", "/usr/share/zoneinfo/Europe/Amsterdam", 1)) {
@@ -4689,6 +4634,15 @@ int main(int argc, char *argv[]) {
 	pthread_mutex_lock(&interruptible_sleep_mutex);
 	pthread_cond_broadcast(&interruptible_sleep_cond);
 	pthread_mutex_unlock(&interruptible_sleep_mutex);
+
+	// wake up the threads that wait for work
+	pthread_mutex_lock(&data.sql.mutex);
+	pthread_cond_signal(&data.sql.cond);
+	pthread_mutex_unlock(&data.sql.mutex);
+
+	pthread_mutex_lock(&data.a.mutex);
+	pthread_cond_signal(&data.a.cond);
+	pthread_mutex_unlock(&data.a.mutex);
 
 	VERBOSE("waiting on mqtt thread");
 	pthread_join(mqtt, NULL);

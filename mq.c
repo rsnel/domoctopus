@@ -37,7 +37,7 @@ static void *curlsend(void *priv, const char *path, int len, const char *buf) {
 	if ((ret = curl_url_set(c->url, CURLUPART_PATH, path, 0))
 			!= CURLUE_OK) {
 		WARNING("curl_url_set(CURLUPART_PATH, \"%s\", 0): %s",
-				curl_url_strerror(ret), path);
+				path, curl_url_strerror(ret));
 		return NULL;
 	}
 
@@ -84,11 +84,15 @@ static void *curlsend(void *priv, const char *path, int len, const char *buf) {
 
 	json_t *j = json_loadb(out, o.len, JSON_DECODE_ANY|JSON_REJECT_DUPLICATES, &error);
 
-	if (!j) WARNING("unable to parse JSON on line %d and column %d: %s (%s)\n",
+	if (!j) {
+		WARNING("unable to parse JSON on line %d and column %d: %s (%s)",
                         error.line, error.column, error.text, error.source);
+		return NULL;
+	}
 
 	if (!json_unpack(j, "{ s: i }", "err", &ret)) {
 		WARNING("webserver returned error %d for %s", ret, path);
+		json_decref(j); // was leaked
 		return NULL;
 	}
 
@@ -106,7 +110,16 @@ static void *will_set(void *m, const char *topic, int len, const char *buf) {
 }
 
 static size_t vpf(size_t size, char *buf, const char *topic, const char *format, va_list ap) {
-	return vsnprintf(buf, size, format, ap);
+	int ret = vsnprintf(buf, size, format, ap);
+
+	if (ret < 0) return 0;
+
+	// vsnprintf needs room for the terminating NUL, if the output
+	// has exactly size characters it is truncated; report it as too
+	// long, vsenda() treats size > sizeof(buf) as an error
+	if (ret >= size) return size + 1;
+
+	return ret;
 }
 
 json_t *mq_packj_fatal(const char *format, ...) {
@@ -114,6 +127,7 @@ json_t *mq_packj_fatal(const char *format, ...) {
 	json_error_t error;
 	va_start(ap, format);
 	json_t *j = json_vpack_ex(&error, 0, format, ap);
+	va_end(ap);
 
 	if (!j) FATAL("unable to pack JSON data on line %d and column %d "
 			"for format string: %s (%s)", error.line, error.column,
@@ -148,7 +162,7 @@ static void *vsenda(size_t (*vp)(size_t, char*, const char*, const char*, va_lis
 	if (size == 0)
 		FATAL("unable to convert format \"%s\" to string for path %s", format, path);
 	else if (size > sizeof(buf))
-		FATAL("message (%ld bytes) too long for buffer (%ld bytes)", size, sizeof(buf));
+		FATAL("message (%zu bytes) too long for buffer (%zu bytes)", size, sizeof(buf));
 
 	return send(m, path, size, buf);
 }
@@ -200,6 +214,10 @@ json_t *jcurl(curl_t *c, const char *path, const char *format, ...) {
 }
 
 int curl_init(curl_t *c, const char *base) {
+	int ret;
+
+	c->url = NULL;
+
         if (!(c->ch = curl_easy_init())) {
 		WARNING("curl_easy_init(): unable to allocate context");
 		return -1;
@@ -207,39 +225,42 @@ int curl_init(curl_t *c, const char *base) {
 
         if (!(c->url = curl_url())) {
 		WARNING("curl_url(): unable to allocate context");
-		return -1;
+		goto fail;
 	}
 
-	int ret;
-
 	if ((ret = curl_url_set(c->url, CURLUPART_URL, base, 0)) != CURLUE_OK) {
-		WARNING("curl_url_set(CURLUPOART_URL, \"%s\", 0): %s",
-				curl_url_strerror(ret), base);
-		return -1;
+		WARNING("curl_url_set(CURLUPART_URL, \"%s\", 0): %s",
+				base, curl_url_strerror(ret));
+		goto fail;
 	}
 
 	if ((ret = curl_easy_setopt(c->ch, CURLOPT_SSL_VERIFYPEER, 0))
 			!= CURLE_OK) {
 		WARNING("curl_easy_setopt(CURLOPT_SSL_VERIFYPEER, 0): %s",
 				curl_easy_strerror(ret));
-		return -1;
+		goto fail;
 	}
 
 	if ((ret = curl_easy_setopt(c->ch, CURLOPT_SSL_VERIFYHOST, 0))
 			!= CURLE_OK) {
 		WARNING("curl_easy_setopt(CURLOPT_SSL_VERIFYHOST, 0): %s",
 				curl_easy_strerror(ret));
-		return -1;
+		goto fail;
 	}
 
 	if ((ret = curl_easy_setopt(c->ch, CURLOPT_TIMEOUT_MS, 10000))
 			!= CURLE_OK) {
-		WARNING("curl_easy_setopt(CURLOPT_TIMEOUT_MS, 3000): %s",
+		WARNING("curl_easy_setopt(CURLOPT_TIMEOUT_MS, 10000): %s",
 				curl_easy_strerror(ret));
-		return -1;
+		goto fail;
 	}
 
 	return 0;
+
+fail:
+	// the caller retries in a loop, so don't leak the handles
+	curl_cleanup(c);
+	return -1;
 }
 
 void curl_cleanup(curl_t *c) {
