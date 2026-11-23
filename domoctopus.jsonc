@@ -41,10 +41,10 @@
 	// supply_temp: boiler supply temperature requested while the zone (or
 	// radiator) asks for heat, the highest request wins
 	//
-	// All floor heating valves are NC. Still, the current code opens a
-	// dingtian01 zone with OFF and closes it with ON, and switches all zone
-	// relays OFF (= open) when the pump stops, so they must be wired through
-	// the NC contact of the relay. The payloads are therefore explicit.
+	// All floor heating valves are NO (normally open): relay ON closes the
+	// zone, OFF opens it; when the pump stops all zone relays go OFF (open),
+	// as in the current code. Radiator valves on relays are NC: ON opens.
+	// The payloads are written out per relay, so there is no guessing.
 	"pumps": {
 		"pump_beneden": {
 			"relay": { "board": "dingtian01", "channel": 5, "on": "ON", "off": "OFF" },
@@ -65,7 +65,6 @@
 			"supply_temp": 45,
 			"zones_when_idle": "open",
 			"zones": {
-				// TODO wired like dingtian01 (NC contact, OFF opens)?
 				"zone_badkamer":   { "relay": { "board": "dingtian02", "channel": 4, "open": "OFF", "close": "ON" } },
 				"zone_sportkamer": { "relay": { "board": "dingtian02", "channel": 5, "open": "OFF", "close": "ON" } }
 			}
