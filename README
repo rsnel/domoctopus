@@ -28,6 +28,15 @@ from those lists. Give values in the units of the documentation:
   mosquitto_pub -t domoctopus/sb40/modbus/41255 -m 50.5     (%, FIX2)
   mosquitto_pub -t domoctopus/si60/modbus/40541 -m 06:30    (time of day)
 
+Several values, separated by spaces or ';', go to consecutive registers
+of the same form (same data type, scaling and unit) in one modbus
+request, e.g. the active power setpoints of the three phases:
+
+  mosquitto_pub -t domoctopus/si60/modbus/41175 -m '0 100 200'
+
+writes 0 to 41175, 100 to 41177 and 200 to 41179. A ',' is a decimal
+separator, not a list separator. If one value is wrong, nothing is sent.
+
 NaN writes the 'no value' code of the data type. Retained commands are
 ignored. After a successful write, the value is published (retained) on
 domoctopus/<inverter>/modbus/<register>/state. Refused values are

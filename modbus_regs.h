@@ -80,6 +80,30 @@ const char *mb_parse_value(const mb_reg_t *reg, const char *payload,
  * registers written to regs (at most 4) */
 int mb_encode(const mb_reg_t *reg, int64_t raw, uint16_t regs[4]);
 
+/* several values for consecutive registers, written in one modbus
+ * request; 30 U64 values are 120 registers, a write may have 123 */
+#define MB_MAX_VALUES	30
+#define MB_CANON_SIZE	32
+
+typedef struct mb_values_s {
+	int n;
+	const mb_reg_t *regs[MB_MAX_VALUES];
+	int64_t raw[MB_MAX_VALUES];
+	char canon[MB_MAX_VALUES][MB_CANON_SIZE];
+} mb_values_t;
+
+/* payload has one or more values separated by whitespace or ';' (a ','
+ * is a decimal separator); value i goes to the register at
+ * first->addr + i*(size of the type), all those registers must be
+ * writable and have the same type, format, decimals and unit as first;
+ * returns NULL on success or an error message, written to errbuf */
+const char *mb_parse_values(const mb_model_t *model, const mb_reg_t *first,
+		const char *payload, mb_values_t *v, char *errbuf, size_t errsize);
+
+/* encode all values, regs needs room for 4*MB_MAX_VALUES registers,
+ * returns the number of registers */
+int mb_encode_values(const mb_values_t*, uint16_t *regs);
+
 /* the value that means 'not a number' for this type, written when the
  * payload is "NaN" */
 int64_t mb_nan(mb_type_t);

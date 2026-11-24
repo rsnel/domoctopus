@@ -401,13 +401,13 @@ typedef struct mangrid_s {
 	int reason;
 } mangrid_t;
 
-/* a pending write to an SMA inverter over modbus TCP */
+/* a pending write to an SMA inverter over modbus TCP, one or more
+ * values for consecutive registers, written in one modbus request */
 typedef struct modbus_cmd_s {
 	struct modbus_cmd_s *next;
-	const mb_reg_t *reg;
-	int64_t raw;
+	const mb_reg_t *reg;	/* first register, same as v.regs[0] */
 	int tries;
-	char canon[32];	/* published on the state topic after success */
+	mb_values_t v;		/* v.canon[] is published on the state topics */
 } modbus_cmd_t;
 
 /* persistent modbus TCP connection to one inverter, commands arrive
@@ -1114,27 +1114,40 @@ void on_boiler(data_t *d, json_t *j, const char *topic, void *priv) {
 #define MODBUS_STATE_FMT	"domoctopus/%s/modbus/%d/state"
 #define MODBUS_STATUS_FMT	"domoctopus/%s/modbus_status"
 
-/* called with io->mutex held */
-static modbus_cmd_t *find_modbus_cmd(modbus_io_t *io, const mb_reg_t *reg) {
+/* the values of a command as one string, for log messages */
+static const char *modbus_values_str(const mb_values_t *v, char *buf, size_t size) {
+	size_t len = 0;
+
+	buf[0] = '\0';
+	for (int i = 0; i < v->n && len < size; i++)
+		len += snprintf(buf + len, size - len, "%s%s", i ? " " : "", v->canon[i]);
+
+	return buf;
+}
+
+/* called with io->mutex held, a pending command for the same registers */
+static modbus_cmd_t *find_modbus_cmd(modbus_io_t *io, const mb_reg_t *reg, int n) {
 	for (modbus_cmd_t *c = io->first; c; c = c->next)
-		if (c->reg == reg) return c;
+		if (c->reg == reg && c->v.n == n) return c;
 
 	return NULL;
 }
 
 static void queue_modbus_command(const char *name, modbus_io_t *io,
-		const mb_reg_t *reg, int64_t raw, const char *canon) {
+		const mb_values_t *v) {
 	modbus_cmd_t *c;
+	char old[256], new[256];
 
 	pthread_mutex_lock(&io->mutex);
 
-	// a setpoint that is still waiting is replaced, the inverter
-	// doesn't need to see the value we already know is outdated
-	if ((c = find_modbus_cmd(io, reg))) {
-		VERBOSE("%s: replacing pending value %s of register %d by %s",
-				name, c->canon, reg->addr, canon);
+	// setpoints that are still waiting are replaced, the inverter
+	// doesn't need to see values we already know are outdated
+	if ((c = find_modbus_cmd(io, v->regs[0], v->n))) {
+		VERBOSE("%s: replacing pending value(s) %s of register %d by %s",
+				name, modbus_values_str(&c->v, old, sizeof(old)),
+				v->regs[0]->addr, modbus_values_str(v, new, sizeof(new)));
 	} else if ((c = calloc(1, sizeof(*c)))) {
-		c->reg = reg;
+		c->reg = v->regs[0];
 		*io->last = c;
 		io->last = &c->next;
 	} else {
@@ -1143,9 +1156,8 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 		return;
 	}
 
-	c->raw = raw;
+	c->v = *v;
 	c->tries = 0;
-	snprintf(c->canon, sizeof(c->canon), "%s", canon);
 
 	pthread_cond_signal(&io->cond);
 	pthread_mutex_unlock(&io->mutex);
@@ -1153,14 +1165,16 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 
 /* domoctopus/<name>/modbus/<register>, payload is the value in the
  * units of the SMA documentation (13800 for 13800 W) or a tag
- * (Act, 802 or Active) */
+ * (Act, 802 or Active); several values separated by spaces or ';' go
+ * to consecutive registers of the same form in one modbus request,
+ * e.g. "0 100 200" on si60/modbus/41175 sets 41175, 41177 and 41179 */
 void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *priv) {
 	inverter_t *i = priv;
 	modbus_io_t *io = &i->io;
 	const char *slash = strrchr(msg->topic, '/'), *err;
 	const mb_reg_t *reg;
-	char payload[64], canon[32], *end;
-	int64_t raw;
+	char payload[512], errbuf[256], *end;
+	mb_values_t v;
 	long addr;
 
 	if (msg->retain) {
@@ -1190,25 +1204,27 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 	memcpy(payload, msg->payload, msg->payloadlen);
 	payload[msg->payloadlen] = '\0';
 
-	if ((err = mb_parse_value(reg, payload, &raw, canon, sizeof(canon)))) {
+	if ((err = mb_parse_values(io->model, reg, payload, &v, errbuf, sizeof(errbuf)))) {
 		WARNING("%s: \"%s\" refused for %s%s%s: %s", msg->topic, payload,
 				reg->name, *reg->unit ? " in " : "", reg->unit, err);
 		return;
 	}
 
-	if (reg->flags&MB_CYCLIC) {
-		size_t index = reg - io->model->regs;
+	for (int j = 0; j < v.n; j++) {
+		const mb_reg_t *r = v.regs[j];
+		if (!(r->flags&MB_CYCLIC)) continue;
+		size_t index = r - io->model->regs;
 		if (!io->warned) io->warned = calloc(io->model->no_regs, 1);
 		if (!io->warned || !io->warned[index]) {
 			WARNING("%s: SMA warns against writing %s (register %d) "
 					"cyclically, it is stored in flash memory; "
 					"this warning is given once", i->name,
-					reg->name, reg->addr);
+					r->name, r->addr);
 			if (io->warned) io->warned[index] = 1;
 		}
 	}
 
-	queue_modbus_command(i->name, io, reg, raw, canon);
+	queue_modbus_command(i->name, io, &v);
 }
 
 #define SBAV41 0x01
@@ -3238,23 +3254,32 @@ void *mangrid_thread(void *priv) {
 static int modbus_io_write(inverter_t *i, modbus_cmd_t *c) {
 	modbus_io_t *io = &i->io;
 	const mb_reg_t *reg = c->reg;
-	uint16_t regs[4];
-	char topic[96];
-	int n = mb_encode(reg, c->raw, regs);
+	uint16_t regs[4*MB_MAX_VALUES];
+	char topic[96], values[256];
+	int n = mb_encode_values(&c->v, regs), gridguard = 0;
+
+	modbus_values_str(&c->v, values, sizeof(values));
 
 	if (modbus_write_registers(io->mb, reg->addr, n, regs) == n) {
-		VERBOSE("%s: register %d (%s) := %s %s", i->name, reg->addr,
-				reg->name, c->canon, reg->unit);
-		snprintf(topic, sizeof(topic), MODBUS_STATE_FMT, i->name, reg->addr);
-		mq_publishf(data.m, topic, "%s", c->canon);
+		for (int j = 0; j < c->v.n; j++) {
+			const mb_reg_t *r = c->v.regs[j];
+			VERBOSE("%s: register %d (%s) := %s %s", i->name, r->addr,
+					r->name, c->v.canon[j], r->unit);
+			snprintf(topic, sizeof(topic), MODBUS_STATE_FMT, i->name, r->addr);
+			mq_publishf(data.m, topic, "%s", c->v.canon[j]);
+		}
 		return 0;
 	}
 
+	for (int j = 0; j < c->v.n; j++)
+		if (c->v.regs[j]->flags&MB_GRIDGUARD) gridguard = 1;
+
 	if (errno >= EMBXILFUN && errno <= EMBXGTAR) {
-		WARNING("%s: inverter refused %s for register %d (%s): %s%s",
-				i->name, c->canon, reg->addr, reg->name,
-				modbus_strerror(errno), reg->flags&MB_GRIDGUARD ?
-				" (this parameter requires the SMA Grid Guard code)" : "");
+		WARNING("%s: inverter refused %s for register %d (%s)%s: %s%s",
+				i->name, values, reg->addr, reg->name,
+				c->v.n > 1 ? " and following" : "",
+				modbus_strerror(errno), gridguard ?
+				" (requires the SMA Grid Guard code)" : "");
 		return 1;
 	}
 
@@ -3307,13 +3332,15 @@ static int modbus_io_loop(inverter_t *i) {
 
 		if (ret == -1) {
 			pthread_mutex_lock(&io->mutex);
-			if (++c->tries < MODBUS_MAX_TRIES && !find_modbus_cmd(io, c->reg)) {
+			if (++c->tries < MODBUS_MAX_TRIES && !find_modbus_cmd(io, c->reg, c->v.n)) {
 				// put it back in front, it is sent after reconnect
 				if (!(c->next = io->first)) io->last = &c->next;
 				io->first = c;
 			} else {
+				char values[256];
 				WARNING("%s: giving up on writing %s to register %d",
-						i->name, c->canon, c->reg->addr);
+						i->name, modbus_values_str(&c->v, values, sizeof(values)),
+						c->reg->addr);
 				free(c);
 			}
 			pthread_mutex_unlock(&io->mutex);
@@ -3401,9 +3428,11 @@ start:
 	pthread_mutex_lock(&io->mutex);
 	while (io->first) {
 		modbus_cmd_t *c = io->first;
+		char values[256];
 		io->first = c->next;
 		WARNING("%s: not sent because of shutdown: register %d := %s",
-				i->name, c->reg->addr, c->canon);
+				i->name, c->reg->addr,
+				modbus_values_str(&c->v, values, sizeof(values)));
 		free(c);
 	}
 	io->last = &io->first;

@@ -240,3 +240,81 @@ int mb_encode(const mb_reg_t *reg, int64_t raw, uint16_t regs[4]) {
 
 	return n;
 }
+
+const char *mb_parse_values(const mb_model_t *model, const mb_reg_t *first,
+		const char *payload, mb_values_t *v, char *errbuf, size_t errsize) {
+	int size = mb_type_size(first->type);
+	const char *p = payload, *err;
+
+	v->n = 0;
+
+	while (1) {
+		char token[64];
+		size_t len;
+		const mb_reg_t *reg;
+
+		while (isspace((unsigned char)*p) || *p == ';') p++;
+		if (!*p) break;
+
+		len = strcspn(p, " \t\r\n;");
+		if (len >= sizeof(token)) {
+			snprintf(errbuf, errsize, "value %d too long", v->n + 1);
+			return errbuf;
+		}
+		memcpy(token, p, len);
+		token[len] = '\0';
+		p += len;
+
+		if (v->n == MB_MAX_VALUES) {
+			snprintf(errbuf, errsize, "more than %d values", MB_MAX_VALUES);
+			return errbuf;
+		}
+
+		int addr = first->addr + v->n*size;
+		if (!(reg = mb_find_reg(model, addr))) {
+			snprintf(errbuf, errsize, "value %d would go to register %d, "
+					"which is not writable", v->n + 1, addr);
+			return errbuf;
+		}
+
+		// a list must not spill over into registers that mean
+		// something else, like W setpoints into VAr setpoints
+		if (reg->type != first->type || reg->format != first->format ||
+				reg->decimals != first->decimals ||
+				strcmp(reg->unit, first->unit)) {
+			snprintf(errbuf, errsize, "value %d would go to register %d "
+					"(%s), which is not of the same form as register %d",
+					v->n + 1, addr, reg->name, first->addr);
+			return errbuf;
+		}
+
+		if ((err = mb_parse_value(reg, token, &v->raw[v->n],
+						v->canon[v->n], MB_CANON_SIZE))) {
+			// "0,100,200" looks like a list, but ',' is a decimal separator
+			const char *hint = strchr(token, ',') && strchr(token, ',') != strrchr(token, ',') ?
+				" (separate values with spaces or ';')" : "";
+			if (v->n == 0 && !*p) snprintf(errbuf, errsize, "%s%s", err, hint);
+			else snprintf(errbuf, errsize, "value %d (\"%s\", register %d): %s%s",
+					v->n + 1, token, addr, err, hint);
+			return errbuf;
+		}
+
+		v->regs[v->n++] = reg;
+	}
+
+	if (v->n == 0) {
+		snprintf(errbuf, errsize, "empty value");
+		return errbuf;
+	}
+
+	return NULL;
+}
+
+int mb_encode_values(const mb_values_t *v, uint16_t *regs) {
+	int n = 0;
+
+	for (int i = 0; i < v->n; i++)
+		n += mb_encode(v->regs[i], v->raw[i], regs + n);
+
+	return n;
+}

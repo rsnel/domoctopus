@@ -149,10 +149,62 @@ static void test_tables(const mb_model_t *m) {
 	printf("%s: %zu writable registers\n", m->name, m->no_regs);
 }
 
+static void test_lists(void) {
+	const mb_reg_t *r = mb_find_reg(&mb_model_si60, 41175);
+	mb_values_t v;
+	uint16_t regs[4*MB_MAX_VALUES];
+	char err[160];
+	const char *e;
+
+	// per phase active power setpoints, one write of 6 registers
+	e = mb_parse_values(&mb_model_si60, r, "0 100 200", &v, err, sizeof(err));
+	CHECK(e == NULL, "%s", e);
+	CHECK(v.n == 3 && v.regs[1]->addr == 41177 && v.regs[2]->addr == 41179, "n=%d", v.n);
+	CHECK(!strcmp(v.canon[0], "0") && !strcmp(v.canon[2], "200"), "%s", v.canon[2]);
+	CHECK(mb_encode_values(&v, regs) == 6, "six registers");
+	CHECK(regs[0] == 0 && regs[1] == 0 && regs[2] == 0 && regs[3] == 100 &&
+			regs[4] == 0 && regs[5] == 200, "%04x %04x %04x %04x %04x %04x",
+			regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]);
+
+	e = mb_parse_values(&mb_model_si60, r, " -1000;0 ;\t1000\n", &v, err, sizeof(err));
+	CHECK(e == NULL && v.n == 3 && v.raw[0] == -1000 && v.raw[2] == 1000, "%s", e);
+	CHECK(mb_encode_values(&v, regs) == 6 && regs[0] == 0xFFFF && regs[1] == 0xFC18, "-1000");
+
+	// a single value is a list of one
+	e = mb_parse_values(&mb_model_si60, r, "500", &v, err, sizeof(err));
+	CHECK(e == NULL && v.n == 1 && v.raw[0] == 500, "%s", e);
+
+	// the fourth would be the VAr setpoint of phase A: refused
+	e = mb_parse_values(&mb_model_si60, r, "0 100 200 300", &v, err, sizeof(err));
+	CHECK(e && strstr(e, "41181"), "%s", e ? e : "accepted");
+
+	// a bad value anywhere refuses everything
+	e = mb_parse_values(&mb_model_si60, r, "0 abc 200", &v, err, sizeof(err));
+	CHECK(e && strstr(e, "value 2"), "%s", e ? e : "accepted");
+
+	// commas are decimal separators, give a hint
+	e = mb_parse_values(&mb_model_si60, r, "0,100,200", &v, err, sizeof(err));
+	CHECK(e && strstr(e, "spaces"), "%s", e ? e : "accepted");
+
+	e = mb_parse_values(&mb_model_si60, r, " ; ", &v, err, sizeof(err));
+	CHECK(e != NULL, "empty accepted");
+
+	// a list of decimals: FIX2 with decimal commas still works
+	r = mb_find_reg(&mb_model_sb40, 41255);
+	e = mb_parse_values(&mb_model_sb40, r, "50,5", &v, err, sizeof(err));
+	CHECK(e == NULL && v.n == 1 && v.raw[0] == 5050, "%s", e);
+
+	// tags in a list: 40151 is followed by nothing writable of that form
+	r = mb_find_reg(&mb_model_si60, 40151);
+	e = mb_parse_values(&mb_model_si60, r, "Act Act", &v, err, sizeof(err));
+	CHECK(e != NULL, "accepted");
+}
+
 int main(int argc, char *argv[]) {
 	verbose_init(argv[0]);
 
 	test_examples();
+	test_lists();
 	test_tables(&mb_model_sb15);
 	test_tables(&mb_model_sb40);
 	test_tables(&mb_model_si60);

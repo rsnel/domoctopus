@@ -151,12 +151,12 @@
 		"sensor_logeerkamer":      { "topic": "zigbee2mqtt/sensor_logeerkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_opslaghok":       { "topic": "zigbee2mqtt/sensor_opslaghok", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_badkamer":        { "topic": "zigbee2mqtt/sensor_badkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_douchekamer":     { "topic": "zigbee2mqtt/sensor_douchekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },	// TODO spelling (doucekamer?)
+		"sensor_douchekamer":     { "topic": "zigbee2mqtt/sensor_douchekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_nerdkamer":       { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_keuken":          { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_voorslaapkamer":  { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_sportkamer":      { "topic": "zigbee2mqtt/sensor_sportkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_dakterraskeuken": { "topic": "zigbee2mqtt/sensor_dakterraskeuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },	// TODO name
+		"sensor_dakterraskeuken": { "topic": "zigbee2mqtt/sensor_dakterraskeuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 
 		"radiator_salon_temp":          { "radiator": "radiator_salon", "temperature": "local_temperature" },
 		"radiator_voorslaapkamer_temp": { "radiator": "radiator_voorslaapkamer", "temperature": "local_temperature" },
@@ -166,7 +166,7 @@
 		"airco_salon_temp":          { "airco": "airco_salon", "temperature": "inlet" },
 		"airco_voorslaapkamer_temp": { "airco": "airco_voorslaapkamer", "temperature": "inlet" },
 		"airco_sportkamer_temp":     { "airco": "airco_sportkamer", "temperature": "inlet" },
-		"airco_omvormers_temp":      { "airco": "airco_omvormers", "temperature": "inlet" },
+		"airco_omvormers_temp":      { "airco": "airco_omvormers", "temperature": "inlet" },	// ambient zolder
 
 		// every outdoor unit measures the outside temperature
 		"outside_kelderhal":  { "airco": "airco_kelderhal", "temperature": "outside" },
@@ -174,7 +174,8 @@
 		"outside_sportkamer": { "airco": "airco_sportkamer", "temperature": "outside" },
 		"outside_boiler":     { "topic": "ems-esp/boiler_data", "temperature": "outdoortemp" },	// TODO if there is a sensor
 
-		// for the airco near the inverters, published by domoctopus itself
+		// internal temperatures of the si60, published by domoctopus itself;
+		// the sb40 has one too, but domoctopus doesn't read it yet
 		"si60_inverter_temp":    { "topic": "domoctopus/si60/data", "temperature": "inverter_temp" },
 		"si60_transformer_temp": { "topic": "domoctopus/si60/data", "temperature": "transformer_temp" }
 	},
@@ -257,12 +258,13 @@
 			"sensors": [ { "sensor": "airco_omvormers_temp" } ],
 			"cooling_only": true,
 			"heat_sources": { "aircos": [ "airco_omvormers" ] },
-			// start cooling when one of these is above 'above', stop when all
-			// are below 'below'; TODO thresholds
+			// cool when one of the rules is above its 'above', stop when all
+			// are below their 'below'; TODO thresholds
 			"cool_for": {
-				"sensors": [ "si60_inverter_temp", "si60_transformer_temp" ],
-				"above": 50,
-				"below": 45,
+				"rules": [
+					{ "sensor": "airco_omvormers_temp", "above": 30, "below": 27 },	// ambient zolder
+					{ "sensor": "si60_inverter_temp", "above": 50, "below": 45 }	// internal si60
+				],
 				"setpoint": 25
 			}
 		},
@@ -280,21 +282,30 @@
 		// cost of 1 kWh of heat:
 		//   gas:   gas_price / (kwh_per_m3 * boiler_efficiency)
 		//   airco: electricity_price / COP(outdoor temperature)
+		// a price comes from "fixed" (price), "mqtt" (topic, path in
+		// payload) or "mysql" (query over the existing database
+		// connection, the first column of the first row, refreshed every
+		// 'refresh' seconds); fallback_price is used while the source
+		// has no fresh value
 		"gas": {
-			"price_topic": "TODO",				// EUR/m3, e.g. from HA
-			"price": "price",				// path in payload
-			"fallback_price": 1.40,				// TODO when topic is silent
+			"source": "fixed",				// not in the database yet
+			"price": 1.40,					// TODO EUR/m3 incl. taxes
 			"kwh_per_m3": 9.77,				// upper calorific value, NL gas
 			"boiler_efficiency": 0.95
 		},
 		"electricity": {
-			"price_topic": "TODO",				// EUR/kWh incl. taxes, dynamic contract
-			"price": "price",
+			"source": "mysql",				// EUR/kWh incl. taxes
+			"query": "TODO SELECT price FROM ... WHERE start <= NOW() ORDER BY start DESC LIMIT 1",
+			"refresh": 900,
 			"fallback_price": 0.30,
 			// while we export (grid power < 0, see domoctopus/mangrid/power) the
 			// marginal price of electricity is what we get for exporting it
-			"export_price_topic": "TODO",
-			"fallback_export_price": 0.05
+			"export": {
+				"source": "mysql",
+				"query": "TODO",
+				"refresh": 900,
+				"fallback_price": 0.05
+			}
 		},
 		// median of the fresh readings
 		"outdoor_temperature": [ "outside_kelderhal", "outside_salon", "outside_sportkamer", "outside_boiler" ],
