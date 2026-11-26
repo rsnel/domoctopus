@@ -283,12 +283,31 @@ typedef struct vloerverwarming_s {
 	climate_mode_t mode;
 } vloerverwarming_t;
 
+typedef enum radiator_preset_e {
+	PRESET_UNKNOWN, PRESET_ON, PRESET_OFF, PRESET_OTHER
+} radiator_preset_t;
+
+/* we used to send preset to every TRV every 6 seconds, whatever it
+ * reported; zigbee2mqtt answers every set with a state message, with an
+ * unreachable TRV it queues and retries, and the coordinator ran out of
+ * resources; now preset is only sent if the TRV reports something else
+ * than we want, and then at most once per RADIATOR_MIN_INTERVAL for a
+ * new wish, and with exponential backoff for repeating the same wish */
+#define RADIATOR_MIN_INTERVAL	60	/* s, between two sets to one TRV */
+#define RADIATOR_BACKOFF_MIN	300	/* s, before repeating the same set */
+#define RADIATOR_BACKOFF_MAX	3600
+#define RADIATOR_STARTUP_WAIT	60	/* s, wait for state before first set */
+
 typedef struct radiator_s {
 	int position;
 	double setpoint, temp;
-	radiator_force_t force;
 	bool valid;
 	char *area;
+
+	radiator_preset_t preset;	/* as reported by the TRV */
+	radiator_preset_t preset_sent;	/* last value we sent */
+	time_t last_send;		/* monotonic, 0 = never */
+	int backoff;			/* s, before repeating preset_sent */
 } radiator_t;
 
 #define ARDUINO_MAX_IN_PACKET_SIZE 128
@@ -690,16 +709,64 @@ void on_vloerverwarming_mode_command(data_t *d, json_t *j, const char *topic, vo
 	mq_publishj(d->m, v->mode_state, "{ s: s }", "mode", strenum_to_string(&hvacmode, v->mode));
 }
 
-void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r) {
-	assert(!strcmp(v->area, r->area));
-	VERBOSE("force radiator v->open=%d, %s", v->open, v->area);
-	if (v->open && r->force != FORCE_OPEN) {
-		mq_publishj(d->m, v->command, "{ s: s }", "preset", "on");
-		//mq_publishj(d->m, v->command, "{ s: s, s: s }", "system_mode", "heat", "preset", "on");
-	} else if (!v->open && r->force != FORCE_CLOSE) {
-		mq_publishj(d->m, v->command, "{ s: s }", "preset", "off");
-		//mq_publishj(d->m, v->command, "{ s: s, s: s }", "system_mode", "off", "preset", "off");
+static const char *preset_str(radiator_preset_t p) {
+	switch (p) {
+		case PRESET_ON: return "on";
+		case PRESET_OFF: return "off";
+		case PRESET_OTHER: return "other";
+		default: return "unknown";
 	}
+}
+
+static time_t monotonic_s(void) {
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+
+	return ts.tv_sec;
+}
+
+/* make the TRV follow v->open through its preset; now is a monotonic
+ * time in seconds (a parameter, so it can be tested) */
+void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r, time_t now) {
+	static time_t first_call = 0;
+	radiator_preset_t want = v->open ? PRESET_ON : PRESET_OFF;
+
+	assert(!strcmp(v->area, r->area));
+
+	if (!first_call) first_call = now;
+
+	if (r->valid && r->preset == want) {
+		// done, a later change can be sent without delay
+		r->backoff = RADIATOR_BACKOFF_MIN;
+		return;
+	}
+
+	// after startup, give zigbee2mqtt a chance to tell us the state
+	if (!r->valid && now - first_call < RADIATOR_STARTUP_WAIT) return;
+
+	if (want != r->preset_sent) {
+		// a new wish, but not more often than once a minute
+		if (r->last_send && now - r->last_send < RADIATOR_MIN_INTERVAL) return;
+		r->backoff = RADIATOR_BACKOFF_MIN;
+	} else {
+		// we sent this already and the TRV doesn't report it (yet):
+		// unreachable, or slow; repeat with exponential backoff
+		if (now - r->last_send < r->backoff) return;
+		WARNING("radiator %s still reports preset %s instead of %s, "
+				"sending again (next retry after %d s)", r->area,
+				preset_str(r->preset), preset_str(want),
+				r->backoff*2 > RADIATOR_BACKOFF_MAX ?
+				RADIATOR_BACKOFF_MAX : r->backoff*2);
+		r->backoff *= 2;
+		if (r->backoff > RADIATOR_BACKOFF_MAX) r->backoff = RADIATOR_BACKOFF_MAX;
+	}
+
+	VERBOSE("radiator %s: preset %s -> %s", r->area, preset_str(r->preset),
+			preset_str(want));
+	mq_publishj(d->m, v->command, "{ s: s }", "preset", preset_str(want));
+	r->preset_sent = want;
+	r->last_send = now;
 }
 
 void warmtevraag(data_t *d) {
@@ -731,7 +798,7 @@ void warmtevraag(data_t *d) {
 	}
 	for (int i = 0; i < ARRAY_SIZE(d->rs); i++) {
 		radiator_t *r = &d->rs[i];
-		VERBOSE("radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f force=%s (%s)", r->area, r->position, r->setpoint, r->temp, strenum_to_string(&ocn, r->force), r->valid?"valid":"invalid");
+		VERBOSE("radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f preset=%s (%s)", r->area, r->position, r->setpoint, r->temp, preset_str(r->preset), r->valid?"valid":"invalid");
 		if (r->valid && r->position == 100) {
 			vraag = true;
 			if (95 > requested_heatingtemp) requested_heatingtemp = 95;
@@ -771,11 +838,9 @@ void warmtevraag(data_t *d) {
 	}
 
 	// salon, nerdkamer, keuken, voorslaapkamer /*, achterslaapkamer */
-	force_radiator(d, &d->vs[4], &d->rs[0]);
-	force_radiator(d, &d->vs[5], &d->rs[1]);
-	force_radiator(d, &d->vs[6], &d->rs[2]);
-	force_radiator(d, &d->vs[7], &d->rs[3]);
-	//force_radiator(d, &d->vs[8], &d->rs[4]);
+	time_t now = monotonic_s();
+	for (int i = 0; i < ARRAY_SIZE(d->rs); i++)
+		force_radiator(d, &d->vs[4 + i], &d->rs[i], now);
 }
 
 void on_sensor(data_t *d, json_t *j, const char *topic, void *priv) {
@@ -803,28 +868,20 @@ void on_sensor(data_t *d, json_t *j, const char *topic, void *priv) {
 
 void on_radiator(data_t *d, json_t *j, const char *topic, void *priv) {
 	radiator_t *r = priv;
-	//const char *force;
+	const char *preset = NULL;
 
-	if (!(r->valid = mq_unpackj(j, topic, "{s: i, s: F, s: F}",
+	// nothing is sent from here: zigbee2mqtt publishes the state after
+	// each set, reacting to that is how the feedback loop started
+	if (!(r->valid = mq_unpackj(j, topic, "{s: i, s: F, s: F, s?: s}",
 					"position", &r->position,
 					"current_heating_setpoint", &r->setpoint,
-					"local_temperature", &r->temp /*,
-					"force", &force*/))) return;
+					"local_temperature", &r->temp,
+					"preset", &preset))) return;
 
-	//VERBOSE("position of %s is %d (setpoint=%3.1f, temp=%3.1f)",
-	//		topic, r->position, r->setpoint, r->temp);
-
-	r->valid = 1;
-
-	//if (r->position == 0) r->force = FORCE_CLOSE;
-	r->force = FORCE_NORMAL;
-
-	/*
-	if (!(r->valid = strenum_to_enum(&ocn, force, &r->force))) {
-		WARNING("unsupported value of force: %s", force);
-		return;
-	}
-	*/
+	if (!preset) r->preset = PRESET_UNKNOWN;
+	else if (!strcmp(preset, "on")) r->preset = PRESET_ON;
+	else if (!strcmp(preset, "off")) r->preset = PRESET_OFF;
+	else r->preset = PRESET_OTHER;
 }
 
 void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
