@@ -152,6 +152,11 @@
 		.elt.key = a##_RADIATOR, \
 		.priv = &data.rs[b], \
 		.handler = on_radiator, \
+	}, \
+	{ \
+		.elt.key = a##_RADIATOR "/availability", \
+		.priv = &data.rs[b], \
+		.raw_handler = on_radiator_availability, \
 	}
 
 pthread_mutex_t interruptible_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -288,11 +293,18 @@ typedef enum radiator_preset_e {
 } radiator_preset_t;
 
 /* we used to send preset to every TRV every 6 seconds, whatever it
- * reported; zigbee2mqtt answers every set with a state message, with an
- * unreachable TRV it queues and retries, and the coordinator ran out of
- * resources; now preset is only sent if the TRV reports something else
- * than we want, and then at most once per RADIATOR_MIN_INTERVAL for a
- * new wish, and with exponential backoff for repeating the same wish */
+ * reported; zigbee2mqtt handles the sets to one device one at a time,
+ * to an unreachable TRV each takes ~25 s to fail, so they piled up and
+ * the whole backlog was sent at full speed when the TRV came back (and
+ * once the coordinator ran out of resources)
+ *
+ * now preset is only sent if the TRV reports something else than we
+ * want; not at all while zigbee2mqtt says the TRV is offline; a new
+ * wish at most once per RADIATOR_MIN_INTERVAL; the same wish again with
+ * exponential backoff, except right after the TRV reports again for the
+ * first time after a set it never confirmed (it rejoined); all
+ * intervals are much longer than a set needs to fail, so no backlog can
+ * build up */
 #define RADIATOR_MIN_INTERVAL	60	/* s, between two sets to one TRV */
 #define RADIATOR_BACKOFF_MIN	300	/* s, before repeating the same set */
 #define RADIATOR_BACKOFF_MAX	3600
@@ -307,7 +319,10 @@ typedef struct radiator_s {
 	radiator_preset_t preset;	/* as reported by the TRV */
 	radiator_preset_t preset_sent;	/* last value we sent */
 	time_t last_send;		/* monotonic, 0 = never */
+	time_t heard;			/* monotonic, last state message */
 	int backoff;			/* s, before repeating preset_sent */
+	int offline;			/* zigbee2mqtt availability says offline */
+	int retry_now;			/* it is back, don't wait for the backoff */
 } radiator_t;
 
 #define ARDUINO_MAX_IN_PACKET_SIZE 128
@@ -742,6 +757,9 @@ void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r, time_t now) 
 		return;
 	}
 
+	// unreachable: anything we send now ends up in the backlog
+	if (r->offline) return;
+
 	// after startup, give zigbee2mqtt a chance to tell us the state
 	if (!r->valid && now - first_call < RADIATOR_STARTUP_WAIT) return;
 
@@ -749,9 +767,15 @@ void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r, time_t now) 
 		// a new wish, but not more often than once a minute
 		if (r->last_send && now - r->last_send < RADIATOR_MIN_INTERVAL) return;
 		r->backoff = RADIATOR_BACKOFF_MIN;
+	} else if (r->retry_now) {
+		// it rejoined and still has the old preset
+		if (now - r->last_send < RADIATOR_MIN_INTERVAL) return;
+		r->backoff = RADIATOR_BACKOFF_MIN;
+		WARNING("radiator %s is back with preset %s instead of %s, sending again",
+				r->area, preset_str(r->preset), preset_str(want));
 	} else {
-		// we sent this already and the TRV doesn't report it (yet):
-		// unreachable, or slow; repeat with exponential backoff
+		// we sent this already and the TRV doesn't report it:
+		// unreachable, or it refuses; repeat with exponential backoff
 		if (now - r->last_send < r->backoff) return;
 		WARNING("radiator %s still reports preset %s instead of %s, "
 				"sending again (next retry after %d s)", r->area,
@@ -767,6 +791,7 @@ void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r, time_t now) 
 	mq_publishj(d->m, v->command, "{ s: s }", "preset", preset_str(want));
 	r->preset_sent = want;
 	r->last_send = now;
+	r->retry_now = 0;
 }
 
 void warmtevraag(data_t *d) {
@@ -882,6 +907,47 @@ void on_radiator(data_t *d, json_t *j, const char *topic, void *priv) {
 	else if (!strcmp(preset, "on")) r->preset = PRESET_ON;
 	else if (!strcmp(preset, "off")) r->preset = PRESET_OFF;
 	else r->preset = PRESET_OTHER;
+
+	// zigbee2mqtt only publishes after a report of the TRV or after a
+	// successful set, so it is reachable
+	time_t now = monotonic_s();
+
+	// the first report since a set, and not the immediate answer to
+	// that set: it was away and is back
+	if (r->last_send && r->heard < r->last_send &&
+			now - r->last_send >= RADIATOR_MIN_INTERVAL)
+		r->retry_now = 1;
+
+	r->heard = now;
+	r->offline = 0;
+}
+
+/* zigbee2mqtt/<radiator>/availability, {"state":"online"} or (legacy)
+ * plain online/offline; only there if availability is enabled in
+ * zigbee2mqtt; battery devices are only marked offline after a long
+ * timeout, so this is extra, the backoff in force_radiator() remains */
+void on_radiator_availability(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	radiator_t *r = priv;
+	char payload[64];
+	int offline;
+
+	if (msg->payloadlen >= sizeof(payload)) return;
+	memcpy(payload, msg->payload, msg->payloadlen);
+	payload[msg->payloadlen] = '\0';
+
+	if (strstr(payload, "offline")) offline = 1;
+	else if (strstr(payload, "online")) offline = 0;
+	else {
+		WARNING("%s: unknown availability %s", msg->topic, payload);
+		return;
+	}
+
+	if (offline != r->offline)
+		VERBOSE("radiator %s is %s", r->area, offline ? "offline" : "online");
+
+	if (r->offline && !offline) r->retry_now = 1; // back
+
+	r->offline = offline;
 }
 
 void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
