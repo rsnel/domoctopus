@@ -43,12 +43,17 @@
 	// floor heating pumps, each with its own zones; a pump runs while one
 	// of its zones is open and the boiler heats (heatingpump && !tapwateractive)
 	//
+	// every pump group has its own thermostatic mixing valve, so the
+	// zones may stay open while the boiler supplies max_supply_temp for
+	// the radiators
+	//
 	// All floor heating valves are NO (normally open): relay ON closes the
 	// zone, OFF opens it; when the pump stops all zone relays go OFF (open),
 	// as in the current code. Radiator valves on relays are NC: ON opens.
 	// The payloads are written out per relay, so there is no guessing.
 	"pumps": {
 		"pump_beneden": {
+			"mixing_valve": true,
 			"relay": { "board": "dingtian01", "channel": 5, "on": "ON", "off": "OFF" },
 			"zones_when_idle": "open",		// as now: all zone relays OFF
 			"zones": {
@@ -61,6 +66,7 @@
 			}
 		},
 		"pump_badkamer": {
+			"mixing_valve": true,
 			"relay": { "board": "dingtian02", "channel": 3, "on": "ON", "off": "OFF" },
 			"zones_when_idle": "open",
 			"zones": {
@@ -69,6 +75,7 @@
 			}
 		},
 		"pump_dakterras": {
+			"mixing_valve": true,
 			"relay": { "board": "dingtian02", "channel": 6, "on": "ON", "off": "OFF" },
 			"zones_when_idle": "open",
 			"zones": {
