@@ -223,6 +223,7 @@ typedef struct mysql_s {
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
 	int stopped; /* set by mysql thread on exit, protected by mutex */
+	int stop; /* set by main at shutdown, protected by mutex */
 } mysql_t;
 
 typedef struct version_s {
@@ -2167,10 +2168,14 @@ void mysql_loop(data_t *d) {
 
 	pthread_mutex_lock(&m->mutex);
 
-	while (keep_running) {
+	// m->stop is checked with the mutex held, right before waiting,
+	// so the wakeup of stop_mysql() can't get lost
+	while (!m->stop) {
 		int requests = 0;
 
-		while (m->first) {
+		// at shutdown, the requests that are left are failed by
+		// mysql_thread()
+		while (m->first && !m->stop) {
 			c = m->first;
 			pthread_mutex_unlock(&m->mutex);
 			//VERBOSE("do request: %s", c->query);
@@ -2264,7 +2269,7 @@ end:
 
 		pthread_mutex_unlock(&m->mutex);
 
-		if (requests == 0) {
+		if (requests == 0 && keep_running) {
 			ret = mysql_ping(m->mysql);
 
 			// this should not happen
@@ -2284,14 +2289,26 @@ end:
 
 		// if there are more database request, handle them
 		// otherwise, wait for a signal
-		if (m->first) continue;
+		if (m->first || m->stop) continue;
 
 		gettimeofday(&now, NULL);
-      		timeout.tv_sec = now.tv_sec + 5;
-              	timeout.tv_nsec = now.tv_usec*1000;
+		timeout.tv_sec = now.tv_sec + 5;
+		timeout.tv_nsec = now.tv_usec*1000;
 
 		while (pthread_cond_timedwait(&m->cond, &m->mutex, &timeout) == EINTR);
 	}
+
+	// mysql_thread() takes the mutex again, returning with it locked
+	// was a deadlock at every shutdown
+	pthread_mutex_unlock(&m->mutex);
+}
+
+/* called by main() at shutdown, after keep_running = 0 */
+static void stop_mysql(data_t *d) {
+	pthread_mutex_lock(&d->sql.mutex);
+	d->sql.stop = 1;
+	pthread_cond_broadcast(&d->sql.cond);
+	pthread_mutex_unlock(&d->sql.mutex);
 }
 
 void free_stmt(void *s) {
@@ -2315,6 +2332,15 @@ void *mysql_thread(void *priv) {
 		WARNING("insufficiant memomry while allocating mysql struct");
 		if (interruptible_sleep(1000*backoff)) break;
 		if (backoff < 64) backoff <<= 1;
+	}
+
+	// a database that doesn't answer may not block us (or a
+	// shutdown) for minutes; the queries are small
+	if (m->mysql) {
+		unsigned int connect_timeout = 5, rw_timeout = 10;
+		mysql_options(m->mysql, MYSQL_OPT_CONNECT_TIMEOUT, &connect_timeout);
+		mysql_options(m->mysql, MYSQL_OPT_READ_TIMEOUT, &rw_timeout);
+		mysql_options(m->mysql, MYSQL_OPT_WRITE_TIMEOUT, &rw_timeout);
 	}
 
 	while (keep_running) {
@@ -5293,9 +5319,7 @@ int main(int argc, char *argv[]) {
 	pthread_mutex_unlock(&interruptible_sleep_mutex);
 
 	// wake up the threads that wait for work
-	pthread_mutex_lock(&data.sql.mutex);
-	pthread_cond_signal(&data.sql.cond);
-	pthread_mutex_unlock(&data.sql.mutex);
+	stop_mysql(&data);
 
 	pthread_mutex_lock(&data.a.mutex);
 	pthread_cond_signal(&data.a.cond);
