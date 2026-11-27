@@ -304,6 +304,8 @@ typedef struct modbus_io_s {
 
 	/* protected by mutex */
 	modbus_cmd_t *first, **last;
+	int connected;			/* serial number read, writes possible */
+	time_t down_since;		/* monotonic, when not connected */
 
 	/* only used in the mqtt thread: cyclic write warning given */
 	uint8_t *warned;
@@ -1213,6 +1215,14 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 	c->v = *v;
 	c->tries = 0;
 
+	// writes are logged when they are done; without a connection that
+	// can take a while, so say why nothing happens
+	if (!io->connected)
+		WARNING("%s: no modbus connection with %s (for %ld s), register %d := %s "
+				"is sent when it is there", name, io->host,
+				(long)(monotonic_s() - io->down_since), v->regs[0]->addr,
+				modbus_values_str(v, new, sizeof(new)));
+
 	pthread_cond_signal(&io->cond);
 	pthread_mutex_unlock(&io->mutex);
 }
@@ -1532,6 +1542,7 @@ static void setup_inverters(data_t *d) {
 		inv->io.unit_id = ic->unit_id;
 		inv->io.first = NULL;
 		inv->io.last = &inv->io.first;
+		inv->io.down_since = monotonic_s();
 
 		if (ic->mangrid && !strcmp(ic->mangrid, "solar")) d->solar = inv;
 		if (ic->mangrid && !strcmp(ic->mangrid, "battery")) d->battery = inv;
@@ -3492,12 +3503,19 @@ start:
 		} else {
 			VERBOSE("connected to %s, serial number %u", io->host, serial);
 			mq_publishf(data.m, status_topic, "online");
+			pthread_mutex_lock(&io->mutex);
+			io->connected = 1;
+			pthread_mutex_unlock(&io->mutex);
 
 			// only reset the backoff if the connection was usable,
 			// otherwise an inverter that accepts and then drops
 			// connections would be hammered with new ones
 			if (modbus_io_loop(i) > 0) backoff = 1;
 
+			pthread_mutex_lock(&io->mutex);
+			io->connected = 0;
+			io->down_since = monotonic_s();
+			pthread_mutex_unlock(&io->mutex);
 			mq_publishf(data.m, status_topic, "offline");
 		}
 
