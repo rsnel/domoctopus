@@ -210,6 +210,70 @@ static int parse_relay(json_t *j, const char *where, json_t *boards,
 
 	r->topic = xasprintf("%s/in/r%d", btopic, channel);
 	r->state_topic = xasprintf("%s/out/r%d", btopic, channel);
+	r->channel = channel;
+	for (int i = 0; i < current->no_boards; i++)
+		if (!strcmp(current->boards[i].id, board)) r->board = &current->boards[i];
+
+	return 0;
+}
+
+static int parse_boards(config_t *c, json_t *j) {
+	const char *id;
+	json_t *b;
+	int i = 0;
+
+	if (!json_is_object(j)) return fail("relay_boards", "must be an object");
+
+	c->no_boards = json_object_size(j);
+	c->boards = xcalloc(c->no_boards, sizeof(*c->boards));
+
+	json_object_foreach(j, id, b) {
+		board_t *board = &c->boards[i++];
+		char where[128];
+
+		snprintf(where, sizeof(where), "relay_boards.%s", id);
+		if (unpack(b, where, "{s: s}", "topic", &board->topic)) return -1;
+		board->id = id;
+		board->out_topic = xasprintf("%s/out/#", board->topic);
+	}
+
+	return 0;
+}
+
+static airco_t *find_airco(config_t *c, const char *id) {
+	for (int i = 0; i < c->no_aircos; i++)
+		if (!strcmp(c->aircos[i].id, id)) return &c->aircos[i];
+	return NULL;
+}
+
+/* only what the status page and the sensors need, the rest of an
+ * airco (control, band, cop, ...) is checked in a later version */
+static int parse_aircos(config_t *c, json_t *j) {
+	const char *id;
+	json_t *a;
+	int i = 0;
+
+	if (!j) return 0;
+	if (!json_is_object(j)) return fail("aircos", "must be an object");
+
+	c->no_aircos = json_object_size(j);
+	c->aircos = xcalloc(c->no_aircos ? c->no_aircos : 1, sizeof(*c->aircos));
+
+	json_object_foreach(j, id, a) {
+		airco_t *airco = &c->aircos[i++];
+		char where[128];
+
+		snprintf(where, sizeof(where), "aircos.%s", id);
+		if (check_id(where, id)) return -1;
+		airco->id = id;
+		if (json_unpack(a, "{s: s, s?: s, s: s}", "type", &airco->type,
+					"host", &airco->host, "mqtt_name", &airco->mqtt_name))
+			return fail(where, "needs type and mqtt_name (strings), and maybe host");
+		if (strcmp(airco->type, "faikin"))
+			return fail(where, "unknown type \"%s\", only faikin is supported", airco->type);
+		// Faikin publishes its state on state/<name>
+		airco->state_topic = xasprintf("state/%s", airco->mqtt_name);
+	}
 
 	return 0;
 }
@@ -368,7 +432,7 @@ static int parse_radiators(config_t *c, json_t *j, json_t *boards) {
 	return 0;
 }
 
-static int parse_sensors(config_t *c, json_t *j, json_t *aircos) {
+static int parse_sensors(config_t *c, json_t *j) {
 	const char *id;
 	json_t *s;
 	int i = 0;
@@ -409,13 +473,9 @@ static int parse_sensors(config_t *c, json_t *j, json_t *aircos) {
 				return fail(where, "radiator %s has no sensor (not a TRV)", radiator);
 			sensor->topic = r->topic;
 		} else if (airco) {
-			const char *name;
-			json_t *a = json_object_get(aircos, airco);
+			airco_t *a = find_airco(c, airco);
 			if (!a) return fail(where, "unknown airco %s", airco);
-			if (json_unpack(a, "{s: s}", "mqtt_name", &name))
-				return fail(where, "airco %s has no mqtt_name", airco);
-			// Faikin publishes its state on state/<name>
-			sensor->topic = xasprintf("state/%s", name);
+			sensor->topic = a->state_topic;
 		} else {
 			sensor->topic = c->thermostat_topic;
 			if (!sensor->temperature_path) sensor->temperature_path = c->thermostat_temperature;
@@ -428,7 +488,7 @@ static int parse_sensors(config_t *c, json_t *j, json_t *aircos) {
 	return 0;
 }
 
-static int parse_rooms(config_t *c, json_t *j, json_t *aircos) {
+static int parse_rooms(config_t *c, json_t *j) {
 	const char *id;
 	json_t *r;
 	int i = 0;
@@ -525,9 +585,13 @@ static int parse_rooms(config_t *c, json_t *j, json_t *aircos) {
 
 		if (raircos) {
 			if (!json_is_array(raircos)) return fail(hwhere, "aircos must be an array");
-			json_array_foreach(raircos, k, e)
-				if (!json_is_string(e) || !json_object_get(aircos, json_string_value(e)))
-					return fail(hwhere, "unknown airco");
+			room->no_aircos = json_array_size(raircos);
+			room->aircos = xcalloc(room->no_aircos ? room->no_aircos : 1, sizeof(*room->aircos));
+			json_array_foreach(raircos, k, e) {
+				airco_t *a = json_is_string(e) ? find_airco(c, json_string_value(e)) : NULL;
+				if (!a) return fail(hwhere, "unknown airco");
+				room->aircos[k] = a;
+			}
 		}
 
 		room->action = xasprintf("domoctopus/radiator_%s/action", id);
@@ -607,7 +671,8 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
-	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy;
+	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
+	       *http = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -655,7 +720,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -664,7 +729,8 @@ int config_load(config_t *c, const char *path) {
 				"pumps", &pumps, "radiators", &radiators,
 				"sensors", &sensors, "rooms", &rooms,
 				"aircos", &aircos, "airco_defaults", &dummy,
-				"fans", &dummy, "heat_price", &dummy)) return -1;
+				"fans", &dummy, "heat_price", &dummy,
+				"http", &http)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -678,14 +744,20 @@ int config_load(config_t *c, const char *path) {
 			unpack(emeter, "emeter", "{s: s}", "local_ip", &c->emeter_local_ip))
 		return -1;
 
-	if (!json_is_object(boards)) return fail("relay_boards", "must be an object");
-	if (aircos && !json_is_object(aircos)) return fail("aircos", "must be an object");
+	if (http) {
+		if (unpack(http, "http", "{s?: s, s: i}", "listen", &c->http_listen,
+					"port", &c->http_port)) return -1;
+		if (c->http_port < 1 || c->http_port > 65535)
+			return fail("http", "port must be between 1 and 65535");
+	}
 
-	if (parse_boiler(c, boiler) ||
+	if (parse_boards(c, boards) ||
+			parse_aircos(c, aircos) ||
+			parse_boiler(c, boiler) ||
 			parse_pumps(c, pumps, boards) ||
 			parse_radiators(c, radiators, boards) ||
-			parse_sensors(c, sensors, aircos) ||
-			parse_rooms(c, rooms, aircos) ||
+			parse_sensors(c, sensors) ||
+			parse_rooms(c, rooms) ||
 			parse_inverters(c, inverters, login)) return -1;
 
 	return 0;

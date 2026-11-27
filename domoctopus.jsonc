@@ -38,6 +38,12 @@
 	// on the interface with this address
 	"emeter": { "local_ip": "192.168.1.1" },
 
+	// status page (read only, no login): relay boards, pumps, zones,
+	// radiators, boiler, thermostat, sensors and aircos; without this
+	// section there is no web server; listen: address to listen on,
+	// leave it out for every address (IPv4 and IPv6)
+	"http": { "port": 8088 },
+
 	// login on the web interface of the SMA inverters (right: user group,
 	// istl = installer); an inverter can have its own "password"
 	"sma_login": { "right": "istl", "password": "the_password_goes_here" },

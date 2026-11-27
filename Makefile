@@ -5,7 +5,13 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h status_html.c
+
+# the status page, compiled in
+status_html.c: status.html
+	( echo '#include <stddef.h>'; echo 'const char status_html[] ='; \
+		sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $<; \
+		echo ';'; echo 'const size_t status_html_len = sizeof(status_html) - 1;' ) > $@
 
 strenum_helper: strenum_helper.c strenum.c strenum.h verbose.c verbose.h
 
@@ -37,7 +43,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper test_codec test_mbcmd test_config
+	rm -f domoctopus strenum_helper test_codec test_mbcmd test_config status_html.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep

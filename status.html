@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<!-- status.html - status page of domoctopus, compiled into the binary
+     (status_html.c), it shows /status.json
+
+     Copyright (C) 2026  Rik Snel <rik@snel.it>
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>domoctopus</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+	--bg: #f4f5f7; --card: #fff; --fg: #1d2330; --muted: #6b7280; --line: #e3e6ea;
+	--on: #0f9d58; --on-bg: #e3f5eb; --off: #6b7280; --off-bg: #eef0f3;
+	--warn: #b45309; --warn-bg: #fdf0dc; --bad: #c62828; --bad-bg: #fde7e7;
+	--heat: #d9480f; --heat-bg: #fff0e6; --accent: #2563eb;
+	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #12151b; --card: #1b2029; --fg: #e6e9ef; --muted: #8b93a3; --line: #2a313d;
+		--on: #4ade80; --on-bg: #16301f; --off: #8b93a3; --off-bg: #232a35;
+		--warn: #fbbf24; --warn-bg: #3a2c10; --bad: #f87171; --bad-bg: #3b1717;
+		--heat: #fb923c; --heat-bg: #3a2312; --accent: #60a5fa;
+	}
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+	font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 2; display: flex; gap: 16px; align-items: baseline;
+	flex-wrap: wrap; padding: 10px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 18px; }
+header .meta { color: var(--muted); font-size: 13px; }
+nav { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+nav a { color: var(--accent); text-decoration: none; }
+main { padding: 16px 20px 40px; max-width: 1500px; margin: 0 auto; }
+h2 { font-size: 15px; margin: 26px 0 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.card h3 { margin: 0 0 8px; font-size: 15px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.card h3 .sub { font-weight: normal; color: var(--muted); font-size: 12px; }
+.tile .label { color: var(--muted); font-size: 12px; }
+.tile .value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .note { color: var(--muted); font-size: 12px; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+	background: var(--off-bg); color: var(--off); white-space: nowrap; }
+.pill.on { background: var(--on-bg); color: var(--on); }
+.pill.heat { background: var(--heat-bg); color: var(--heat); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); }
+.pill.bad { background: var(--bad-bg); color: var(--bad); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+td.num, th.num { text-align: right; }
+tr:last-child td { border-bottom: 0; }
+.tablecard { padding: 4px 6px; overflow-x: auto; }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: 12px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; }
+.kv .k { color: var(--muted); }
+.kv .v { font-variant-numeric: tabular-nums; word-break: break-word; }
+details { margin-top: 8px; }
+details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+details .kv { margin-top: 6px; }
+.channels { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
+.ch { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; min-height: 64px; }
+.ch.on { background: var(--on-bg); border-color: transparent; }
+.ch.mismatch { outline: 2px solid var(--warn); }
+.ch .n { font-weight: 700; font-size: 12px; display: flex; justify-content: space-between; }
+.ch .use { font-size: 12px; margin-top: 2px; }
+.ch .use .muted { font-size: 11px; }
+.bar { height: 6px; border-radius: 3px; background: var(--off-bg); overflow: hidden; margin-top: 4px; }
+.bar > div { height: 100%; background: var(--heat); }
+.zone { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0;
+	border-top: 1px solid var(--line); align-items: center; }
+.err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
+a.ext { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+	<h1>domoctopus</h1>
+	<span class="meta" id="meta">loading…</span>
+	<nav>
+		<a href="#heating">heating</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
+		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
+		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="status.json">json</a>
+	</nav>
+</header>
+<main>
+	<div class="err" id="err"></div>
+	<h2 id="heating">Heating</h2>
+	<div class="tiles" id="tiles"></div>
+	<h2 id="rooms">Rooms</h2>
+	<div class="card tablecard" id="rooms_t"></div>
+	<h2 id="pumps">Floor heating pumps and zones</h2>
+	<div class="grid" id="pumps_g"></div>
+	<h2 id="radiators">Radiators</h2>
+	<div class="grid" id="radiators_g"></div>
+	<h2 id="boards">Dingtian relay boards</h2>
+	<div class="grid" id="boards_g" style="grid-template-columns: 1fr;"></div>
+	<h2 id="boiler">Boiler and thermostat</h2>
+	<div class="grid" id="boiler_g"></div>
+	<h2 id="sensors">Temperature sensors</h2>
+	<div class="card tablecard" id="sensors_t"></div>
+	<h2 id="aircos">Aircos</h2>
+	<div class="grid" id="aircos_g"></div>
+</main>
+<script>
+"use strict";
+
+const REFRESH = 5000;
+
+// the interesting fields first, the rest under "all fields"
+const BOILER_KEYS = ["heatingactive", "tapwateractive", "selflowtemp", "curflowtemp", "rettemp",
+	"heatingtemp", "heatingpump", "burngas", "flamecurr", "curburnpow", "selburnpow", "syspress",
+	"outdoortemp", "boiltemp", "exhausttemp", "wwseltemp", "wwcurtemp", "wwactive", "servicecode",
+	"servicecodenumber", "lastcode", "burnstarts", "burnworkmin", "heatworkmin"];
+const THERMOSTAT_KEYS = ["hc1.currtemp", "hc1.seltemp", "hc1.mode", "hc1.modetype", "hc1.targetflowtemp",
+	"hc1.summermode", "dampedoutdoortemp", "errorcode", "lastcode"];
+const AIRCO_KEYS = ["online", "power", "mode", "heat", "temp", "target", "home", "outside", "inlet",
+	"liquid", "fan", "fanrpm", "comp", "demand", "powerful", "econo", "antifreeze", "energy", "Wh"];
+
+const $ = id => document.getElementById(id);
+
+function esc(v) {
+	return String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
+		'"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function num(v, unit, digits) {
+	if (v === null || v === undefined) return '<span class="muted">–</span>';
+	if (typeof v === "number") v = v.toFixed(digits === undefined ? 1 : digits);
+	return esc(v) + (unit ? '<span class="muted"> ' + unit + '</span>' : "");
+}
+
+function ago(s) {
+	if (s === null || s === undefined) return "never";
+	if (s < 60) return s + " s ago";
+	if (s < 3600) return Math.floor(s/60) + " min ago";
+	if (s < 86400) return Math.floor(s/3600) + " h " + Math.floor(s%3600/60) + " min ago";
+	return Math.floor(s/86400) + " d ago";
+}
+
+function duration(s) {
+	const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60);
+	return (d ? d + " d " : "") + (d || h ? h + " h " : "") + m + " min";
+}
+
+function pill(text, cls) { return '<span class="pill ' + (cls || "") + '">' + esc(text) + '</span>'; }
+
+function onoff(v, on, off, cls) {
+	if (v === null || v === undefined) return pill("?", "warn");
+	return v ? pill(on || "on", cls || "on") : pill(off || "off");
+}
+
+// age > limit (s): warning
+function fresh(age, limit) {
+	if (age === null || age === undefined) return pill("no data", "bad");
+	return '<span class="' + (age > limit ? "pill warn" : "muted") + '">' + ago(age) + '</span>';
+}
+
+// {a: {b: 1}} -> [["a.b", 1]]
+function flatten(o, prefix, out) {
+	out = out || [];
+	if (o === null || typeof o !== "object") {
+		out.push([prefix, o]);
+		return out;
+	}
+	for (const k of Object.keys(o)) flatten(o[k], prefix ? prefix + "." + k : k, out);
+	if (!Object.keys(o).length) out.push([prefix, Array.isArray(o) ? "[]" : "{}"]);
+	return out;
+}
+
+function value(v) {
+	if (v === true) return pill("true", "on");
+	if (v === false) return pill("false");
+	if (v === "on" || v === "ON") return pill(v, "on");
+	if (v === "off" || v === "OFF") return pill(v);
+	if (v === null) return '<span class="muted">null</span>';
+	return esc(v);
+}
+
+function kv(pairs) {
+	return '<div class="kv">' + pairs.map(([k, v]) =>
+		'<span class="k">' + esc(k) + '</span><span class="v">' + value(v) + '</span>').join("") + '</div>';
+}
+
+// the keys in order first, then everything under "all fields"
+function fields(data, keys) {
+	if (!data) return '<p class="muted">nothing received yet</p>';
+	const all = flatten(data, "");
+	const map = new Map(all);
+	const first = keys.filter(k => map.has(k)).map(k => [k, map.get(k)]);
+	return (first.length ? kv(first) : "") +
+		'<details><summary>all fields (' + all.length + ')</summary>' + kv(all) + '</details>';
+}
+
+// a relay: what domoctopus sent and what the board reports
+function relay(r, on, off) {
+	if (!r) return "";
+	const state = r.reported_active !== null ? r.reported_active : r.sent_active;
+	let s = onoff(state, on, off);
+	if (r.reported === null) s += " " + pill("no report", "warn");
+	else if (r.sent !== null && r.sent_active !== r.reported_active) s += " " + pill("sent " + r.sent, "warn");
+	return s;
+}
+
+function relayNote(r) {
+	return '<span class="muted mono">' + esc(r.board) + ' r' + r.channel + '</span>';
+}
+
+let S = null, byId = {};
+
+function renderTiles() {
+	const h = S.heating, b = S.boiler, t = S.thermostat;
+	const tile = (label, value, note) => '<div class="card tile"><div class="label">' + label +
+		'</div><div class="value">' + value + '</div><div class="note">' + (note || "") + '</div></div>';
+	$("tiles").innerHTML = [
+		tile("Warmtevraag", onoff(h.demand, "yes", "no", "heat"),
+			h.demand ? (h.hot ? "radiators: high supply temperature" : "floor heating only") : ""),
+		tile("Requested supply", num(h.requested_supply, "°C", 0),
+			"min " + num(h.min_supply, "°C", 0) + ", max " + num(h.max_supply, "°C", 0) +
+			(h.max_supply_from_ha ? " (HA)" : " (config)")),
+		tile("Boiler supply set", num(b.heatingtemp, "°C", 0), fresh(b.age, 600)),
+		tile("Boiler heats", onoff(h.pump_active_for_heating, "yes", "no", "heat"),
+			"heatingpump on, no tap water"),
+		tile("Thermostat", num(t.temperature, "°C"), "setpoint " + num(t.setpoint, "°C") +
+			" · auto " + (t.auto ? "on" : "off")),
+		tile("Last control run", h.age === null ? "–" : ago(h.age), ""),
+	].join("");
+}
+
+function renderRooms() {
+	const rows = S.rooms.map(r => {
+		const src = [].concat(
+			r.zones.map(z => pill(z, byId[z] && byId[z].room_open ? "heat" : "")),
+			r.radiators.map(x => pill(x.replace(/^radiator_/, "rad "), "")),
+			r.aircos.map(x => pill(x.replace(/^airco_/, "airco "), "")));
+		const sensors = r.sensors.map(s => {
+			const se = byId[s.id];
+			return '<span title="' + esc(s.id) + '">' + (se ? num(se.temperature, "", 1) : "?") +
+				(s.offset ? '<span class="muted">' + (s.offset > 0 ? "+" : "") + s.offset + '</span>' : "") + '</span>';
+		}).join(" · ");
+		let state;
+		if (!r.controlled) state = '<span class="muted">not controlled</span>';
+		else if (r.mode === "off") state = pill("off");
+		else state = onoff(r.open, "heating", "idle", "heat");
+		return '<tr><td><b>' + esc(r.name || r.id) + '</b><br><span class="muted mono">' + esc(r.id) + '</span></td>' +
+			'<td class="num">' + num(r.temperature, "°C", 2) + '</td>' +
+			'<td class="num">' + num(r.setpoint, "°C") + '</td>' +
+			'<td>' + esc(r.mode) + '</td><td>' + state + '</td>' +
+			'<td>' + src.join(" ") + '</td>' +
+			'<td>' + sensors + ' <span class="muted">(' + r.combine + ')</span></td></tr>';
+	});
+	$("rooms_t").innerHTML = '<table><tr><th>Room</th><th class="num">Temp</th><th class="num">Setpoint</th>' +
+		'<th>Mode</th><th>State</th><th>Heat sources</th><th>Sensors</th></tr>' + rows.join("") + '</table>';
+}
+
+function renderPumps() {
+	$("pumps_g").innerHTML = S.pumps.map(p => {
+		const zones = p.zones.map(z => '<div class="zone"><span>' +
+			(z.disconnected ? '<span class="muted">' + esc(z.id) + ' (disconnected)</span>' :
+				esc(z.room_name || z.room) + ' <span class="muted mono">' + esc(z.id) + '</span>') +
+			'<br>' + relayNote(z.relay) + '</span><span>' + relay(z.relay, "open", "closed") + '</span></div>').join("");
+		return '<div class="card"><h3>' + esc(p.name || p.id) + ' ' + relay(p.relay, "running", "off") +
+			'</h3><div class="muted" style="font-size:12px">' + relayNote(p.relay) +
+			' · zones ' + (p.idle_open ? "open" : "closed") + ' when idle' +
+			(p.mixing_valve ? " · mixing valve" : "") + '</div>' + zones + '</div>';
+	}).join("");
+}
+
+function renderRadiators() {
+	$("radiators_g").innerHTML = S.radiators.map(r => {
+		const room = byId[r.room];
+		const title = '<h3>' + esc(room ? room.name || room.id : r.id) + ' <span class="sub mono">' + esc(r.id) + '</span>';
+		if (r.type === "valve")
+			return '<div class="card">' + title + relay(r.relay, "open", "closed") + '</h3>' +
+				'<div class="muted">valve on relay ' + relayNote(r.relay) + '</div></div>';
+		let state = r.offline ? pill("offline", "bad") : "";
+		const want = room && room.open ? "on" : "off";
+		if (r.preset !== want) state += " " + pill("preset " + r.preset + ", wants " + want, "warn");
+		return '<div class="card">' + title + state + '</h3>' +
+			'<div class="kv"><span class="k">valve</span><span class="v">' + num(r.position, "%", 0) +
+			'<div class="bar"><div style="width:' + (r.position || 0) + '%"></div></div></span>' +
+			'<span class="k">temperature</span><span class="v">' + num(r.temperature, "°C") + '</span>' +
+			'<span class="k">TRV setpoint</span><span class="v">' + num(r.setpoint, "°C") + '</span>' +
+			'<span class="k">preset</span><span class="v">' + value(r.preset) + ' <span class="muted">(last sent ' +
+				esc(r.preset_sent) + ', ' + ago(r.sent_age) + ')</span></span>' +
+			'<span class="k">heard</span><span class="v">' + fresh(r.age, 3600) + '</span></div>' +
+			(r.data ? '<details><summary>all fields</summary>' + kv(flatten(r.data, "")) + '</details>' : "") +
+			'</div>';
+	}).join("");
+}
+
+function renderBoards() {
+	$("boards_g").innerHTML = S.boards.map(b => {
+		const values = new Map(b.values.map(v => [v.sub, v]));
+		const uses = new Map(b.relays.map(u => [u.channel, u]));
+		let n = 0;
+		for (const k of values.keys()) { const m = /^r(\d+)$/.exec(k); if (m) n = Math.max(n, +m[1]); }
+		for (const c of uses.keys()) n = Math.max(n, c);
+		const relays = {};
+		for (const p of S.pumps) {
+			relays[p.relay.board + p.relay.channel] = p.relay;
+			for (const z of p.zones) relays[z.relay.board + z.relay.channel] = z.relay;
+		}
+		for (const r of S.radiators) if (r.relay) relays[r.relay.board + r.relay.channel] = r.relay;
+		let ch = "";
+		for (let i = 1; i <= n; i++) {
+			const v = values.get("r" + i), u = uses.get(i), r = relays[b.id + i];
+			const on = v && /^(on|1|true)$/i.test(v.value);
+			const mismatch = r && r.sent !== null && v && r.sent.toLowerCase() !== v.value.toLowerCase();
+			let use = '<span class="muted">unused</span>';
+			if (u) {
+				const meaning = r && r.reported_active !== null ? (r.reported_active ?
+					{ pump: "running", zone: "open", radiator: "open" }[u.kind] :
+					{ pump: "off", zone: "closed", radiator: "closed" }[u.kind]) : "";
+				use = esc(u.kind) + ' ' + esc(u.label || u.id) + '<br><span class="muted">' + esc(meaning) +
+					(mismatch ? ', sent ' + esc(r.sent) : "") + '</span>';
+			}
+			ch += '<div class="ch' + (on ? " on" : "") + (mismatch ? " mismatch" : "") + '" title="' +
+				(v ? "reported " + esc(v.value) + ", " + ago(v.age) : "no report") + '">' +
+				'<div class="n"><span>r' + i + '</span><span>' + (v ? esc(v.value) : "?") + '</span></div>' +
+				'<div class="use">' + use + '</div></div>';
+		}
+		const other = b.values.filter(v => !/^r\d+$/.test(v.sub)).sort((x, y) => x.sub.localeCompare(y.sub, "en", { numeric: true }));
+		return '<div class="card"><h3>' + esc(b.id) + ' <span class="sub mono">' + esc(b.topic) + '</span> ' +
+			fresh(b.age, 1e9) + '</h3><div class="channels">' + ch + '</div>' +
+			(other.length ? '<details' + (other.length <= 12 ? " open" : "") + '><summary>other values (' + other.length + ')</summary>' +
+				kv(other.map(v => [v.sub, v.value])) + '</details>' : "") + '</div>';
+	}).join("");
+}
+
+function renderBoiler() {
+	const b = S.boiler, t = S.thermostat;
+	$("boiler_g").innerHTML =
+		'<div class="card"><h3>CV boiler <span class="sub mono">' + esc(b.topic) + '</span> ' +
+			fresh(b.age, 600) + (b.valid ? "" : " " + pill("not usable", "bad")) + '</h3>' + fields(b.data, BOILER_KEYS) + '</div>' +
+		'<div class="card"><h3>CV thermostat <span class="sub mono">' + esc(t.topic) + '</span> ' +
+			fresh(t.age, 600) + (t.valid ? "" : " " + pill("not usable", "bad")) + '</h3>' +
+			kv([["temperature", t.temperature], ["setpoint", t.setpoint], ["nudge", t.nudge],
+				["domoctopus controls it (auto)", t.auto]]) +
+			fields(t.data, THERMOSTAT_KEYS) + '</div>';
+}
+
+function renderSensors() {
+	const used = {};
+	for (const r of S.rooms) for (const s of r.sensors) (used[s.id] = used[s.id] || []).push(r.name || r.id);
+	const rows = S.sensors.map(s => '<tr><td><b>' + esc(s.id) + '</b><br><span class="muted mono">' + esc(s.topic) + '</span></td>' +
+		'<td class="num">' + num(s.temperature, "°C", 2) + '</td>' +
+		'<td class="num">' + ("humidity" in s ? num(s.humidity, "%", 0) : "") + '</td>' +
+		'<td class="num">' + ("battery" in s ? (s.battery !== null && s.battery <= 10 ? pill(s.battery + " %", "bad") : num(s.battery, "%", 0)) : "") + '</td>' +
+		'<td class="num">' + ("linkquality" in s ? s.linkquality : "") + '</td>' +
+		'<td>' + (used[s.id] || []).map(esc).join(", ") + (s.channel ? ' <span class="muted">· home/temp ch ' + s.channel + '</span>' : "") + '</td>' +
+		'<td>' + fresh(s.age, 3600) + '</td></tr>');
+	$("sensors_t").innerHTML = '<table><tr><th>Sensor</th><th class="num">Temp</th><th class="num">Humidity</th>' +
+		'<th class="num">Battery</th><th class="num">LQI</th><th>Rooms</th><th>Last reading</th></tr>' + rows.join("") + '</table>';
+}
+
+function renderAircos() {
+	if (!S.aircos.length) { $("aircos_g").innerHTML = '<p class="muted">no aircos in the configuration</p>'; return; }
+	$("aircos_g").innerHTML = S.aircos.map(a => {
+		const rooms = a.rooms.map(id => byId[id] ? byId[id].name || id : id);
+		return '<div class="card"><h3>' + esc(a.id.replace(/^airco_/, "")) + ' ' + fresh(a.age, 600) + '</h3>' +
+			'<div class="muted" style="font-size:12px;margin-bottom:6px">' + esc(a.type) + ' · <span class="mono">' + esc(a.topic) + '</span>' +
+			(a.host ? ' · <a class="ext" href="http://' + esc(a.host) + '/">' + esc(a.host) + '</a>' : "") +
+			(rooms.length ? ' · ' + rooms.map(esc).join(", ") : "") + '</div>' +
+			fields(a.data, AIRCO_KEYS) + '</div>';
+	}).join("");
+}
+
+// re-rendering would close the <details> that are open, so remember them
+function openDetails() {
+	return new Set([...document.querySelectorAll("details[open]")].map(d =>
+		d.closest(".card").querySelector("h3, b, .mono").textContent + "|" + d.querySelector("summary").textContent.replace(/\(.*/, "")));
+}
+
+function restoreDetails(open) {
+	for (const d of document.querySelectorAll("details")) {
+		const key = d.closest(".card").querySelector("h3, b, .mono").textContent + "|" +
+			d.querySelector("summary").textContent.replace(/\(.*/, "");
+		if (open.has(key)) d.open = true;
+	}
+}
+
+async function refresh() {
+	try {
+		const r = await fetch("status.json", { cache: "no-store" });
+		if (!r.ok) throw new Error("HTTP " + r.status);
+		S = await r.json();
+		byId = {};
+		for (const list of [S.rooms, S.sensors, S.radiators, S.aircos]) for (const x of list) byId[x.id] = x;
+		for (const p of S.pumps) for (const z of p.zones) byId[z.id] = z;
+		const open = openDetails();
+		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
+		renderBoiler(); renderSensors(); renderAircos();
+		restoreDetails(open);
+		$("meta").textContent = "updated " + new Date(S.time*1000).toLocaleTimeString() +
+			" · running " + duration(S.uptime);
+		$("err").style.display = "none";
+	} catch (e) {
+		$("err").textContent = "no connection with domoctopus: " + e.message;
+		$("err").style.display = "block";
+	}
+}
+
+refresh();
+setInterval(refresh, REFRESH);
+</script>
+</body>
+</html>

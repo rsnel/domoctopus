@@ -40,6 +40,32 @@ Per room, domoctopus publishes the temperature it uses (from the sensors
 of the room) on domoctopus/radiator_<room>/current_temperature, the HA
 climate entity reads it from there.
 
+Status page
+-----------
+
+With "http": { "port": 8088 } in the configuration, domoctopus serves a
+read-only status page on http://<host>:8088/ (refreshes every 5 s):
+
+- heating: warmtevraag, requested and current supply temperature, the
+  thermostat, the time of the last control run
+- rooms: temperature, setpoint, mode, heat sources and their sensors
+- pumps and zones, radiator valves: what domoctopus sent and what the
+  Dingtian board reports (a difference is marked)
+- the Dingtian boards: every channel with what is connected to it, and
+  everything else the board publishes on <board>/out/...
+- TRVs: valve position, preset (and the one it should have), offline
+- the boiler and the thermostat: the main values and all fields EMS-ESP
+  sends
+- every sensor in the configuration: temperature, humidity, battery,
+  link quality, age, the rooms that use it
+- the aircos: everything the Faikin publishes on state/<name>, with a
+  link to its own web interface
+
+/status.json is the same as JSON. There is no login: let it listen on
+the LAN only ("listen": "192.168.1.1" for one address). Without the http
+section there is no web server; if the port is taken domoctopus warns
+and runs without status page. The page is status.html, compiled in.
+
 Writing to the SMA inverters (persistent modbus TCP connection each)
 --------------------------------------------------------------------
 

@@ -109,6 +109,17 @@ static void test_good(const char *path) {
 			r->radiators[0]->type == RADIATOR_VALVE &&
 			!strcmp(r->radiators[0]->relay.topic, "/dingtian/relay1234/in/r8") &&
 			!strcmp(r->radiators[0]->relay.active, "ON"), "douchekamer radiator on r8");
+
+	// status page
+	CHECK(c.http_port == 8088 && !c.http_listen, "http: port %d", c.http_port);
+	CHECK(c.no_boards == 2 && !strcmp(c.boards[1].out_topic, "/dingtian/relay5678/out/#"), "boards");
+	CHECK(c.pumps[0].relay.board == &c.boards[0] && c.pumps[0].relay.channel == 5, "relay board/channel");
+	CHECK(c.no_aircos == 5 && !strcmp(c.aircos[1].state_topic, "state/salon.daikin.iot") &&
+			!strcmp(c.aircos[1].host, "salon.daikin.iot.example.org"), "aircos");
+	r = NULL;
+	for (int i = 0; i < c.no_rooms; i++) if (!strcmp(c.rooms[i].id, "salon")) r = &c.rooms[i];
+	CHECK(r && r->no_aircos == 1 && r->aircos[0] == &c.aircos[1], "airco of the salon");
+	CHECK(r && r->sensors[3].sensor->topic == c.aircos[1].state_topic, "airco sensor shares the topic");
 }
 
 static void test_broken(void) {
@@ -141,6 +152,12 @@ static void test_broken(void) {
 			"radiator radiator_badkamer has no sensor");
 	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
 			"boiler: min_supply_temp is above max_supply_temp");
+	broken("http port", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 0 }",
+			"http: port must be between 1 and 65535");
+	broken("http typo", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 8088, \"listn\": \"::\" }",
+			"http: 1 object item(s) left unpacked: listn");
+	broken("airco type", "\"type\": \"faikin\", \"host\": \"salon", "\"type\": \"midea\", \"host\": \"salon",
+			"aircos.airco_salon: unknown type \"midea\"");
 	broken("unsupported model", "\"model\": \"sb40\"", "\"model\": \"sb50\"",
 			"inverters.sb40: model must be sb15, sb40 or si60");
 }

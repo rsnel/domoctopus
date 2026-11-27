@@ -34,12 +34,15 @@
 #include <curl/curl.h>
 #include <ctype.h>
 #include <getopt.h>
+#include <stddef.h>
+#include <strings.h>
 
 #include "verbose.h"
 #include "strenum.h"
 #include "shashtbl.h"
 #include "mq.h"
 #include "sma.h"
+#include "http.h"
 #include "codec.h"
 #include "modbus_regs.h"
 #include "config.h"
@@ -489,6 +492,17 @@ typedef struct data_s {
 	 * topic, and a topic can also have a handler in topics) */
 	shashtbl_t sensor_topics;
 
+	/* last payloads and when they came (monotonic), status page */
+	json_t *boiler_json, *thermostat_json;
+	time_t boiler_heard, thermostat_heard;
+
+	/* outcome of the last warmtevraag(), status page */
+	bool demand, hot;
+	double requested_heatingtemp;
+	time_t warmtevraag_when;	/* monotonic, 0 = not yet */
+
+	time_t started;			/* monotonic */
+
 	/* boiler */
 	int pump_active_for_heating;
 	double heatingtemp;
@@ -640,8 +654,17 @@ void force_radiator(data_t *d, int open, radiator_t *r, time_t now) {
 	r->retry_now = 0;
 }
 
-static void set_relay(data_t *d, const relay_t *r, int active) {
-	mq_publishf(d->m, r->topic, "%s", active ? r->active : r->inactive);
+static void set_relay(data_t *d, relay_t *r, int active) {
+	r->sent = active ? r->active : r->inactive;
+	r->sent_when = monotonic_s();
+	mq_publishf(d->m, r->topic, "%s", r->sent);
+}
+
+/* replace *old by j (keeps a reference) */
+static void keep_json(json_t **old, json_t *j) {
+	json_incref(j);
+	json_decref(*old);
+	*old = j;
 }
 
 /* a room only takes part if domoctopus can heat it (aircos: later) */
@@ -704,6 +727,11 @@ void warmtevraag(data_t *d) {
 
 	requested_heatingtemp = hot ? d->max_heatingtemp : d->min_heatingtemp;
 	if (requested_heatingtemp > d->max_heatingtemp) requested_heatingtemp = d->max_heatingtemp;
+
+	d->demand = vraag;
+	d->hot = hot;
+	d->requested_heatingtemp = requested_heatingtemp;
+	d->warmtevraag_when = now;
 
 	if (vraag) {
 		VERBOSE("warmtevraag on %3.1f d->temp, d->valid %d", d->temp, d->valid);
@@ -800,6 +828,7 @@ void on_radiator(data_t *d, json_t *j, const char *topic, void *priv) {
 	}
 	r->position = position;
 	r->valid = 1;
+	keep_json(&r->state, j);
 
 	// only for the log
 	json_path_number(j, "current_heating_setpoint", &r->setpoint);
@@ -854,6 +883,9 @@ void on_radiator_availability(data_t *d, const struct mosquitto_message *msg, vo
 }
 
 void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
+	keep_json(&d->thermostat_json, j);
+	d->thermostat_heard = monotonic_s();
+
 	if (!(d->valid = !json_path_number(j, d->cfg.thermostat_temperature, &d->temp) &&
 				!json_path_number(j, d->cfg.thermostat_setpoint, &d->setpoint))) {
 		WARNING("%s: no %s or %s in message", topic, d->cfg.thermostat_temperature,
@@ -1101,6 +1133,9 @@ void on_geldla_command(data_t *d, json_t *j, const char *topic, void *priv) {
 void on_boiler(data_t *d, json_t *j, const char *topic, void *priv) {
 	int t, h;
 
+	keep_json(&d->boiler_json, j);
+	d->boiler_heard = monotonic_s();
+
 	// EMS-ESP sends booleans in the format chosen in its settings
 	// ("on"/"off", true/false, 1/0, ...), all of them are accepted
 	if (json_path_bool(j, "tapwateractive", &t) || json_path_bool(j, "heatingpump", &h) ||
@@ -1328,6 +1363,50 @@ topic_t topics_list[] = {
 	},
 };
 
+/* <board>/out/<sub>, kept as it is for the status page */
+#define BOARD_MAX_VALUES	64
+#define BOARD_MAX_VALUE		256
+
+void on_board(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	board_t *b = priv;
+	size_t prefix = strlen(b->out_topic) - 1;	// <topic>/out/
+	const char *sub;
+	board_value_t *v = NULL;
+	int len = msg->payloadlen < BOARD_MAX_VALUE ? msg->payloadlen : BOARD_MAX_VALUE;
+
+	// # also matches <topic>/out itself
+	if (strlen(msg->topic) <= prefix) return;
+	sub = msg->topic + prefix;
+
+	b->heard = monotonic_s();
+
+	for (int i = 0; i < b->no_values; i++)
+		if (!strcmp(b->values[i].sub, sub)) v = &b->values[i];
+
+	if (!v) {
+		if (b->no_values == BOARD_MAX_VALUES) return;
+		if (!(b->values = realloc(b->values, (b->no_values + 1)*sizeof(*b->values))))
+			FATAL("out of memory");
+		v = &b->values[b->no_values++];
+		if (!(v->sub = strdup(sub))) FATAL("out of memory");
+		v->value = NULL;
+	}
+
+	free(v->value);
+	if (!(v->value = malloc(len + 1))) FATAL("out of memory");
+	memcpy(v->value, msg->payload, len);
+	v->value[len] = '\0';
+	v->when = b->heard;
+}
+
+/* state/<name> of a Faikin, the sensors on it are done by on_sensors */
+void on_airco(data_t *d, json_t *j, const char *topic, void *priv) {
+	airco_t *a = priv;
+
+	keep_json(&a->state, j);
+	a->heard = monotonic_s();
+}
+
 /* topics that come from the configuration */
 static void add_topic(data_t *d, const char *key, void *priv,
 		void (*handler)(data_t*, json_t*, const char*, void*),
@@ -1359,6 +1438,12 @@ typedef struct sensor_topic_s {
 
 static void add_config_topics(data_t *d) {
 	config_t *c = &d->cfg;
+
+	// for the status page
+	for (int i = 0; i < c->no_boards; i++)
+		add_topic(d, c->boards[i].out_topic, &c->boards[i], NULL, on_board, NULL, 0);
+	for (int i = 0; i < c->no_aircos; i++)
+		add_topic(d, c->aircos[i].state_topic, &c->aircos[i], on_airco, NULL, NULL, 0);
 
 	add_topic(d, c->boiler_topic, NULL, on_boiler, NULL, NULL, 0);
 	add_topic(d, c->thermostat_topic, NULL, on_thermostat, NULL, NULL, 0);
@@ -4731,6 +4816,277 @@ void *hitachi_thread(void *priv) {
 	verbose_set_thread_name("hitachi");
 	*/
 
+/* status page: GET / is the page, GET /status.json what it shows */
+extern const char status_html[];
+extern const size_t status_html_len;
+
+/* seconds since when (monotonic), null if never */
+static json_t *age_json(time_t now, time_t when) {
+	return when ? json_integer(now - when) : json_null();
+}
+
+static json_t *number_or_null(int valid, double v) {
+	return valid ? json_real(round(100*v)/100) : json_null();
+}
+
+static board_value_t *board_value(board_t *b, const char *sub) {
+	for (int i = 0; i < b->no_values; i++)
+		if (!strcmp(b->values[i].sub, sub)) return &b->values[i];
+	return NULL;
+}
+
+/* true if payload means active, false if inactive, null otherwise */
+static json_t *relay_meaning(const relay_t *r, const char *payload) {
+	if (!payload) return json_null();
+	if (!strcasecmp(payload, r->active)) return json_true();
+	if (!strcasecmp(payload, r->inactive)) return json_false();
+	return json_null();
+}
+
+/* what we sent and what the board reports */
+static json_t *relay_json(relay_t *r, time_t now) {
+	board_value_t *v = NULL;
+	char sub[16];
+
+	if (r->board) {
+		snprintf(sub, sizeof(sub), "r%d", r->channel);
+		v = board_value(r->board, sub);
+	}
+
+	return json_pack("{s: s?, s: i, s: s, s: s, s: s?, s: o, s: o, s: s?, s: o, s: o}",
+			"board", r->board ? r->board->id : NULL, "channel", r->channel,
+			"active", r->active, "inactive", r->inactive,
+			"sent", r->sent, "sent_active", relay_meaning(r, r->sent),
+			"sent_age", age_json(now, r->sent_when),
+			"reported", v ? v->value : NULL,
+			"reported_active", relay_meaning(r, v ? v->value : NULL),
+			"reported_age", age_json(now, v ? v->when : 0));
+}
+
+/* the board of r gets a line: channel n is used for ... */
+static void board_use(json_t *uses, relay_t *r, const char *kind, const char *id,
+		const char *label) {
+	if (!r->board) return;
+	json_array_append_new(uses, json_pack("{s: s, s: i, s: s, s: s, s: s?}",
+				"board", r->board->id, "channel", r->channel,
+				"kind", kind, "id", id, "label", label));
+}
+
+static json_t *ids_json(void **elts, int n, size_t id_offset) {
+	json_t *a = json_array();
+
+	for (int i = 0; i < n; i++)
+		json_array_append_new(a, json_string(*(const char**)((char*)elts[i] + id_offset)));
+
+	return a;
+}
+
+static json_t *status_json(data_t *d) {
+	config_t *c = &d->cfg;
+	time_t now = monotonic_s();
+	json_t *s, *a, *uses = json_array();
+
+	s = json_pack("{s: I, s: I}", "time", (json_int_t)time(NULL),
+			"uptime", (json_int_t)(now - d->started));
+
+	json_object_set_new(s, "heating", json_pack("{s: b, s: b, s: o, s: f, s: o, s: b, s: b, s: o}",
+				"demand", d->demand, "hot", d->hot,
+				"requested_supply", number_or_null(d->warmtevraag_when, d->requested_heatingtemp),
+				"min_supply", d->min_heatingtemp,
+				"max_supply", number_or_null(1, d->max_heatingtemp),
+				"max_supply_from_ha", d->max_heatingtemp_valid,
+				"pump_active_for_heating", d->pump_active_for_heating,
+				"age", age_json(now, d->warmtevraag_when)));
+
+	json_object_set_new(s, "boiler", json_pack("{s: s, s: b, s: o, s: o, s: O?}",
+				"topic", c->boiler_topic, "valid", d->boiler_valid,
+				"heatingtemp", number_or_null(d->boiler_valid, d->heatingtemp),
+				"age", age_json(now, d->boiler_heard),
+				"data", d->boiler_json));
+
+	json_object_set_new(s, "thermostat", json_pack("{s: s, s: b, s: b, s: o, s: o, s: f, s: o, s: O?}",
+				"topic", c->thermostat_topic, "valid", d->valid, "auto", d->on,
+				"temperature", number_or_null(d->valid, d->temp),
+				"setpoint", number_or_null(d->valid, d->setpoint),
+				"nudge", c->nudge, "age", age_json(now, d->thermostat_heard),
+				"data", d->thermostat_json));
+
+	a = json_array();
+	for (int p = 0; p < c->no_pumps; p++) {
+		pump_t *pump = &c->pumps[p];
+		json_t *zones = json_array();
+
+		board_use(uses, &pump->relay, "pump", pump->id, pump->name);
+		for (int z = 0; z < pump->no_zones; z++) {
+			zone_t *zone = &pump->zones[z];
+			board_use(uses, &zone->relay, "zone", zone->id,
+					zone->room ? zone->room->name : "disconnected");
+			json_array_append_new(zones, json_pack("{s: s, s: s?, s: s?, s: b, s: b, s: o}",
+						"id", zone->id,
+						"room", zone->room ? zone->room->id : NULL,
+						"room_name", zone->room ? zone->room->name : NULL,
+						"disconnected", zone->disconnected,
+						"room_open", zone->room && zone->room->open,
+						"relay", relay_json(&zone->relay, now)));
+		}
+		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: b, s: o, s: o}",
+					"id", pump->id, "name", pump->name,
+					"idle_open", pump->idle_open, "mixing_valve", pump->mixing_valve,
+					"relay", relay_json(&pump->relay, now), "zones", zones));
+	}
+	json_object_set_new(s, "pumps", a);
+
+	a = json_array();
+	for (int i = 0; i < c->no_radiators; i++) {
+		radiator_t *r = &c->radiators[i];
+		json_t *o = json_pack("{s: s, s: s, s: s?}", "id", r->id,
+				"type", r->type == RADIATOR_TRV ? "trv" : "valve",
+				"room", r->room ? r->room->id : NULL);
+
+		if (r->type == RADIATOR_VALVE) {
+			board_use(uses, &r->relay, "radiator", r->id, r->room ? r->room->name : NULL);
+			json_object_set_new(o, "relay", relay_json(&r->relay, now));
+		} else {
+			json_t *trv = json_pack("{s: s, s: b, s: o, s: o, s: o, s: s, s: s, "
+					"s: b, s: i, s: o, s: o, s: O?}",
+					"topic", r->topic, "valid", r->valid,
+					"position", r->valid ? json_integer(r->position) : json_null(),
+					"setpoint", number_or_null(r->valid, r->setpoint),
+					"temperature", number_or_null(r->valid, r->temp),
+					"preset", preset_str(r->preset),
+					"preset_sent", preset_str(r->preset_sent),
+					"offline", r->offline, "backoff", r->backoff,
+					"age", age_json(now, r->heard),
+					"sent_age", age_json(now, r->last_send),
+					"data", r->state);
+			json_object_update(o, trv);
+			json_decref(trv);
+		}
+		json_array_append_new(a, o);
+	}
+	json_object_set_new(s, "radiators", a);
+
+	a = json_array();
+	for (int i = 0; i < c->no_rooms; i++) {
+		room_t *r = &c->rooms[i];
+		json_t *sensors = json_array();
+		double temp;
+		int temp_valid = room_temperature(r, now, &temp);
+
+		for (int k = 0; k < r->no_sensors; k++)
+			json_array_append_new(sensors, json_pack("{s: s, s: f}",
+						"id", r->sensors[k].sensor->id,
+						"offset", r->sensors[k].offset));
+
+		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: o, s: o, s: s, s: b, "
+					"s: s, s: o, s: o, s: o, s: o}",
+					"id", r->id, "name", r->name,
+					"controlled", room_controlled(r),
+					"temperature", number_or_null(temp_valid, temp),
+					"setpoint", number_or_null(r->setpoint_valid, r->setpoint),
+					"mode", strenum_to_string(&hvacmode, r->mode),
+					"open", r->open,
+					"combine", r->combine == COMBINE_PRIORITY ? "priority" :
+						r->combine == COMBINE_MEDIAN ? "median" : "mean",
+					"sensors", sensors,
+					"zones", ids_json((void**)r->zones, r->no_zones, offsetof(zone_t, id)),
+					"radiators", ids_json((void**)r->radiators, r->no_radiators, offsetof(radiator_t, id)),
+					"aircos", ids_json((void**)r->aircos, r->no_aircos, offsetof(airco_t, id))));
+	}
+	json_object_set_new(s, "rooms", a);
+
+	a = json_array();
+	for (int i = 0; i < c->no_sensors; i++) {
+		sensor_t *se = &c->sensors[i];
+		json_t *o = json_pack("{s: s, s: s, s: b, s: o, s: o}", "id", se->id,
+				"topic", se->topic, "valid", se->valid,
+				"temperature", number_or_null(se->valid, se->temp),
+				"age", age_json(now, se->valid ? se->when : 0));
+		if (se->humidity_path) json_object_set_new(o, "humidity",
+				number_or_null(se->valid, se->humidity));
+		if (se->battery_path) json_object_set_new(o, "battery",
+				se->valid ? json_integer(se->battery_percent) : json_null());
+		if (se->linkquality) json_object_set_new(o, "linkquality",
+				json_integer(se->linkquality));
+		if (se->channel) json_object_set_new(o, "channel", json_integer(se->channel));
+		json_array_append_new(a, o);
+	}
+	json_object_set_new(s, "sensors", a);
+
+	a = json_array();
+	for (int i = 0; i < c->no_aircos; i++) {
+		airco_t *ac = &c->aircos[i];
+		json_t *rooms = json_array();
+
+		for (int k = 0; k < c->no_rooms; k++)
+			for (int l = 0; l < c->rooms[k].no_aircos; l++)
+				if (c->rooms[k].aircos[l] == ac)
+					json_array_append_new(rooms, json_string(c->rooms[k].id));
+
+		json_array_append_new(a, json_pack("{s: s, s: s, s: s?, s: s, s: o, s: o, s: O?}",
+					"id", ac->id, "type", ac->type, "host", ac->host,
+					"topic", ac->state_topic, "age", age_json(now, ac->heard),
+					"rooms", rooms, "data", ac->state));
+	}
+	json_object_set_new(s, "aircos", a);
+
+	a = json_array();
+	for (int i = 0; i < c->no_boards; i++) {
+		board_t *b = &c->boards[i];
+		json_t *values = json_array(), *buses = json_array();
+		size_t k;
+		json_t *u;
+
+		for (int v = 0; v < b->no_values; v++)
+			json_array_append_new(values, json_pack("{s: s, s: s, s: o}",
+						"sub", b->values[v].sub, "value", b->values[v].value,
+						"age", age_json(now, b->values[v].when)));
+
+		json_array_foreach(uses, k, u)
+			if (!strcmp(json_string_value(json_object_get(u, "board")), b->id))
+				json_array_append(buses, u);
+
+		json_array_append_new(a, json_pack("{s: s, s: s, s: o, s: o, s: o}",
+					"id", b->id, "topic", b->topic,
+					"age", age_json(now, b->heard), "values", values,
+					"relays", buses));
+	}
+	json_object_set_new(s, "boards", a);
+	json_decref(uses);
+
+	return s;
+}
+
+static void http_handler(const char *path, http_response_t *r, void *priv) {
+	data_t *d = priv;
+
+	if (!strcmp(path, "/") || !strcmp(path, "/index.html")) {
+		r->status = 200;
+		r->type = "text/html; charset=utf-8";
+		r->body = status_html;
+		r->len = status_html_len;
+	} else if (!strcmp(path, "/status.json")) {
+		json_t *s;
+		char *text;
+
+		pthread_mutex_lock(&d->mutex);
+		s = status_json(d);
+		text = json_dumps(s, JSON_INDENT(1)|JSON_REAL_PRECISION(10));
+		json_decref(s);
+		pthread_mutex_unlock(&d->mutex);
+
+		if (!text) {
+			r->status = 500;
+			r->body = "unable to make status.json\n";
+			return;
+		}
+		r->status = 200;
+		r->type = "application/json";
+		r->body = r->to_free = text;
+		r->len = strlen(text);
+	}
+}
+
 static void usage(const char *argv0) {
 	fprintf(stderr, "usage: %s [-c config] [-t] [-q] [-h]\n"
 			"  -c  configuration file (default " CONFIG_DEFAULT_PATH ")\n"
@@ -4744,6 +5100,7 @@ int main(int argc, char *argv[]) {
 	pthread_t arduino;
 	pthread_t p1;
 	pthread_t mqtt;
+	http_t *http = NULL;
 	pthread_t mysql;
 	pthread_t emeter;
 	pthread_t mangrid; //, hitachi;
@@ -4868,6 +5225,7 @@ int main(int argc, char *argv[]) {
 
 	for (int i = 0; i < sizeof(topics_list)/sizeof(*topics_list); i++)
 		shashtbl_add_elt(&data.topics, &topics_list[i]);
+	data.started = monotonic_s();
 	add_config_topics(&data);
 
 	mosquitto_call(connect, data.m, data.cfg.mqtt_host, data.cfg.mqtt_port,
@@ -4919,6 +5277,10 @@ int main(int argc, char *argv[]) {
 			pthread_create(&modbus_io[i], NULL, modbus_io_thread, &data.inverters[i]);
 	}
 
+	// without the status page domoctopus still does its work
+	if (data.cfg.http_port)
+		http = http_start(data.cfg.http_listen, data.cfg.http_port, http_handler, &data);
+
 	ev_run(loop, 0);
 
 	// the signal handler for SIGINT en SIGTERM set keep_running to zero,
@@ -4944,6 +5306,9 @@ int main(int argc, char *argv[]) {
 		pthread_cond_signal(&data.inverters[i].io.cond);
 		pthread_mutex_unlock(&data.inverters[i].io.mutex);
 	}
+
+	VERBOSE("waiting on http thread");
+	http_stop(http);
 
 	VERBOSE("waiting on mqtt thread");
 	pthread_join(mqtt, NULL);

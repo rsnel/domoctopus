@@ -32,13 +32,52 @@ typedef enum climate_mode_e {
 typedef struct room_s room_t;
 typedef struct pump_s pump_t;
 
+/* last payload on <board>/out/<sub> */
+typedef struct board_value_s {
+	char *sub;			/* r1, i1, ... */
+	char *value;
+	time_t when;			/* monotonic */
+} board_value_t;
+
+/* a Dingtian relay board, everything it publishes is kept for the
+ * status page */
+typedef struct board_s {
+	const char *id;
+	const char *topic;		/* /dingtian/relay1234 */
+	char *out_topic;		/* <topic>/out/#, subscribed */
+
+	/* state */
+	board_value_t *values;
+	int no_values;
+	time_t heard;			/* monotonic, 0 = never */
+} board_t;
+
 /* a relay (or any MQTT switch): topic and the payloads that mean
  * active (zone/valve open, pump on) and inactive */
 typedef struct relay_s {
 	char *topic;			/* <board>/in/r<n> */
 	char *state_topic;		/* <board>/out/r<n> */
 	const char *active, *inactive;
+	board_t *board;
+	int channel;
+
+	/* state */
+	const char *sent;		/* last payload sent, NULL = never */
+	time_t sent_when;		/* monotonic */
 } relay_t;
+
+/* an airco; only its state is used, for sensors and the status page */
+typedef struct airco_s {
+	const char *id;
+	const char *type;		/* faikin */
+	const char *host;		/* its web interface */
+	const char *mqtt_name;
+	char *state_topic;		/* state/<mqtt_name> */
+
+	/* state */
+	json_t *state;			/* last payload, NULL = none yet */
+	time_t heard;			/* monotonic */
+} airco_t;
 
 /* a source of temperature (and maybe humidity, battery) */
 typedef struct sensor_s {
@@ -109,6 +148,7 @@ typedef struct radiator_s {
 	int backoff;			/* s, before repeating preset_sent */
 	int offline;			/* zigbee2mqtt availability says offline */
 	int retry_now;			/* it is back, don't wait for the backoff */
+	json_t *state;			/* last payload, for the status page */
 } radiator_t;
 
 typedef enum combine_e { COMBINE_PRIORITY, COMBINE_MEDIAN, COMBINE_MEAN } combine_t;
@@ -126,6 +166,8 @@ struct room_s {
 	int no_zones;
 	radiator_t **radiators;
 	int no_radiators;
+	airco_t **aircos;
+	int no_aircos;
 
 	/* domoctopus/radiator_<id>/... */
 	char *action, *setpoint_state, *setpoint_command, *mode_state,
@@ -171,6 +213,10 @@ typedef struct config_s {
 
 	const char *emeter_local_ip;
 
+	/* status page, port 0: no web server */
+	const char *http_listen;	/* NULL: every address */
+	int http_port;
+
 	/* boiler and thermostat */
 	const char *boiler_topic, *heatingtemp_topic;
 	double min_supply_temp, max_supply_temp;
@@ -178,6 +224,10 @@ typedef struct config_s {
 	      *thermostat_setpoint, *thermostat_setpoint_topic;
 	double nudge;
 
+	board_t *boards;
+	int no_boards;
+	airco_t *aircos;
+	int no_aircos;
 	sensor_t *sensors;
 	int no_sensors;
 	pump_t *pumps;
