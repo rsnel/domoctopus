@@ -289,36 +289,19 @@
 		//   airco: electricity_price / COP(outdoor temperature)
 		// a price comes from "fixed" (price), "mqtt" (topic, path in
 		// payload) or "mysql": a query over the existing database
-		// connection (lines joined with newlines), the first column of
-		// the first row; it is run at every multiple of 'align' seconds
+		// connection (a string, or an array of lines that are joined with
+		// newlines), the first column of the first row; it is run at every multiple of 'align' seconds
 		// (UTC) plus 'offset', and the result times 'scale' is the price
 		// in EUR; fallback_price (EUR) is used while the query fails or
 		// returns no row (e.g. when the prices of the next day were not
 		// loaded at 13:00-14:00)
 		//
-		// the queries return millicents (EUR) incl. all fees, taxes and btw;
-		// the tax/fee/btw periods end at the start of the next row, so the
-		// newest row of each table needs a successor (sentinel)
+		// the queries return millicents (EUR) incl. all fees, taxes and btw,
+		// from the views in price_views.sql
 		"gas": {
 			"source": "mysql",				// price from 18:00 to 18:00
 			// the latest price that has started (not more than 2 days old)
-			"query": [
-				"SELECT ROUND(1000*ROUND((100+btw_percent)*(egsi_price+fee_gas_per_m3+tax_gas_per_m3), 3), 0) FROM egsi",
-				"JOIN (",
-				"\tSELECT tax_gas.tax_gas_per_m3, tax_gas.tax_gas_start, next_tax_gas.tax_gas_start tax_gas_end FROM tax_gas",
-				"\tJOIN tax_gas AS next_tax_gas ON next_tax_gas.prev_tax_gas_id = tax_gas.tax_gas_id",
-				") AS ebal ON tax_gas_start <= egsi_start AND tax_gas_end > egsi_start",
-				"JOIN (",
-				"\tSELECT fee_gas.fee_gas_per_m3, fee_gas.fee_gas_start, next_fee_gas.fee_gas_start fee_gas_end FROM fee_gas",
-				"\tJOIN fee_gas AS next_fee_gas ON next_fee_gas.prev_fee_gas_id = fee_gas.fee_gas_id",
-				") AS efee ON fee_gas_start <= egsi_start AND fee_gas_end > egsi_start",
-				"JOIN (",
-				"\tSELECT btw.btw_percent, btw.btw_start, next_btw.btw_start btw_end FROM btw",
-				"\tJOIN btw AS next_btw ON next_btw.prev_btw_id = btw.btw_id",
-				") AS ebtw ON btw_start <= egsi_start AND btw_end > egsi_start",
-				"WHERE egsi_start <= UNIX_TIMESTAMP() AND egsi_start > UNIX_TIMESTAMP() - 2*86400",
-				"ORDER BY egsi_start DESC LIMIT 1"
-			],
+			"query": "SELECT gas FROM v_gas_price WHERE egsi_start <= UNIX_TIMESTAMP() AND egsi_start > UNIX_TIMESTAMP() - 2*86400 ORDER BY egsi_start DESC LIMIT 1",
 			"scale": 0.00001,				// millicent -> EUR, per m3
 			"align": 900, "offset": 5,
 			"fallback_price": 1.40,				// TODO EUR/m3
@@ -327,22 +310,7 @@
 		},
 		"electricity": {
 			"source": "mysql",				// changes every quarter
-			"query": [
-				"SELECT ROUND(1000*ROUND((100+btw_percent)*(epex_price+fee_per_kwh+tax_per_kwh), 3), 0) FROM epex",
-				"JOIN (",
-				"\tSELECT tax.tax_per_kwh, tax.tax_start, next_tax.tax_start tax_end FROM tax",
-				"\tJOIN tax AS next_tax ON next_tax.prev_tax_id = tax.tax_id",
-				") AS ebal ON tax_start <= epex_start AND tax_end > epex_start",
-				"JOIN (",
-				"\tSELECT fee.fee_per_kwh, fee.fee_start, next_fee.fee_start fee_end FROM fee",
-				"\tJOIN fee AS next_fee ON next_fee.prev_fee_id = fee.fee_id",
-				") AS efee ON fee_start <= epex_start AND fee_end > epex_start",
-				"JOIN (",
-				"\tSELECT btw.btw_percent, btw.btw_start, next_btw.btw_start btw_end FROM btw",
-				"\tJOIN btw AS next_btw ON next_btw.prev_btw_id = btw.btw_id",
-				") AS ebtw ON btw_start <= epex_start AND btw_end > epex_start",
-				"WHERE epex_start <= UNIX_TIMESTAMP() AND epex_start + 900 > UNIX_TIMESTAMP()"
-			],
+			"query": "SELECT buy FROM v_electricity_price WHERE epex_start <= UNIX_TIMESTAMP() AND epex_start + 900 > UNIX_TIMESTAMP()",
 			"scale": 0.00001,				// millicent -> EUR, per kWh
 			"align": 900, "offset": 5,
 			"fallback_price": 0.30,				// TODO EUR/kWh
@@ -351,22 +319,7 @@
 			// from 2027 without the energy tax (end of netting)
 			"export": {
 				"source": "mysql",
-				"query": [
-					"SELECT ROUND(1000*ROUND((100+btw_percent)*(epex_price+fee_per_kwh+IF(YEAR(FROM_UNIXTIME(epex_start)) >= 2027, 0, tax_per_kwh)), 3), 0) FROM epex",
-					"JOIN (",
-					"\tSELECT tax.tax_per_kwh, tax.tax_start, next_tax.tax_start tax_end FROM tax",
-					"\tJOIN tax AS next_tax ON next_tax.prev_tax_id = tax.tax_id",
-					") AS ebal ON tax_start <= epex_start AND tax_end > epex_start",
-					"JOIN (",
-					"\tSELECT fee.fee_per_kwh, fee.fee_start, next_fee.fee_start fee_end FROM fee",
-					"\tJOIN fee AS next_fee ON next_fee.prev_fee_id = fee.fee_id",
-					") AS efee ON fee_start <= epex_start AND fee_end > epex_start",
-					"JOIN (",
-					"\tSELECT btw.btw_percent, btw.btw_start, next_btw.btw_start btw_end FROM btw",
-					"\tJOIN btw AS next_btw ON next_btw.prev_btw_id = btw.btw_id",
-					") AS ebtw ON btw_start <= epex_start AND btw_end > epex_start",
-					"WHERE epex_start <= UNIX_TIMESTAMP() AND epex_start + 900 > UNIX_TIMESTAMP()"
-				],
+				"query": "SELECT sell FROM v_electricity_price WHERE epex_start <= UNIX_TIMESTAMP() AND epex_start + 900 > UNIX_TIMESTAMP()",
 				"scale": 0.00001,
 				"align": 900, "offset": 5,
 				"fallback_price": 0.05			// TODO EUR/kWh
