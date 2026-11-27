@@ -207,6 +207,11 @@ typedef struct mysql_command_s {
 	const char *query;
 	MYSQL_BIND *bind_param, *bind_result;
 
+	/* if set: every row is fetched into bind_result and row() is
+	 * called (in the mysql thread) after each one */
+	void (*row)(void *row_priv);
+	void *row_priv;
+
 	void *priv;
 
 	int ret;
@@ -1022,12 +1027,15 @@ void on_max_heatingtemp_command(data_t *d, json_t *j, const char *topic, void *p
 	mq_publishj(d->m, d->max_heatingtemp_state, "{ s: f }", "max_heatingtemp", d->max_heatingtemp);
 }
 
-int do_mysql_query(data_t *d, MYSQL_BIND *bind_result, const char *query, MYSQL_BIND *bind_param) {
+static int mysql_query_common(data_t *d, MYSQL_BIND *bind_result, const char *query,
+		MYSQL_BIND *bind_param, void (*row)(void*), void *row_priv) {
 	mysql_command_t c = {
 		.next = NULL,
 		.query = query,
 		.bind_param = bind_param,
 		.bind_result = bind_result,
+		.row = row,
+		.row_priv = row_priv,
 		.priv = d,
 		.mutex = PTHREAD_MUTEX_INITIALIZER,
                 .cond = PTHREAD_COND_INITIALIZER,
@@ -1053,6 +1061,17 @@ int do_mysql_query(data_t *d, MYSQL_BIND *bind_result, const char *query, MYSQL_
 	pthread_mutex_unlock(&c.mutex);
 
 	return c.ret;
+}
+
+/* one row (or none) into bind_result */
+int do_mysql_query(data_t *d, MYSQL_BIND *bind_result, const char *query, MYSQL_BIND *bind_param) {
+	return mysql_query_common(d, bind_result, query, bind_param, NULL, NULL);
+}
+
+/* every row into bind_result, row(row_priv) after each; 0 on success */
+int do_mysql_query_rows(data_t *d, MYSQL_BIND *bind_result, const char *query,
+		MYSQL_BIND *bind_param, void (*row)(void*), void *row_priv) {
+	return mysql_query_common(d, bind_result, query, bind_param, row, row_priv);
 }
 
 void queue_arduino_command(data_t *d, void (*callback)(arduino_command_t*), int cmdlen, ...) {
@@ -2253,6 +2272,20 @@ void mysql_loop(data_t *d) {
 
 				if (mysql_stmt_bind_result(stmt->stmt, c->bind_result)) {
 					WARNING("mysql_stmt_bind_result: %s", mysql_stmt_error(stmt->stmt));
+					goto end;
+				}
+
+				if (c->row) {
+					while ((c->ret = mysql_stmt_fetch(stmt->stmt)) == 0)
+						(*c->row)(c->row_priv);
+					if (c->ret != MYSQL_NO_DATA) {
+						WARNING("fetching rows of \"%s\": %s", c->query,
+								c->ret == MYSQL_DATA_TRUNCATED ? "data truncated" :
+								mysql_stmt_error(stmt->stmt));
+						c->ret = -1;
+						goto end;
+					}
+					c->ret = 0;
 					goto end;
 				}
 
@@ -5121,6 +5154,87 @@ static json_t *status_json(data_t *d) {
 	return s;
 }
 
+/* electricity prices for the status page: from the start of today (local
+ * time) until the last known one, from v_electricity_price (see
+ * price_views.sql); only used by the http thread, cached */
+#define PRICES_REFRESH	300	/* s, new day-ahead prices show up within this */
+#define PRICES_RETRY	60	/* s, after an error */
+
+static struct {
+	json_t *json;		/* last answer, NULL = none yet */
+	time_t fetched;		/* monotonic */
+	time_t day_start;	/* of the answer */
+	int failed;
+} prices;
+
+typedef struct price_row_s {
+	long long start, buy, sell;
+	my_bool buy_null, sell_null;
+	json_t *rows;
+} price_row_t;
+
+static void price_row(void *priv) {
+	price_row_t *p = priv;
+
+	json_array_append_new(p->rows, json_pack("[I, o, o]", (json_int_t)p->start,
+				p->buy_null ? json_null() : json_integer(p->buy),
+				p->sell_null ? json_null() : json_integer(p->sell)));
+}
+
+static time_t local_day_start(time_t t) {
+	struct tm tm;
+
+	localtime_r(&t, &tm);
+	tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+
+	return mktime(&tm);
+}
+
+static json_t *get_prices(data_t *d) {
+	time_t t = time(NULL), now = monotonic_s(), day_start = local_day_start(t);
+	long long from = day_start;
+	price_row_t p = { .rows = json_array() };
+	MYSQL_BIND param[1] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+	};
+	MYSQL_BIND result[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &p.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &p.buy, .is_null = &p.buy_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &p.sell, .is_null = &p.sell_null },
+	};
+
+	if (prices.json && prices.day_start == day_start &&
+			now - prices.fetched < (prices.failed ? PRICES_RETRY : PRICES_REFRESH)) {
+		json_decref(p.rows);
+		return json_incref(prices.json);
+	}
+
+	// the http thread waits for the mysql thread, never with d->mutex
+	if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
+				"CAST(sell AS SIGNED) FROM v_electricity_price "
+				"WHERE epex_start >= ? ORDER BY epex_start",
+				param, price_row, &p)) {
+		json_decref(p.rows);
+		// keep showing the old prices of today, if there are any
+		if (prices.json && prices.day_start == day_start) {
+			prices.failed = 1;
+			prices.fetched = now;
+			return json_incref(prices.json);
+		}
+		return json_pack("{s: s}", "error", "unable to get the prices from the database");
+	}
+
+	json_decref(prices.json);
+	prices.json = json_pack("{s: I, s: s, s: o}", "day_start", (json_int_t)day_start,
+			"unit", "millicent/kWh", "prices", p.rows);
+	prices.fetched = now;
+	prices.day_start = day_start;
+	prices.failed = 0;
+
+	return json_incref(prices.json);
+}
+
 static void http_handler(const char *path, http_response_t *r, void *priv) {
 	data_t *d = priv;
 
@@ -5129,6 +5243,25 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		r->type = "text/html; charset=utf-8";
 		r->body = status_html;
 		r->len = status_html_len;
+	} else if (!strcmp(path, "/prices.json")) {
+		json_t *p = get_prices(d);
+		char *text;
+
+		// now: the clock of domoctopus, for the marker (the cached
+		// object is only used by this thread, so it may be changed)
+		json_object_set_new(p, "now", json_integer(time(NULL)));
+		text = json_dumps(p, JSON_COMPACT);
+		json_decref(p);
+
+		if (!text) {
+			r->status = 500;
+			r->body = "unable to make prices.json\n";
+			return;
+		}
+		r->status = 200;
+		r->type = "application/json";
+		r->body = r->to_free = text;
+		r->len = strlen(text);
 	} else if (!strcmp(path, "/status.json")) {
 		json_t *s;
 		char *text;

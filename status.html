@@ -82,6 +82,29 @@ details .kv { margin-top: 6px; }
 	border-top: 1px solid var(--line); align-items: center; }
 .err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
 a.ext { color: var(--accent); }
+/* price chart: categorical slots 1 and 2, validated for both modes */
+#prices_c { --buy: #257de0; --sell: #f47230; }
+@media (prefers-color-scheme: dark) { #prices_c { --buy: #338ced; --sell: #e76624; } }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
+.chart .grid line { stroke: var(--line); stroke-width: 1; }
+.chart .axis text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .zero { stroke: var(--muted); stroke-width: 1; }
+.chart .series { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.chart .buy { stroke: var(--buy); }
+.chart .sell { stroke: var(--sell); }
+.chart .label { fill: var(--fg); font-size: 12px; font-weight: 600; }
+.chart .now line { stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.chart .now text { fill: var(--fg); font-size: 12px; font-weight: 600; }
+.chart .past { fill: var(--muted); opacity: .07; }
+.chart .cross { stroke: var(--muted); stroke-width: 1; }
+.chart .dot { stroke: var(--card); stroke-width: 2; }
+.legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; align-items: center; flex-wrap: wrap; }
+.legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line);
+	border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15);
+	display: none; white-space: nowrap; font-variant-numeric: tabular-nums; z-index: 1; }
+.tip .sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
 </style>
 </head>
 <body>
@@ -89,7 +112,7 @@ a.ext { color: var(--accent); }
 	<h1>domoctopus</h1>
 	<span class="meta" id="meta">loading…</span>
 	<nav>
-		<a href="#heating">heating</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
+		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
 		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="status.json">json</a>
 	</nav>
@@ -98,6 +121,8 @@ a.ext { color: var(--accent); }
 	<div class="err" id="err"></div>
 	<h2 id="heating">Heating</h2>
 	<div class="tiles" id="tiles"></div>
+	<h2 id="prices">Electricity price</h2>
+	<div class="card" id="prices_c"><p class="muted">loading…</p></div>
 	<h2 id="rooms">Rooms</h2>
 	<div class="card tablecard" id="rooms_t"></div>
 	<h2 id="pumps">Floor heating pumps and zones</h2>
@@ -429,6 +454,136 @@ async function refresh() {
 		$("err").style.display = "block";
 	}
 }
+
+// electricity prices: buy and sell per quarter (millicent/kWh) from the
+// start of today until the last known one, as step lines; ct/kWh shown
+let P = null, priceTimer = null;
+
+function ct(m) { return m === null || m === undefined ? "–" : (m/1000).toFixed(2); }
+function hhmm(t) { return new Date(t*1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+function dayName(t) { return new Date(t*1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); }
+
+function niceStep(range, n) {
+	const raw = range/n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+	for (const m of [1, 2, 2.5, 5, 10]) if (m*mag >= raw) return m*mag;
+	return 10*mag;
+}
+
+function renderPrices() {
+	const box = $("prices_c");
+	if (!P) return;
+	if (P.error || !P.prices || !P.prices.length) {
+		box.innerHTML = '<p class="muted">' + esc(P.error || "no prices in the database from today on") + '</p>';
+		return;
+	}
+	const rows = P.prices, now = P.now;
+	// a row lasts until the next one; the last one a quarter (or as long as the one before)
+	const len = rows.length > 1 ? rows[rows.length-1][0] - rows[rows.length-2][0] : 900;
+	const t0 = P.day_start, t1 = rows[rows.length-1][0] + len;
+	const vals = rows.flatMap(r => [r[1], r[2]]).filter(v => v !== null).map(v => v/1000);
+	let lo = Math.min(0, ...vals), hi = Math.max(...vals);
+	const step = niceStep(hi - lo || 1, 5);
+	lo = Math.floor(lo/step)*step; hi = Math.ceil(hi/step)*step;
+
+	const W = Math.max(box.clientWidth - 28, 320), H = 260, ml = 44, mr = 46, mt = 18, mb = 34;
+	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
+	const y = v => mt + (hi - v)/(hi - lo)*(H - mt - mb);
+	const cur = rows.filter(r => r[0] <= now).pop();
+
+	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="electricity price per quarter, buy and sell">';
+	// past part of the day, recessive
+	if (now > t0) svg += '<rect class="past" x="' + ml + '" y="' + mt + '" width="' + (Math.min(x(now), W - mr) - ml) + '" height="' + (H - mt - mb) + '"/>';
+	// horizontal grid + y labels
+	svg += '<g class="grid">';
+	for (let v = lo; v <= hi + step/2; v += step) svg += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(v) + '" y2="' + y(v) + '"/>';
+	svg += '</g><g class="axis">';
+	for (let v = lo; v <= hi + step/2; v += step)
+		svg += '<text x="' + (ml - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (+v.toFixed(2)) + '</text>';
+	svg += '<text x="' + ml + '" y="10" text-anchor="start">ct/kWh</text>';
+	// x: every 3 hours, midnight with the date
+	for (let t = t0; t <= t1; t += 3600) {
+		const d = new Date(t*1000);
+		if (d.getMinutes() !== 0 || d.getHours() % 3) continue;
+		const mid = d.getHours() === 0;
+		svg += '<line x1="' + x(t) + '" x2="' + x(t) + '" y1="' + (H - mb) + '" y2="' + (H - mb + (mid ? 8 : 4)) + '" stroke="var(--muted)"/>' +
+			'<text x="' + x(t) + '" y="' + (H - mb + 18) + '" text-anchor="middle"' + (mid ? ' font-weight="600"' : '') + '>' +
+			(mid ? dayName(t) : d.getHours() + ':00') + '</text>';
+	}
+	svg += '</g>';
+	if (lo < 0) svg += '<line class="zero" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(0) + '" y2="' + y(0) + '"/>';
+	// step lines (gaps where a value is missing)
+	for (const [k, cls] of [[2, "sell"], [1, "buy"]]) {
+		let d = "", pen = false;
+		rows.forEach((r, i) => {
+			const end = i + 1 < rows.length ? rows[i+1][0] : r[0] + len;
+			if (r[k] === null) { pen = false; return; }
+			const yy = y(r[k]/1000);
+			d += (pen ? "L" : "M") + x(r[0]) + " " + yy + "H" + x(end);
+			pen = true;
+		});
+		svg += '<path class="series ' + cls + '" d="' + d + '"/>';
+	}
+	// direct labels at the right end
+	const last = rows[rows.length-1];
+	const lb = last[1] !== null ? y(last[1]/1000) : null, ls = last[2] !== null ? y(last[2]/1000) : null;
+	let lby = lb, lsy = ls;
+	if (lb !== null && ls !== null && Math.abs(lb - ls) < 14) { const m = (lb + ls)/2; lby = m - 7; lsy = m + 7; }
+	if (lb !== null) svg += '<text class="label" x="' + (W - mr + 6) + '" y="' + (lby + 4) + '">buy</text>';
+	if (ls !== null) svg += '<text class="label" x="' + (W - mr + 6) + '" y="' + (lsy + 4) + '">sell</text>';
+	// now
+	if (now >= t0 && now <= t1) {
+		const nx = x(now);
+		svg += '<g class="now"><line x1="' + nx + '" x2="' + nx + '" y1="' + (mt - 6) + '" y2="' + (H - mb) + '"/>' +
+			'<text x="' + nx + '" y="' + (mt - 8) + '" text-anchor="middle">now ' + hhmm(now) + '</text></g>';
+		if (cur && cur[1] !== null) svg += '<circle class="dot" cx="' + nx + '" cy="' + y(cur[1]/1000) + '" r="4.5" fill="var(--buy)"/>';
+		if (cur && cur[2] !== null) svg += '<circle class="dot" cx="' + nx + '" cy="' + y(cur[2]/1000) + '" r="4.5" fill="var(--sell)"/>';
+	}
+	// hover layer
+	svg += '<line class="cross" id="pcross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
+		'<rect id="phit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/></svg>';
+
+	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
+	const head = '<div class="legend"><span>' + sw("buy") + 'buy</span><span>' + sw("sell") + 'sell (feed-in)</span>' +
+		'<span class="muted">now: buy <b>' + (cur ? ct(cur[1]) : "–") + '</b>, sell <b>' + (cur ? ct(cur[2]) : "–") +
+		'</b> ct/kWh · incl. tax and btw · known until ' + dayName(t1) + ' ' + hhmm(t1) + '</span></div>';
+	const table = '<details><summary>table (' + rows.length + ' rows)</summary><table><tr><th>from</th>' +
+		'<th class="num">buy ct/kWh</th><th class="num">sell ct/kWh</th></tr>' +
+		rows.map(r => '<tr' + (r === cur ? ' style="font-weight:600"' : '') + '><td>' + dayName(r[0]) + ' ' + hhmm(r[0]) + '</td><td class="num">' +
+			ct(r[1]) + '</td><td class="num">' + ct(r[2]) + '</td></tr>').join("") + '</table></details>';
+	const wasOpen = box.querySelector("details[open]") !== null;
+	box.innerHTML = head + '<div class="chart">' + svg + '<div class="tip" id="ptip"></div></div>' + table;
+	if (wasOpen) box.querySelector("details").open = true;
+
+	const hit = $("phit"), cross = $("pcross"), tip = $("ptip"), svgEl = box.querySelector("svg");
+	hit.addEventListener("mousemove", e => {
+		const pt = svgEl.getBoundingClientRect(), sx = (e.clientX - pt.left)*W/pt.width;
+		const t = t0 + (sx - ml)/(W - ml - mr)*(t1 - t0);
+		const r = rows.filter(r => r[0] <= t).pop();
+		if (!r) { tip.style.display = cross.style.display = "none"; return; }
+		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
+		tip.innerHTML = '<b>' + dayName(r[0]) + ' ' + hhmm(r[0]) + '</b><br>' + sw("buy") + 'buy ' + ct(r[1]) +
+			'<br>' + sw("sell") + 'sell ' + ct(r[2]) + ' <span class="muted">ct/kWh</span>';
+		tip.style.display = "block";
+		const px = (e.clientX - pt.left);
+		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
+		tip.style.top = "30px";
+	});
+	hit.addEventListener("mouseleave", () => { tip.style.display = cross.style.display = "none"; });
+}
+
+async function refreshPrices() {
+	try {
+		const r = await fetch("prices.json", { cache: "no-store" });
+		P = r.ok ? await r.json() : { error: "HTTP " + r.status };
+	} catch (e) {
+		P = { error: "no connection with domoctopus: " + e.message };
+	}
+	renderPrices();
+}
+
+refreshPrices();
+setInterval(refreshPrices, 60000);
+window.addEventListener("resize", renderPrices);
 
 refresh();
 setInterval(refresh, REFRESH);

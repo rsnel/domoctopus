@@ -61,6 +61,11 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
 - the aircos: everything the Faikin publishes on state/<name>, with a
   link to its own web interface
 
+It also shows a chart of the electricity price (buy and sell per quarter,
+from the start of today until the last known price, with a "now" line),
+from the view v_electricity_price (price_views.sql); /prices.json is that
+data, cached for 5 minutes.
+
 /status.json is the same as JSON. There is no login: let it listen on
 the LAN only ("listen": "192.168.1.1" for one address). Without the http
 section there is no web server; if the port is taken domoctopus warns
