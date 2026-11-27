@@ -9,16 +9,44 @@ make            builds domoctopus (needs libmosquitto, jansson, libev,
                 libmodbus, mariadb connector/c and libcurl)
 make check      unit tests for codec.c (COBS/fletcher16 of the arduino
                 link, CRC16 and field parsers of P1, big endian readers
-                of the SMA speedwire packets); needs no extra libraries
-make install    installs to /usr/local/bin and restarts the service,
-                the previous binary is kept for 'make restore'
+                of the SMA speedwire packets), mbcmd.c (modbus values)
+                and config.c (loads domoctopus.jsonc and broken variants)
+make install    checks /etc/domoctopus/domoctopus.jsonc, installs to
+                /usr/local/bin and restarts the service, the previous
+                binary is kept for 'make restore'
+make checkconfig  checks /etc/domoctopus/domoctopus.jsonc
+
+Configuration
+-------------
+
+Everything that is specific for the house is in a configuration file,
+default /etc/domoctopus/domoctopus.jsonc (JSON with // comments): the
+rooms with their sensors, floor heating zones and radiators, the pumps,
+relay boards, boiler and thermostat, the inverters, the serial ports,
+the energy meter interface, the database and the MQTT broker. The file
+in this directory is the configuration of our house and explains the
+format. It contains passwords: install it with
+
+  sudo install -d /etc/domoctopus
+  sudo install -m 600 domoctopus.jsonc /etc/domoctopus/
+
+and put the real passwords in (database, sma_login). credentials.h is
+not used anymore.
+
+Unknown keys, unknown references and the like are errors, with the place
+in the file in the message; check a file with: domoctopus -t -c <file>
+
+Per room, domoctopus publishes the temperature it uses (from the sensors
+of the room) on domoctopus/radiator_<room>/current_temperature, the HA
+climate entity reads it from there.
 
 Writing to the SMA inverters (persistent modbus TCP connection each)
 --------------------------------------------------------------------
 
 mosquitto_pub -t domoctopus/<inverter>/modbus/<register> -m <value>
 
-<inverter> is sb40, si60, sb15left or sb15right. Only writable registers
+<inverter> is the name of an inverter in the configuration (sb40, si60,
+sb15left, sb15right). Only writable registers
 from the SMA modbus lists (modbus_regs.c) are accepted; the data type
 (U32, S32, ...), the scaling (FIX0..FIX4) and the allowed values come
 from those lists. Give values in the units of the documentation:
@@ -43,6 +71,5 @@ domoctopus/<inverter>/modbus/<register>/state. Refused values are
 explained in the log. The connection status is on
 domoctopus/<inverter>/modbus_status.
 
-Options: -q (quiet, only warnings and errors), -h (help)
-
-Copy credentials_sample.h to credentials.h and fill in the passwords.
+Options: -c <file> (configuration file), -t (check the configuration
+and exit), -q (quiet, only warnings and errors), -h (help)
