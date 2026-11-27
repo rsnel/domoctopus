@@ -511,11 +511,13 @@ static int parse_rooms(config_t *c, json_t *j) {
 		if (check_id(where, id)) return -1;
 		room->id = id;
 		room->setpoint_step = 0.5;
+		room->default_setpoint = 18;
 
-		if (unpack(r, where, "{s: s, s?: s, s?: i, s?: F, s: o, s: o, s?: o, s?: o, s?: b}",
+		if (unpack(r, where, "{s: s, s?: s, s?: i, s?: F, s?: F, s: o, s: o, s?: o, s?: o, s?: b}",
 					"name", &room->name, "combine", &combine,
 					"max_age", &room->max_age,
 					"setpoint_step", &room->setpoint_step,
+					"default_setpoint", &room->default_setpoint,
 					"sensors", &sensors, "heat_sources", &hs,
 					"humidity", &humidity, "cool_for", &cool_for,
 					"cooling_only", &cooling_only)) return -1;
@@ -526,6 +528,8 @@ static int parse_rooms(config_t *c, json_t *j) {
 		else return fail(where, "combine must be priority, median or mean");
 
 		if (room->max_age < 0) return fail(where, "max_age must be 0 or more");
+		if (room->default_setpoint < 5 || room->default_setpoint > 30)
+			return fail(where, "default_setpoint must be between 5 and 30");
 
 		if (!json_is_array(sensors)) return fail(where, "sensors must be an array");
 		room->no_sensors = json_array_size(sensors);

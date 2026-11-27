@@ -152,6 +152,8 @@ static void test_broken(void) {
 			"radiator radiator_badkamer has no sensor");
 	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
 			"boiler: min_supply_temp is above max_supply_temp");
+	broken("default_setpoint", "\"default_setpoint\": 18,", "\"default_setpoint\": 40,",
+			"rooms.douchekamer: default_setpoint must be between 5 and 30");
 	broken("http port", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 0 }",
 			"http: port must be between 1 and 65535");
 	broken("http typo", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 8088, \"listn\": \"::\" }",

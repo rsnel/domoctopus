@@ -300,6 +300,9 @@
 		},
 		"douchekamer": {
 			"name": "Douchekamer",				// the old badkamer
+			// setpoint used while there is none on MQTT (a room new in
+			// this file), default 18; after that HA sets it
+			"default_setpoint": 18,
 			"sensors": [ { "sensor": "sensor_douchekamer" } ],
 			"heat_sources": { "zones": [ "zone_douchekamer" ], "radiators": [ "radiator_douchekamer" ] },
 			"humidity": {

@@ -178,6 +178,7 @@ struct room_s {
 	bool temp_valid;
 	double published_temp;		/* last value on current_temperature */
 	double setpoint;
+	double default_setpoint;		/* when MQTT has none (new room) */
 	bool setpoint_valid;
 	climate_mode_t mode;
 	int open;			/* asks for heat */

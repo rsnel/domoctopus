@@ -505,6 +505,7 @@ typedef struct data_s {
 	time_t warmtevraag_when;	/* monotonic, 0 = not yet */
 
 	time_t started;			/* monotonic */
+	time_t mqtt_connected;		/* monotonic, 0 = not yet */
 
 	/* boiler */
 	int pump_active_for_heating;
@@ -675,6 +676,10 @@ static int room_controlled(const room_t *r) {
 	return r->no_zones || r->no_radiators;
 }
 
+/* seconds after connecting to MQTT within which the retained setpoints
+ * must have arrived */
+#define SETPOINT_GRACE 15
+
 void warmtevraag(data_t *d) {
 	config_t *c = &d->cfg;
 	bool vraag = false, hot = false;
@@ -687,6 +692,18 @@ void warmtevraag(data_t *d) {
 		if (!room_controlled(r)) continue;
 
 		r->temp_valid = room_temperature(r, now, &r->temp);
+
+		// the setpoint is kept (retained) on MQTT; a room that has
+		// never had one (new in the configuration) gets the default,
+		// otherwise HA shows no setpoint and the room is never heated
+		if (!r->setpoint_valid && d->mqtt_connected &&
+				now - d->mqtt_connected >= SETPOINT_GRACE) {
+			VERBOSE("room %s has no setpoint on %s, using %.1f", r->id,
+					r->setpoint_state, r->default_setpoint);
+			r->setpoint = r->default_setpoint;
+			r->setpoint_valid = 1;
+			mq_publishj(d->m, r->setpoint_state, "{ s: f }", "setpoint", r->setpoint);
+		}
 
 		// the temperature HA shows, from the sensor(s) of the room
 		if (r->temp_valid && fabs(r->temp - r->published_temp) >= 0.005) {
@@ -1659,6 +1676,7 @@ void on_connect(struct mosquitto *m, void *priv, int rc) {
 
 	pthread_mutex_lock(&d->mutex);
 
+	d->mqtt_connected = monotonic_s();
 	shashtbl_iterator(&d->topics, subscribe_and_init, d);
 	shashtbl_iterator(&d->sensor_topics, subscribe_sensor_topic, d);
 
