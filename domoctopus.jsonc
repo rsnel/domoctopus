@@ -18,11 +18,16 @@
 	},
 
 	// the heat source that everything hangs on
+	//
+	// supply temperature, as in the current code: min_supply_temp is
+	// enough for the floor heating; as soon as a radiator needs heat (its
+	// room is below its setpoint, or its TRV is fully open), the boiler
+	// gets max_supply_temp, the value set in HA (number max_heatingtemp)
 	"boiler": {
 		"data_topic": "ems-esp/boiler_data",		// tapwateractive, heatingpump, heatingtemp
 		"heatingtemp_topic": "ems-esp/boiler/heatingtemp",
-		"min_supply_temp": 45,
-		"max_supply_temp": 70,				// default, overridable from HA (max_heatingtemp)
+		"min_supply_temp": 45,				// floor heating
+		"max_supply_temp": 70,				// radiators; default, set from HA
 
 		// the boiler only fires if the EMS thermostat asks for heat, domoctopus
 		// pushes its setpoint 2 degrees above/below the room temperature
@@ -38,9 +43,6 @@
 	// floor heating pumps, each with its own zones; a pump runs while one
 	// of its zones is open and the boiler heats (heatingpump && !tapwateractive)
 	//
-	// supply_temp: boiler supply temperature requested while the zone (or
-	// radiator) asks for heat, the highest request wins
-	//
 	// All floor heating valves are NO (normally open): relay ON closes the
 	// zone, OFF opens it; when the pump stops all zone relays go OFF (open),
 	// as in the current code. Radiator valves on relays are NC: ON opens.
@@ -48,21 +50,18 @@
 	"pumps": {
 		"pump_beneden": {
 			"relay": { "board": "dingtian01", "channel": 5, "on": "ON", "off": "OFF" },
-			"supply_temp": 45,
 			"zones_when_idle": "open",		// as now: all zone relays OFF
 			"zones": {
 				"zone_recreatiekamer": { "relay": { "board": "dingtian01", "channel": 1, "open": "OFF", "close": "ON" } },
 				"zone_logeerkamer":     { "relay": { "board": "dingtian01", "channel": 2, "open": "OFF", "close": "ON" } },
 				"zone_opslaghok":      { "relay": { "board": "dingtian01", "channel": 3, "open": "OFF", "close": "ON" } },
-				// the old badkamer; the code asks 95 here, probably for the
-				// radiator that now has its own entry: 45 should do, TODO
-				"zone_douchekamer":    { "relay": { "board": "dingtian01", "channel": 4, "open": "OFF", "close": "ON" },
-				                         "supply_temp": 95 }
+				// the old badkamer; the code asks 95 here because of the
+				// radiator on r8, which now has its own entry
+				"zone_douchekamer":    { "relay": { "board": "dingtian01", "channel": 4, "open": "OFF", "close": "ON" } }
 			}
 		},
 		"pump_badkamer": {
 			"relay": { "board": "dingtian02", "channel": 3, "on": "ON", "off": "OFF" },
-			"supply_temp": 45,
 			"zones_when_idle": "open",
 			"zones": {
 				"zone_badkamer":   { "relay": { "board": "dingtian02", "channel": 4, "open": "OFF", "close": "ON" } },
@@ -71,7 +70,6 @@
 		},
 		"pump_dakterras": {
 			"relay": { "board": "dingtian02", "channel": 6, "on": "ON", "off": "OFF" },
-			"supply_temp": 45,
 			"zones_when_idle": "open",
 			"zones": {
 				"zone_dakterraskeuken": { "relay": { "board": "dingtian02", "channel": 7, "open": "OFF", "close": "ON" } },
@@ -83,23 +81,23 @@
 	},
 
 	// radiators, either a zigbee TRV or a plain valve on a relay; both are
-	// on the boiler circuit directly (no floor heating pump)
+	// on the boiler circuit directly (no floor heating pump); while one
+	// needs heat the boiler supplies max_supply_temp
 	"radiators": {
 		"radiator_salon": {
 			"type": "trv",
 			"topic": "zigbee2mqtt/radiator_salon",
 			"set_topic": "zigbee2mqtt/radiator_salon/set",
-			"position": "position",				// 100 = fully open -> heat demand
-			"supply_temp": 95
+			"position": "position"				// 100 = fully open -> heat demand
 		},
-		"radiator_nerdkamer":      { "type": "trv", "topic": "zigbee2mqtt/radiator_nerdkamer", "set_topic": "zigbee2mqtt/radiator_nerdkamer/set", "position": "position", "supply_temp": 95 },
-		"radiator_keuken":         { "type": "trv", "topic": "zigbee2mqtt/radiator_keuken", "set_topic": "zigbee2mqtt/radiator_keuken/set", "position": "position", "supply_temp": 95 },
-		"radiator_voorslaapkamer": { "type": "trv", "topic": "zigbee2mqtt/radiator_voorslaapkamer", "set_topic": "zigbee2mqtt/radiator_voorslaapkamer/set", "position": "position", "supply_temp": 95 },
+		"radiator_nerdkamer":      { "type": "trv", "topic": "zigbee2mqtt/radiator_nerdkamer", "set_topic": "zigbee2mqtt/radiator_nerdkamer/set", "position": "position" },
+		"radiator_keuken":         { "type": "trv", "topic": "zigbee2mqtt/radiator_keuken", "set_topic": "zigbee2mqtt/radiator_keuken/set", "position": "position" },
+		"radiator_voorslaapkamer": { "type": "trv", "topic": "zigbee2mqtt/radiator_voorslaapkamer", "set_topic": "zigbee2mqtt/radiator_voorslaapkamer/set", "position": "position" },
 
 		// NC valves, opened (relay ON) when the room asks for heat; the
 		// douchekamer one is the r8 that the code now switches for the badkamer
-		"radiator_douchekamer": { "type": "valve", "relay": { "board": "dingtian01", "channel": 8, "open": "ON", "close": "OFF" }, "supply_temp": 95 },
-		"radiator_badkamer":    { "type": "valve", "relay": { "board": "dingtian02", "channel": 1, "open": "ON", "close": "OFF" }, "supply_temp": 95 }
+		"radiator_douchekamer": { "type": "valve", "relay": { "board": "dingtian01", "channel": 8, "open": "ON", "close": "OFF" } },
+		"radiator_badkamer":    { "type": "valve", "relay": { "board": "dingtian02", "channel": 1, "open": "ON", "close": "OFF" } }
 	},
 
 	// Daikin units with a Faikin ESP32 (github.com/revk/ESP32-Faikin):
