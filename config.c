@@ -1,0 +1,649 @@
+/* config.c - read and check domoctopus.jsonc
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include "verbose.h"
+#include "config.h"
+
+/* the file is JSON with // comments; every error message names the
+ * place in the file like rooms.salon.sensors[2] */
+
+static int fail(const char *where, const char *fmt, ...) {
+	va_list ap;
+	char msg[256];
+
+	va_start(ap, fmt);
+	vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+
+	WARNING("config: %s: %s", where, msg);
+
+	return -1;
+}
+
+/* strict unpack: keys that are not in the format are errors (typos) */
+static int unpack(json_t *j, const char *where, const char *fmt, ...) {
+	json_error_t error;
+	va_list ap;
+
+	va_start(ap, fmt);
+	int ret = json_vunpack_ex(j, &error, JSON_STRICT, fmt, ap);
+	va_end(ap);
+
+	if (ret) return fail(where, "%s", error.text);
+
+	return 0;
+}
+
+static char *xasprintf(const char *fmt, ...) {
+	va_list ap;
+	char *s;
+
+	va_start(ap, fmt);
+	if (vasprintf(&s, fmt, ap) == -1) FATAL("out of memory");
+	va_end(ap);
+
+	return s;
+}
+
+static void *xcalloc(size_t n, size_t size) {
+	void *p = calloc(n ? n : 1, size);
+	if (!p) FATAL("out of memory");
+	return p;
+}
+
+/* ids end up in MQTT topics */
+static int check_id(const char *where, const char *id) {
+	if (!*id) return fail(where, "empty id");
+	for (const char *p = id; *p; p++)
+		if (!(*p >= 'a' && *p <= 'z') && !(*p >= '0' && *p <= '9') && *p != '_')
+			return fail(where, "id \"%s\" may only contain a-z, 0-9 and _", id);
+	return 0;
+}
+
+/* replace // comments outside strings by spaces, newlines stay, so
+ * line numbers in error messages are right */
+static void strip_comments(char *s, size_t len) {
+	int in_string = 0;
+
+	for (size_t i = 0; i < len; i++) {
+		if (in_string) {
+			if (s[i] == '\\' && i + 1 < len) i++;
+			else if (s[i] == '"') in_string = 0;
+		} else if (s[i] == '"') {
+			in_string = 1;
+		} else if (s[i] == '/' && i + 1 < len && s[i+1] == '/') {
+			while (i < len && s[i] != '\n') s[i++] = ' ';
+		}
+	}
+}
+
+int json_path_number(json_t *j, const char *path, double *out) {
+	char key[64];
+
+	while (j && *path) {
+		size_t len = strcspn(path, ".");
+		if (len >= sizeof(key)) return -1;
+		memcpy(key, path, len);
+		key[len] = '\0';
+		j = json_object_get(j, key);
+		path += len;
+		if (*path == '.') path++;
+	}
+
+	if (!json_is_number(j)) return -1;
+
+	*out = json_number_value(j);
+
+	return 0;
+}
+
+static int sensor_fresh(const sensor_t *s, int max_age, time_t now) {
+	return s->valid && (max_age == 0 || now - s->when <= max_age);
+}
+
+static int cmp_double(const void *a, const void *b) {
+	double x = *(const double*)a, y = *(const double*)b;
+	return (x > y) - (x < y);
+}
+
+int room_temperature(const room_t *r, time_t now, double *out) {
+	double v[r->no_sensors ? r->no_sensors : 1];
+	int n = 0;
+
+	for (int i = 0; i < r->no_sensors; i++) {
+		const room_sensor_t *rs = &r->sensors[i];
+		if (!sensor_fresh(rs->sensor, r->max_age, now)) continue;
+		v[n++] = rs->sensor->temp + rs->offset;
+		if (r->combine == COMBINE_PRIORITY) break;
+	}
+
+	if (!n) return 0;
+
+	if (r->combine == COMBINE_MEDIAN) {
+		qsort(v, n, sizeof(*v), cmp_double);
+		*out = n%2 ? v[n/2] : (v[n/2 - 1] + v[n/2])/2;
+	} else {
+		double sum = 0;
+		for (int i = 0; i < n; i++) sum += v[i];
+		*out = sum/n;
+	}
+
+	return 1;
+}
+
+/* { "board": <id>, "channel": <n>, <active_key>: s, <inactive_key>: s } */
+static int parse_relay(json_t *j, const char *where, json_t *boards,
+		const char *active_key, const char *inactive_key, relay_t *r) {
+	const char *board;
+	int channel;
+	json_t *b;
+	const char *btopic;
+
+	if (unpack(j, where, "{s: s, s: i, s: s, s: s}", "board", &board,
+				"channel", &channel, active_key, &r->active,
+				inactive_key, &r->inactive)) return -1;
+
+	if (!(b = json_object_get(boards, board)))
+		return fail(where, "unknown relay board \"%s\"", board);
+
+	if (unpack(b, "relay_boards", "{s: s}", "topic", &btopic)) return -1;
+
+	if (channel < 1) return fail(where, "channel must be 1 or more");
+
+	r->topic = xasprintf("%s/in/r%d", btopic, channel);
+
+	return 0;
+}
+
+static sensor_t *find_sensor(config_t *c, const char *id) {
+	for (int i = 0; i < c->no_sensors; i++)
+		if (!strcmp(c->sensors[i].id, id)) return &c->sensors[i];
+	return NULL;
+}
+
+static radiator_t *find_radiator(config_t *c, const char *id) {
+	for (int i = 0; i < c->no_radiators; i++)
+		if (!strcmp(c->radiators[i].id, id)) return &c->radiators[i];
+	return NULL;
+}
+
+static zone_t *find_zone(config_t *c, const char *id) {
+	for (int i = 0; i < c->no_pumps; i++)
+		for (int j = 0; j < c->pumps[i].no_zones; j++)
+			if (!strcmp(c->pumps[i].zones[j].id, id)) return &c->pumps[i].zones[j];
+	return NULL;
+}
+
+/* all ids of zones, radiators, sensors and rooms must be different from
+ * each other within their kind; jansson already refuses duplicate keys
+ * within one object, zones of different pumps are checked here */
+static int check_zone_ids(config_t *c) {
+	for (int i = 0; i < c->no_pumps; i++)
+		for (int j = 0; j < c->pumps[i].no_zones; j++)
+			if (find_zone(c, c->pumps[i].zones[j].id) != &c->pumps[i].zones[j])
+				return fail("pumps", "zone %s exists twice", c->pumps[i].zones[j].id);
+	return 0;
+}
+
+static int parse_boiler(config_t *c, json_t *j) {
+	json_t *t;
+
+	if (unpack(j, "boiler", "{s: s, s: s, s: F, s: F, s: o}",
+				"data_topic", &c->boiler_topic,
+				"heatingtemp_topic", &c->heatingtemp_topic,
+				"min_supply_temp", &c->min_supply_temp,
+				"max_supply_temp", &c->max_supply_temp,
+				"thermostat", &t)) return -1;
+
+	if (c->min_supply_temp > c->max_supply_temp)
+		return fail("boiler", "min_supply_temp is above max_supply_temp");
+
+	return unpack(t, "boiler.thermostat", "{s: s, s: s, s: s, s: s, s: F}",
+			"data_topic", &c->thermostat_topic,
+			"temperature", &c->thermostat_temperature,
+			"setpoint", &c->thermostat_setpoint,
+			"setpoint_topic", &c->thermostat_setpoint_topic,
+			"nudge", &c->nudge);
+}
+
+static int parse_pumps(config_t *c, json_t *j, json_t *boards) {
+	const char *id;
+	json_t *p;
+	int i = 0;
+
+	if (!json_is_object(j)) return fail("pumps", "must be an object");
+
+	c->no_pumps = json_object_size(j);
+	c->pumps = xcalloc(c->no_pumps, sizeof(*c->pumps));
+
+	json_object_foreach(j, id, p) {
+		pump_t *pump = &c->pumps[i++];
+		char where[128];
+		json_t *relay, *zones, *z;
+		const char *idle = "open", *zid;
+		int mixing = 0, k = 0;
+
+		snprintf(where, sizeof(where), "pumps.%s", id);
+		if (check_id(where, id)) return -1;
+		pump->id = id;
+
+		if (unpack(p, where, "{s?: b, s: o, s?: s, s: o}",
+					"mixing_valve", &mixing, "relay", &relay,
+					"zones_when_idle", &idle, "zones", &zones)) return -1;
+
+		pump->mixing_valve = mixing;
+		if (!strcmp(idle, "open")) pump->idle_open = 1;
+		else if (!strcmp(idle, "closed")) pump->idle_open = 0;
+		else return fail(where, "zones_when_idle must be \"open\" or \"closed\"");
+
+		if (parse_relay(relay, where, boards, "on", "off", &pump->relay)) return -1;
+
+		if (!json_is_object(zones)) return fail(where, "zones must be an object");
+		pump->no_zones = json_object_size(zones);
+		pump->zones = xcalloc(pump->no_zones, sizeof(*pump->zones));
+
+		json_object_foreach(zones, zid, z) {
+			zone_t *zone = &pump->zones[k++];
+			char zwhere[192];
+			int disconnected = 0;
+
+			snprintf(zwhere, sizeof(zwhere), "%s.zones.%s", where, zid);
+			if (check_id(zwhere, zid)) return -1;
+			zone->id = zid;
+			zone->pump = pump;
+
+			if (unpack(z, zwhere, "{s: o, s?: b}", "relay", &relay,
+						"disconnected", &disconnected)) return -1;
+			zone->disconnected = disconnected;
+
+			if (parse_relay(relay, zwhere, boards, "open", "close", &zone->relay))
+				return -1;
+		}
+	}
+
+	return check_zone_ids(c);
+}
+
+static int parse_radiators(config_t *c, json_t *j, json_t *boards) {
+	const char *id;
+	json_t *r;
+	int i = 0;
+
+	if (!json_is_object(j)) return fail("radiators", "must be an object");
+
+	c->no_radiators = json_object_size(j);
+	c->radiators = xcalloc(c->no_radiators, sizeof(*c->radiators));
+
+	json_object_foreach(j, id, r) {
+		radiator_t *rad = &c->radiators[i++];
+		char where[128];
+		const char *type;
+		json_t *relay;
+
+		snprintf(where, sizeof(where), "radiators.%s", id);
+		if (check_id(where, id)) return -1;
+		rad->id = id;
+		rad->area = id; // until it is assigned to a room
+
+		if (json_unpack(r, "{s: s}", "type", &type))
+			return fail(where, "type must be \"trv\" or \"valve\"");
+
+		if (!strcmp(type, "trv")) {
+			rad->type = RADIATOR_TRV;
+			if (unpack(r, where, "{s: s, s: s, s: s, s: s}",
+						"type", &type, "topic", &rad->topic,
+						"set_topic", &rad->set_topic,
+						"position", &rad->position_path)) return -1;
+			rad->availability_topic = xasprintf("%s/availability", rad->topic);
+		} else if (!strcmp(type, "valve")) {
+			rad->type = RADIATOR_VALVE;
+			if (unpack(r, where, "{s: s, s: o}", "type", &type,
+						"relay", &relay)) return -1;
+			if (parse_relay(relay, where, boards, "open", "close", &rad->relay))
+				return -1;
+		} else return fail(where, "type must be \"trv\" or \"valve\"");
+	}
+
+	return 0;
+}
+
+static int parse_sensors(config_t *c, json_t *j, json_t *aircos) {
+	const char *id;
+	json_t *s;
+	int i = 0;
+
+	if (!json_is_object(j)) return fail("sensors", "must be an object");
+
+	c->no_sensors = json_object_size(j);
+	c->sensors = xcalloc(c->no_sensors, sizeof(*c->sensors));
+
+	json_object_foreach(j, id, s) {
+		sensor_t *sensor = &c->sensors[i++];
+		char where[128];
+		const char *topic = NULL, *radiator = NULL, *airco = NULL;
+		int thermostat = 0, sources;
+
+		snprintf(where, sizeof(where), "sensors.%s", id);
+		if (check_id(where, id)) return -1;
+		sensor->id = id;
+
+		if (unpack(s, where, "{s?: s, s?: s, s?: s, s?: b, s?: s, s?: s, s?: s, s?: i}",
+					"topic", &topic, "radiator", &radiator,
+					"airco", &airco, "thermostat", &thermostat,
+					"temperature", &sensor->temperature_path,
+					"humidity", &sensor->humidity_path,
+					"battery", &sensor->battery_path,
+					"channel", &sensor->channel)) return -1;
+
+		sources = !!topic + !!radiator + !!airco + !!thermostat;
+		if (sources != 1)
+			return fail(where, "needs exactly one of topic, radiator, airco or thermostat");
+
+		if (topic) {
+			sensor->topic = topic;
+		} else if (radiator) {
+			radiator_t *r = find_radiator(c, radiator);
+			if (!r) return fail(where, "unknown radiator %s", radiator);
+			if (r->type != RADIATOR_TRV)
+				return fail(where, "radiator %s has no sensor (not a TRV)", radiator);
+			sensor->topic = r->topic;
+		} else if (airco) {
+			const char *name;
+			json_t *a = json_object_get(aircos, airco);
+			if (!a) return fail(where, "unknown airco %s", airco);
+			if (json_unpack(a, "{s: s}", "mqtt_name", &name))
+				return fail(where, "airco %s has no mqtt_name", airco);
+			// Faikin publishes its state on state/<name>
+			sensor->topic = xasprintf("state/%s", name);
+		} else {
+			sensor->topic = c->thermostat_topic;
+			if (!sensor->temperature_path) sensor->temperature_path = c->thermostat_temperature;
+		}
+
+		if (!sensor->temperature_path) return fail(where, "temperature (path in the payload) missing");
+		if (sensor->channel < 0) return fail(where, "channel must be positive");
+	}
+
+	return 0;
+}
+
+static int parse_rooms(config_t *c, json_t *j, json_t *aircos) {
+	const char *id;
+	json_t *r;
+	int i = 0;
+
+	if (!json_is_object(j)) return fail("rooms", "must be an object");
+
+	c->no_rooms = json_object_size(j);
+	c->rooms = xcalloc(c->no_rooms, sizeof(*c->rooms));
+
+	json_object_foreach(j, id, r) {
+		room_t *room = &c->rooms[i++];
+		char where[128];
+		const char *combine = "priority";
+		json_t *sensors, *hs, *zones = NULL, *radiators = NULL, *raircos = NULL,
+		       *relays = NULL, *humidity = NULL, *cool_for = NULL, *e;
+		int cooling_only = 0;
+		size_t k;
+
+		snprintf(where, sizeof(where), "rooms.%s", id);
+		if (check_id(where, id)) return -1;
+		room->id = id;
+		room->setpoint_step = 0.5;
+
+		if (unpack(r, where, "{s: s, s?: s, s?: i, s?: F, s: o, s: o, s?: o, s?: o, s?: b}",
+					"name", &room->name, "combine", &combine,
+					"max_age", &room->max_age,
+					"setpoint_step", &room->setpoint_step,
+					"sensors", &sensors, "heat_sources", &hs,
+					"humidity", &humidity, "cool_for", &cool_for,
+					"cooling_only", &cooling_only)) return -1;
+
+		if (!strcmp(combine, "priority")) room->combine = COMBINE_PRIORITY;
+		else if (!strcmp(combine, "median")) room->combine = COMBINE_MEDIAN;
+		else if (!strcmp(combine, "mean")) room->combine = COMBINE_MEAN;
+		else return fail(where, "combine must be priority, median or mean");
+
+		if (room->max_age < 0) return fail(where, "max_age must be 0 or more");
+
+		if (!json_is_array(sensors)) return fail(where, "sensors must be an array");
+		room->no_sensors = json_array_size(sensors);
+		room->sensors = xcalloc(room->no_sensors, sizeof(*room->sensors));
+		json_array_foreach(sensors, k, e) {
+			char swhere[160];
+			const char *sid;
+			snprintf(swhere, sizeof(swhere), "%s.sensors[%zu]", where, k);
+			if (unpack(e, swhere, "{s: s, s?: F}", "sensor", &sid,
+						"offset", &room->sensors[k].offset)) return -1;
+			if (!(room->sensors[k].sensor = find_sensor(c, sid)))
+				return fail(swhere, "unknown sensor %s", sid);
+		}
+
+		char hwhere[160];
+		snprintf(hwhere, sizeof(hwhere), "%s.heat_sources", where);
+		if (unpack(hs, hwhere, "{s?: o, s?: o, s?: o, s?: o}", "zones", &zones,
+					"radiators", &radiators, "aircos", &raircos,
+					"relays", &relays)) return -1;
+
+		if (relays) return fail(hwhere, "relays are not supported (yet), "
+				"a radiator of type valve does the same");
+
+		if (zones) {
+			if (!json_is_array(zones)) return fail(hwhere, "zones must be an array");
+			room->no_zones = json_array_size(zones);
+			room->zones = xcalloc(room->no_zones, sizeof(*room->zones));
+			json_array_foreach(zones, k, e) {
+				zone_t *z;
+				if (!json_is_string(e) || !(z = find_zone(c, json_string_value(e))))
+					return fail(hwhere, "unknown zone %s", json_is_string(e) ?
+							json_string_value(e) : "(not a string)");
+				if (z->disconnected) return fail(hwhere, "zone %s is disconnected", z->id);
+				if (z->room) return fail(hwhere, "zone %s is already in room %s",
+						z->id, z->room->id);
+				z->room = room;
+				room->zones[k] = z;
+			}
+		}
+
+		if (radiators) {
+			if (!json_is_array(radiators)) return fail(hwhere, "radiators must be an array");
+			room->no_radiators = json_array_size(radiators);
+			room->radiators = xcalloc(room->no_radiators, sizeof(*room->radiators));
+			json_array_foreach(radiators, k, e) {
+				radiator_t *rad;
+				if (!json_is_string(e) || !(rad = find_radiator(c, json_string_value(e))))
+					return fail(hwhere, "unknown radiator %s", json_is_string(e) ?
+							json_string_value(e) : "(not a string)");
+				if (rad->room) return fail(hwhere, "radiator %s is already in room %s",
+						rad->id, rad->room->id);
+				rad->room = room;
+				rad->area = room->id;
+				room->radiators[k] = rad;
+			}
+		}
+
+		if (raircos) {
+			if (!json_is_array(raircos)) return fail(hwhere, "aircos must be an array");
+			json_array_foreach(raircos, k, e)
+				if (!json_is_string(e) || !json_object_get(aircos, json_string_value(e)))
+					return fail(hwhere, "unknown airco");
+		}
+
+		room->action = xasprintf("domoctopus/radiator_%s/action", id);
+		room->setpoint_state = xasprintf("domoctopus/radiator_%s/temperature_state", id);
+		room->setpoint_command = xasprintf("domoctopus/radiator_%s/temperature_command", id);
+		room->mode_state = xasprintf("domoctopus/radiator_%s/mode_state", id);
+		room->mode_command = xasprintf("domoctopus/radiator_%s/mode_command", id);
+		room->current_temperature = xasprintf("domoctopus/radiator_%s/current_temperature", id);
+		room->mode = MODE_AUTO;
+	}
+
+	// every connected zone and every radiator must be in a room
+	for (int p = 0; p < c->no_pumps; p++)
+		for (int z = 0; z < c->pumps[p].no_zones; z++) {
+			zone_t *zone = &c->pumps[p].zones[z];
+			if (!zone->disconnected && !zone->room)
+				return fail("rooms", "zone %s is in no room (or mark it disconnected)",
+						zone->id);
+		}
+	for (int k = 0; k < c->no_radiators; k++)
+		if (!c->radiators[k].room)
+			return fail("rooms", "radiator %s is in no room", c->radiators[k].id);
+
+	return 0;
+}
+
+static int parse_inverters(config_t *c, json_t *j) {
+	const char *id;
+	json_t *v;
+	int i = 0, solar = 0, battery = 0;
+
+	if (!json_is_object(j)) return fail("inverters", "must be an object");
+
+	c->no_inverters = json_object_size(j);
+	c->inverters = xcalloc(c->no_inverters, sizeof(*c->inverters));
+
+	json_object_foreach(j, id, v) {
+		inverter_config_t *inv = &c->inverters[i++];
+		char where[128];
+
+		snprintf(where, sizeof(where), "inverters.%s", id);
+		if (check_id(where, id)) return -1;
+		inv->name = id;
+		inv->unit_id = 3; // SMA
+
+		if (unpack(v, where, "{s: s, s: s, s?: s, s?: i, s?: s}",
+					"model", &inv->model, "url", &inv->url,
+					"modbus_host", &inv->modbus_host,
+					"unit_id", &inv->unit_id,
+					"mangrid", &inv->mangrid)) return -1;
+
+		if (strcmp(inv->model, "sb15") && strcmp(inv->model, "sb40") &&
+				strcmp(inv->model, "si60"))
+			return fail(where, "model must be sb15, sb40 or si60");
+
+		if (inv->mangrid) {
+			if (!strcmp(inv->mangrid, "solar")) solar++;
+			else if (!strcmp(inv->mangrid, "battery")) battery++;
+			else return fail(where, "mangrid must be \"solar\" or \"battery\"");
+		}
+	}
+
+	if (solar > 1 || battery > 1)
+		return fail("inverters", "at most one inverter can be mangrid solar, "
+				"and one mangrid battery");
+
+	return 0;
+}
+
+int config_load(config_t *c, const char *path) {
+	json_error_t error;
+	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
+	       *mqtt, *database, *serial, *emeter, *aircos = NULL, *dummy;
+	struct stat st;
+	FILE *f;
+	char *buf;
+	long len;
+
+	memset(c, 0, sizeof(*c));
+	c->path = path;
+
+	if (!(f = fopen(path, "r"))) {
+		WARNING("config: unable to open %s: %s", path, strerror(errno));
+		return -1;
+	}
+
+	if (fstat(fileno(f), &st) == 0 && st.st_mode&(S_IRWXG|S_IRWXO))
+		WARNING("config: %s contains the database password, but is "
+				"accessible by others than its owner (chmod 600)", path);
+
+	if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+		fclose(f);
+		WARNING("config: unable to read %s", path);
+		return -1;
+	}
+
+	buf = xcalloc(len + 1, 1);
+	if (fread(buf, 1, len, f) != (size_t)len) {
+		fclose(f);
+		free(buf);
+		WARNING("config: unable to read %s", path);
+		return -1;
+	}
+	fclose(f);
+
+	strip_comments(buf, len);
+
+	c->root = json_loadb(buf, len, JSON_REJECT_DUPLICATES, &error);
+	free(buf);
+	if (!c->root) {
+		WARNING("config: %s line %d column %d: %s", path, error.line,
+				error.column, error.text);
+		return -1;
+	}
+
+	c->mqtt_host = "localhost";
+	c->mqtt_port = 1883;
+	c->mqtt_keepalive = 300;
+	c->db_host = "localhost";
+	c->db_port = 0;
+
+	// aircos, airco_defaults, fans and heat_price are checked and used
+	// in a later version, the parts that refer to them in rooms too
+	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, "
+				"s: o, s: o, s: o, s: o, s: o, "
+				"s?: o, s?: o, s?: o, s?: o}",
+				"timezone", &c->timezone, "mqtt", &mqtt,
+				"database", &database, "serial", &serial,
+				"emeter", &emeter, "inverters", &inverters,
+				"relay_boards", &boards, "boiler", &boiler,
+				"pumps", &pumps, "radiators", &radiators,
+				"sensors", &sensors, "rooms", &rooms,
+				"aircos", &aircos, "airco_defaults", &dummy,
+				"fans", &dummy, "heat_price", &dummy)) return -1;
+
+	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
+				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
+			unpack(database, "database", "{s?: s, s?: i, s: s, s: s, s: s}",
+				"host", &c->db_host, "port", &c->db_port,
+				"user", &c->db_user, "password", &c->db_password,
+				"database", &c->db_name) ||
+			unpack(serial, "serial", "{s: s, s: s, s: s}",
+				"p1", &c->serial_p1, "arduino", &c->serial_arduino,
+				"ups_modbus", &c->serial_ups) ||
+			unpack(emeter, "emeter", "{s: s}", "local_ip", &c->emeter_local_ip))
+		return -1;
+
+	if (!json_is_object(boards)) return fail("relay_boards", "must be an object");
+	if (aircos && !json_is_object(aircos)) return fail("aircos", "must be an object");
+
+	if (parse_boiler(c, boiler) ||
+			parse_pumps(c, pumps, boards) ||
+			parse_radiators(c, radiators, boards) ||
+			parse_sensors(c, sensors, aircos) ||
+			parse_rooms(c, rooms, aircos) ||
+			parse_inverters(c, inverters)) return -1;
+
+	return 0;
+}

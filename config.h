@@ -1,0 +1,197 @@
+/* config.h - configuration file and the heating model built from it
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#ifndef INCLUDE_DOMOCTOPUS_CONFIG_H
+#define INCLUDE_DOMOCTOPUS_CONFIG_H 1
+
+#include <stdbool.h>
+#include <time.h>
+#include <jansson.h>
+#include "modbus_regs.h"
+
+#define CONFIG_DEFAULT_PATH	"/etc/domoctopus/domoctopus.jsonc"
+
+typedef enum climate_mode_e {
+	MODE_AUTO, MODE_OFF, MODE_COOL, MODE_HEAT, MODE_DRY, MODE_FAN_ONLY
+} climate_mode_t;
+
+typedef struct room_s room_t;
+typedef struct pump_s pump_t;
+
+/* a relay (or any MQTT switch): topic and the payloads that mean
+ * active (zone/valve open, pump on) and inactive */
+typedef struct relay_s {
+	char *topic;
+	const char *active, *inactive;
+} relay_t;
+
+/* a source of temperature (and maybe humidity, battery) */
+typedef struct sensor_s {
+	const char *id;
+	const char *topic;
+	const char *temperature_path;	/* in the JSON payload, a.b.c */
+	const char *humidity_path;	/* NULL if not there */
+	const char *battery_path;	/* NULL if not there */
+	int channel;			/* > 0: republish on home/temp */
+
+	/* state */
+	double temp, humidity;
+	int battery_percent, linkquality;
+	bool valid;
+	time_t when;			/* monotonic, last reading */
+} sensor_t;
+
+typedef struct room_sensor_s {
+	sensor_t *sensor;
+	double offset;
+} room_sensor_t;
+
+typedef struct zone_s {
+	const char *id;
+	relay_t relay;			/* active = open */
+	int disconnected;		/* always closed, no room */
+	pump_t *pump;
+	room_t *room;
+} zone_t;
+
+struct pump_s {
+	const char *id;
+	relay_t relay;			/* active = on */
+	int idle_open;			/* zones open while the pump is off */
+	int mixing_valve;
+	zone_t *zones;
+	int no_zones;
+};
+
+typedef enum radiator_type_e { RADIATOR_TRV, RADIATOR_VALVE } radiator_type_t;
+
+typedef enum radiator_preset_e {
+	PRESET_UNKNOWN, PRESET_ON, PRESET_OFF, PRESET_OTHER
+} radiator_preset_t;
+
+typedef struct radiator_s {
+	const char *id;
+	radiator_type_t type;
+	room_t *room;
+	const char *area;		/* name of the room, for messages */
+
+	/* TRV */
+	const char *topic, *set_topic, *availability_topic;
+	const char *position_path;
+	/* valve */
+	relay_t relay;			/* active = open */
+
+	/* state of a TRV */
+	int position;
+	double setpoint, temp;
+	bool valid;
+
+	radiator_preset_t preset;	/* as reported by the TRV */
+	radiator_preset_t preset_sent;	/* last value we sent */
+	time_t last_send;		/* monotonic, 0 = never */
+	time_t heard;			/* monotonic, last state message */
+	int backoff;			/* s, before repeating preset_sent */
+	int offline;			/* zigbee2mqtt availability says offline */
+	int retry_now;			/* it is back, don't wait for the backoff */
+} radiator_t;
+
+typedef enum combine_e { COMBINE_PRIORITY, COMBINE_MEDIAN, COMBINE_MEAN } combine_t;
+
+struct room_s {
+	const char *id;			/* used in topics and HA ids */
+	const char *name;
+	combine_t combine;
+	int max_age;			/* s, 0: readings never get old */
+	double setpoint_step;
+
+	room_sensor_t *sensors;
+	int no_sensors;
+	zone_t **zones;
+	int no_zones;
+	radiator_t **radiators;
+	int no_radiators;
+
+	/* domoctopus/radiator_<id>/... */
+	char *action, *setpoint_state, *setpoint_command, *mode_state,
+	     *mode_command, *current_temperature;
+
+	/* state */
+	double temp;			/* combined */
+	bool temp_valid;
+	double published_temp;		/* last value on current_temperature */
+	double setpoint;
+	bool setpoint_valid;
+	climate_mode_t mode;
+	int open;			/* asks for heat */
+};
+
+typedef struct inverter_config_s {
+	const char *name;
+	const char *model;		/* sb15, sb40, si60 */
+	const char *url;
+	const char *modbus_host;
+	int unit_id;
+	const char *mangrid;		/* "solar", "battery" or NULL */
+} inverter_config_t;
+
+typedef struct config_s {
+	json_t *root;			/* all strings point into this */
+	const char *path;
+
+	const char *timezone;
+
+	const char *mqtt_host;
+	int mqtt_port, mqtt_keepalive;
+
+	const char *db_host, *db_user, *db_password, *db_name;
+	int db_port;
+
+	const char *serial_p1, *serial_arduino, *serial_ups;
+
+	const char *emeter_local_ip;
+
+	/* boiler and thermostat */
+	const char *boiler_topic, *heatingtemp_topic;
+	double min_supply_temp, max_supply_temp;
+	const char *thermostat_topic, *thermostat_temperature,
+	      *thermostat_setpoint, *thermostat_setpoint_topic;
+	double nudge;
+
+	sensor_t *sensors;
+	int no_sensors;
+	pump_t *pumps;
+	int no_pumps;
+	radiator_t *radiators;
+	int no_radiators;
+	room_t *rooms;
+	int no_rooms;
+	inverter_config_t *inverters;
+	int no_inverters;
+} config_t;
+
+/* read and check the configuration, on error: message on stderr and
+ * return -1 */
+int config_load(config_t*, const char *path);
+
+/* number at path (a.b.c) in j, returns 0 on success */
+int json_path_number(json_t *j, const char *path, double *out);
+
+/* combined temperature of the room at time now (monotonic), returns 0
+ * if there is no fresh reading */
+int room_temperature(const room_t*, time_t now, double *out);
+
+#endif /* INCLUDE_DOMOCTOPUS_CONFIG_H */

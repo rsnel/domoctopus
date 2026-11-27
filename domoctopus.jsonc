@@ -1,4 +1,7 @@
-// domoctopus.jsonc - heating configuration (DESIGN, not read by domoctopus yet)
+// domoctopus.jsonc - configuration of domoctopus
+//
+// domoctopus reads /etc/domoctopus/domoctopus.jsonc (or the file given
+// with -c); it contains the database password, so: chmod 600
 //
 // JSON plus // comments: domoctopus strips the comments (outside strings)
 // and hands the rest to jansson, which is already a dependency, so the
@@ -9,7 +12,43 @@
 // entities: domoctopus/radiator_<room>/..., climate vloerverwarming_<room>.
 //
 // Values marked TODO are guesses or unknown.
+//
+// Not used yet (read in a later version): aircos (except as source of
+// sensors), airco_defaults, fans, heat_price, and humidity, cool_for and
+// cooling_only in rooms.
 {
+	"timezone": "Europe/Amsterdam",			// of the P1 meter
+
+	"mqtt": { "host": "localhost", "port": 1883, "keepalive": 300 },
+
+	"database": {
+		"host": "localhost",
+		"user": "sensors",
+		"password": "the_password_goes_here",
+		"database": "sensors"
+	},
+
+	"serial": {
+		"p1": "/dev/ttyUSB_P1",
+		"arduino": "/dev/ttyUSB_arduino",
+		"ups_modbus": "/dev/ttyUSB_modbus"
+	},
+
+	// the SMA energy meter multicasts on 239.12.255.254:9522, received
+	// on the interface with this address
+	"emeter": { "local_ip": "192.168.1.1" },
+
+	// SMA inverters: url for the JSON interface of the web server,
+	// modbus_host for writes through domoctopus/<name>/modbus/<register>
+	// (unit_id 3 by default); mangrid: which one feeds the power summary
+	// (domoctopus/mangrid/power) as solar and which as battery
+	"inverters": {
+		"sb40":      { "model": "sb40", "url": "https://sb40.sma.example.org", "modbus_host": "sb40.sma.example.org", "mangrid": "solar" },
+		"si60":      { "model": "si60", "url": "http://si60.sma.example.org", "modbus_host": "si60.sma.example.org", "mangrid": "battery" },
+		"sb15left":  { "model": "sb15", "url": "http://sb15links.sma.example.org", "modbus_host": "sb15links.sma.example.org" },
+		"sb15right": { "model": "sb15", "url": "http://sb15rechts.sma.example.org", "modbus_host": "sb15rechts.sma.example.org" }
+	},
+
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {
@@ -150,16 +189,18 @@
 
 	// temperature (and humidity) sources; a sensor can be on the topic of a
 	// radiator, airco or the thermostat, then only the path is given
+	// channel: also published on home/temp (as before), only for the
+	// sensors that had one
 	"sensors": {
-		"sensor_salon":           { "topic": "zigbee2mqtt/sensor_salon", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_recreatiekamer":  { "topic": "zigbee2mqtt/sensor_recreatiekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_logeerkamer":      { "topic": "zigbee2mqtt/sensor_logeerkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_opslaghok":       { "topic": "zigbee2mqtt/sensor_opslaghok", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_badkamer":        { "topic": "zigbee2mqtt/sensor_badkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_salon":           { "topic": "zigbee2mqtt/sensor_salon", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 5 },
+		"sensor_recreatiekamer":  { "topic": "zigbee2mqtt/sensor_recreatiekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 1 },
+		"sensor_logeerkamer":      { "topic": "zigbee2mqtt/sensor_logeerkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 2 },
+		"sensor_opslaghok":       { "topic": "zigbee2mqtt/sensor_opslaghok", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 3 },
+		"sensor_badkamer":        { "topic": "zigbee2mqtt/sensor_badkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 4 },
 		"sensor_douchekamer":     { "topic": "zigbee2mqtt/sensor_douchekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_nerdkamer":       { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_keuken":          { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
-		"sensor_voorslaapkamer":  { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
+		"sensor_nerdkamer":       { "topic": "zigbee2mqtt/sensor_nerdkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 8 },
+		"sensor_keuken":          { "topic": "zigbee2mqtt/sensor_keuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 6 },
+		"sensor_voorslaapkamer":  { "topic": "zigbee2mqtt/sensor_voorslaapkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 7 },
 		"sensor_sportkamer":      { "topic": "zigbee2mqtt/sensor_sportkamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 		"sensor_dakterraskeuken": { "topic": "zigbee2mqtt/sensor_dakterraskeuken", "temperature": "temperature", "humidity": "humidity", "battery": "battery" },
 
@@ -191,7 +232,9 @@
 	//   priority: first sensor in the list with a fresh reading (default)
 	//   median, mean: of all fresh readings
 	// offset: added to that sensor's reading (calibration, bad location)
-	// max_age: seconds, older readings don't count (default 900)
+	// max_age: seconds, older readings don't count; default 0: a reading
+	// never gets too old (as before), give it for rooms with more than
+	// one sensor, so the next one is used when the first is silent
 	//
 	// humidity (optional): exhaust fans on when the relative humidity is
 	// above on_above, or rises more than on_rise points above the slow
@@ -202,6 +245,7 @@
 	"rooms": {
 		"salon": {
 			"name": "Salon",
+			"max_age": 3600,
 			"sensors": [
 				{ "sensor": "sensor_salon" },
 				{ "sensor": "thermostat_temp" },
@@ -212,6 +256,7 @@
 		},
 		"voorslaapkamer": {
 			"name": "Voorslaapkamer",
+			"max_age": 3600,
 			"sensors": [
 				{ "sensor": "sensor_voorslaapkamer" },
 				{ "sensor": "radiator_voorslaapkamer_temp", "offset": -1.0 },
@@ -221,6 +266,7 @@
 		},
 		"sportkamer": {
 			"name": "Sportkamer",
+			"max_age": 3600,
 			"sensors": [ { "sensor": "sensor_sportkamer" }, { "sensor": "airco_sportkamer_temp", "offset": -1.5 } ],
 			"heat_sources": { "zones": [ "zone_sportkamer" ], "aircos": [ "airco_sportkamer" ] }
 		},
