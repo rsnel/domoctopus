@@ -238,11 +238,29 @@ function renderTiles() {
 	].join("");
 }
 
+// orange: the radiator gets water; a valve on a relay as the board
+// reports it (or as it was sent), a TRV when it is (partly) open
+function radiatorChip(id) {
+	const r = byId[id], label = id.replace(/^radiator_/, "rad ");
+	let active = null, title = "no data";
+	if (r && r.type === "valve" && r.relay) {
+		active = r.relay.reported_active !== null ? r.relay.reported_active : r.relay.sent_active;
+		title = "relay " + r.relay.board + " r" + r.relay.channel + ": " +
+			(r.relay.reported !== null ? "reports " + r.relay.reported : "no report") +
+			(r.relay.sent !== null ? ", sent " + r.relay.sent : "");
+	} else if (r && r.type === "trv" && r.position !== null) {
+		active = r.position > 0;
+		title = "TRV valve " + r.position + " %";
+	}
+	return '<span class="pill ' + (active ? "heat" : active === null ? "warn" : "") +
+		'" title="' + esc(title) + '">' + esc(label) + '</span>';
+}
+
 function renderRooms() {
 	const rows = S.rooms.map(r => {
 		const src = [].concat(
 			r.zones.map(z => pill(z, byId[z] && byId[z].room_open ? "heat" : "")),
-			r.radiators.map(x => pill(x.replace(/^radiator_/, "rad "), "")),
+			r.radiators.map(x => radiatorChip(x)),
 			r.aircos.map(x => pill(x.replace(/^airco_/, "airco "), "")));
 		const sensors = r.sensors.map(s => {
 			const se = byId[s.id];
