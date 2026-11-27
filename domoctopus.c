@@ -4789,7 +4789,12 @@ int main(int argc, char *argv[]) {
 		exit(EXIT_FAILURE);
 	}
 
-	if (config_load(&data.cfg, config_path)) FATAL("error in %s", config_path);
+	if (config_load(&data.cfg, config_path))
+		FATAL("configuration %s: %s", config_path, data.cfg.error);
+
+	if (data.cfg.insecure)
+		WARNING("%s contains passwords, but is accessible by others "
+				"than its owner (chmod 600)", config_path);
 
 	if (check_only) {
 		printf("%s: ok, %d rooms, %d pumps, %d radiators, %d sensors, "

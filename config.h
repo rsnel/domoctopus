@@ -155,6 +155,10 @@ typedef struct config_s {
 	json_t *root;			/* all strings point into this */
 	const char *path;
 
+	/* config_load() prints nothing, the caller decides */
+	char error[512];		/* why config_load() failed */
+	int insecure;			/* readable by others than the owner */
+
 	const char *timezone;
 
 	const char *mqtt_host;
@@ -186,8 +190,8 @@ typedef struct config_s {
 	int no_inverters;
 } config_t;
 
-/* read and check the configuration, on error: message on stderr and
- * return -1 */
+/* read and check the configuration; on error return -1, with the
+ * reason in c->error (first error only) */
 int config_load(config_t*, const char *path);
 
 /* number at path (a.b.c) in j, returns 0 on success */

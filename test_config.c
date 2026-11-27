@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "verbose.h"
 #include "config.h"
 
@@ -49,8 +50,10 @@ static char *read_file(const char *path) {
 	return buf;
 }
 
-/* load the good configuration with one replacement, must fail */
-static void broken(const char *what, const char *old, const char *new) {
+/* load the good configuration with one replacement, must fail with a
+ * message that contains expect */
+static void broken(const char *what, const char *old, const char *new,
+		const char *expect) {
 	char path[] = "/tmp/test_config_XXXXXX";
 	char *p = strstr(text, old);
 	config_t c;
@@ -67,6 +70,8 @@ static void broken(const char *what, const char *old, const char *new) {
 	fclose(f);
 
 	CHECK(config_load(&c, path) == -1, "%s: accepted", what);
+	CHECK(strstr(c.error, expect) != NULL, "%s: message \"%s\" does not "
+			"contain \"%s\"", what, c.error, expect);
 	unlink(path);
 }
 
@@ -80,7 +85,8 @@ static void test_good(const char *path) {
 	config_t c;
 	room_t *r;
 
-	CHECK(config_load(&c, path) == 0, "%s refused", path);
+	CHECK(config_load(&c, path) == 0, "%s refused: %s", path, c.error);
+	CHECK(c.error[0] == '\0', "error set: %s", c.error);
 	if (c.root == NULL) return;
 
 	CHECK(c.no_pumps == 3 && c.no_rooms == 13 && c.no_radiators == 6, "counts");
@@ -106,22 +112,58 @@ static void test_good(const char *path) {
 }
 
 static void test_broken(void) {
-	broken("typo in a key", "\"max_age\": 3600,", "\"maxage\": 3600,");
-	broken("unknown sensor", "{ \"sensor\": \"sensor_keuken\" }", "{ \"sensor\": \"sensor_kitchen\" }");
-	broken("unknown zone", "[ \"zone_opslaghok\" ]", "[ \"zone_attic\" ]");
-	broken("zone in two rooms", "[ \"zone_opslaghok\" ]", "[ \"zone_logeerkamer\" ]");
-	broken("radiator in no room", "\"radiators\": [ \"radiator_keuken\" ]", "\"zones\": []");
-	broken("unknown relay board", "\"board\": \"dingtian01\", \"channel\": 5", "\"board\": \"dingtian03\", \"channel\": 5");
-	broken("bad id", "\"opslaghok\":      {", "\"opslag-hok\":      {");
-	broken("duplicate key", "\"name\": \"Pomp badkamer\",", "\"name\": \"Pomp badkamer\", \"name\": \"x\",");
-	broken("missing password", "\"password\": \"the_password_goes_here\",\n", "");
-	broken("syntax error", "\"timezone\": \"Europe/Amsterdam\",", "\"timezone\": \"Europe/Amsterdam\"");
-	broken("bad combine", "\"name\": \"Salon\",", "\"name\": \"Salon\", \"combine\": \"max\",");
-	broken("no sensor source", "{ \"topic\": \"zigbee2mqtt/sensor_keuken\",", "{");
+	broken("typo in a key", "\"max_age\": 3600,", "\"maxage\": 3600,",
+			"rooms.salon: 1 object item(s) left unpacked: maxage");
+	broken("unknown sensor", "{ \"sensor\": \"sensor_keuken\" }", "{ \"sensor\": \"sensor_kitchen\" }",
+			"rooms.keuken.sensors[0]: unknown sensor sensor_kitchen");
+	broken("unknown zone", "[ \"zone_opslaghok\" ]", "[ \"zone_attic\" ]",
+			"rooms.opslaghok.heat_sources: unknown zone zone_attic");
+	broken("zone in two rooms", "[ \"zone_opslaghok\" ]", "[ \"zone_logeerkamer\" ]",
+			"zone zone_logeerkamer is already in room logeerkamer");
+	broken("radiator in no room", "\"radiators\": [ \"radiator_keuken\" ]", "\"zones\": []",
+			"radiator radiator_keuken is in no room");
+	broken("unknown relay board", "\"board\": \"dingtian01\", \"channel\": 5", "\"board\": \"dingtian03\", \"channel\": 5",
+			"pumps.vloerverwarming: unknown relay board \"dingtian03\"");
+	broken("bad id", "\"opslaghok\":      {", "\"opslag-hok\":      {",
+			"rooms.opslag-hok: id \"opslag-hok\" may only contain");
+	broken("duplicate key", "\"name\": \"Pomp badkamer\",", "\"name\": \"Pomp badkamer\", \"name\": \"x\",",
+			"duplicate object key");
+	broken("missing password", "\"password\": \"the_password_goes_here\",\n", "",
+			"database: ");
+	broken("syntax error", "\"timezone\": \"Europe/Amsterdam\",", "\"timezone\": \"Europe/Amsterdam\"",
+			"'}' expected");
+	broken("bad combine", "\"name\": \"Salon\",", "\"name\": \"Salon\", \"combine\": \"max\",",
+			"rooms.salon: combine must be priority, median or mean");
+	broken("no sensor source", "{ \"topic\": \"zigbee2mqtt/sensor_keuken\",", "{",
+			"sensors.sensor_keuken: needs exactly one of");
 	broken("TRV sensor on a valve", "{ \"radiator\": \"radiator_salon\", \"temperature\"",
-			"{ \"radiator\": \"radiator_badkamer\", \"temperature\"");
-	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,");
-	broken("unsupported model", "\"model\": \"sb40\"", "\"model\": \"sb50\"");
+			"{ \"radiator\": \"radiator_badkamer\", \"temperature\"",
+			"radiator radiator_badkamer has no sensor");
+	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
+			"boiler: min_supply_temp is above max_supply_temp");
+	broken("unsupported model", "\"model\": \"sb40\"", "\"model\": \"sb50\"",
+			"inverters.sb40: model must be sb15, sb40 or si60");
+}
+
+/* the file contains passwords: others may not read it */
+static void test_insecure(void) {
+	char path[] = "/tmp/test_config_XXXXXX";
+	config_t c;
+	FILE *f;
+	int fd;
+
+	if ((fd = mkstemp(path)) == -1 || !(f = fdopen(fd, "w"))) FATAL("mkstemp");
+	fputs(text, f);
+	fclose(f);
+
+	// mkstemp creates the file with mode 0600
+	CHECK(config_load(&c, path) == 0 && !c.insecure, "0600 is fine");
+	chmod(path, 0644);
+	CHECK(config_load(&c, path) == 0 && c.insecure, "0644 must be reported");
+	unlink(path);
+
+	CHECK(config_load(&c, "/nonexistent/domoctopus.jsonc") == -1 &&
+			strstr(c.error, "unable to open"), "missing file: %s", c.error);
 }
 
 static void test_room_temperature(void) {
@@ -167,12 +209,12 @@ int main(int argc, char *argv[]) {
 	const char *path = argc > 1 ? argv[1] : "domoctopus.jsonc";
 
 	verbose_init(argv[0]);
-	verbose = 0;
 
 	text = read_file(path);
 
 	test_good(path);
 	test_broken();
+	test_insecure();
 	test_room_temperature();
 	test_path();
 

@@ -28,6 +28,8 @@
 /* the file is JSON with // comments; every error message names the
  * place in the file like rooms.salon.sensors[2] */
 
+static config_t *current; // the one config_load() works on
+
 static int fail(const char *where, const char *fmt, ...) {
 	va_list ap;
 	char msg[256];
@@ -36,7 +38,9 @@ static int fail(const char *where, const char *fmt, ...) {
 	vsnprintf(msg, sizeof(msg), fmt, ap);
 	va_end(ap);
 
-	WARNING("config: %s: %s", where, msg);
+	// the first error is the interesting one
+	if (!current->error[0])
+		snprintf(current->error, sizeof(current->error), "%s: %s", where, msg);
 
 	return -1;
 }
@@ -578,28 +582,25 @@ int config_load(config_t *c, const char *path) {
 
 	memset(c, 0, sizeof(*c));
 	c->path = path;
+	current = c;
 
-	if (!(f = fopen(path, "r"))) {
-		WARNING("config: unable to open %s: %s", path, strerror(errno));
-		return -1;
-	}
+	if (!(f = fopen(path, "r")))
+		return fail(path, "unable to open: %s", strerror(errno));
 
+	// it contains passwords
 	if (fstat(fileno(f), &st) == 0 && st.st_mode&(S_IRWXG|S_IRWXO))
-		WARNING("config: %s contains passwords, but is "
-				"accessible by others than its owner (chmod 600)", path);
+		c->insecure = 1;
 
 	if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
 		fclose(f);
-		WARNING("config: unable to read %s", path);
-		return -1;
+		return fail(path, "unable to read");
 	}
 
 	buf = xcalloc(len + 1, 1);
 	if (fread(buf, 1, len, f) != (size_t)len) {
 		fclose(f);
 		free(buf);
-		WARNING("config: unable to read %s", path);
-		return -1;
+		return fail(path, "unable to read");
 	}
 	fclose(f);
 
@@ -607,11 +608,9 @@ int config_load(config_t *c, const char *path) {
 
 	c->root = json_loadb(buf, len, JSON_REJECT_DUPLICATES, &error);
 	free(buf);
-	if (!c->root) {
-		WARNING("config: %s line %d column %d: %s", path, error.line,
+	if (!c->root)
+		return fail(path, "line %d column %d: %s", error.line,
 				error.column, error.text);
-		return -1;
-	}
 
 	c->mqtt_host = "localhost";
 	c->mqtt_port = 1883;
