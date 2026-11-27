@@ -35,7 +35,8 @@ typedef struct pump_s pump_t;
 /* a relay (or any MQTT switch): topic and the payloads that mean
  * active (zone/valve open, pump on) and inactive */
 typedef struct relay_s {
-	char *topic;
+	char *topic;			/* <board>/in/r<n> */
+	char *state_topic;		/* <board>/out/r<n> */
 	const char *active, *inactive;
 } relay_t;
 
@@ -69,7 +70,8 @@ typedef struct zone_s {
 } zone_t;
 
 struct pump_s {
-	const char *id;
+	const char *id;			/* HA: pomp_<id> */
+	const char *name;
 	relay_t relay;			/* active = on */
 	int idle_open;			/* zones open while the pump is off */
 	int mixing_valve;
@@ -146,6 +148,7 @@ typedef struct inverter_config_s {
 	const char *modbus_host;
 	int unit_id;
 	const char *mangrid;		/* "solar", "battery" or NULL */
+	const char *right, *password;	/* login of the web interface */
 } inverter_config_t;
 
 typedef struct config_s {

@@ -1,7 +1,7 @@
 // domoctopus.jsonc - configuration of domoctopus
 //
 // domoctopus reads /etc/domoctopus/domoctopus.jsonc (or the file given
-// with -c); it contains the database password, so: chmod 600
+// with -c); it contains passwords, so: chmod 600
 //
 // JSON plus // comments: domoctopus strips the comments (outside strings)
 // and hands the rest to jansson, which is already a dependency, so the
@@ -37,6 +37,10 @@
 	// the SMA energy meter multicasts on 239.12.255.254:9522, received
 	// on the interface with this address
 	"emeter": { "local_ip": "192.168.1.1" },
+
+	// login on the web interface of the SMA inverters (right: user group,
+	// istl = installer); an inverter can have its own "password"
+	"sma_login": { "right": "istl", "password": "the_password_goes_here" },
 
 	// SMA inverters: url for the JSON interface of the web server,
 	// modbus_host for writes through domoctopus/<name>/modbus/<register>
@@ -91,7 +95,10 @@
 	// as in the current code. Radiator valves on relays are NC: ON opens.
 	// The payloads are written out per relay, so there is no guessing.
 	"pumps": {
-		"pump_beneden": {
+		// the id is used in HA: pomp_<id>, vloerverwarming is the
+		// pump that domoctopus controlled already
+		"vloerverwarming": {
+			"name": "Pomp vloerverwarming",
 			"mixing_valve": true,
 			"relay": { "board": "dingtian01", "channel": 5, "on": "ON", "off": "OFF" },
 			"zones_when_idle": "open",		// as now: all zone relays OFF
@@ -104,7 +111,8 @@
 				"zone_douchekamer":    { "relay": { "board": "dingtian01", "channel": 4, "open": "OFF", "close": "ON" } }
 			}
 		},
-		"pump_badkamer": {
+		"badkamer": {
+			"name": "Pomp badkamer",
 			"mixing_valve": true,
 			"relay": { "board": "dingtian02", "channel": 3, "on": "ON", "off": "OFF" },
 			"zones_when_idle": "open",
@@ -113,7 +121,8 @@
 				"zone_sportkamer": { "relay": { "board": "dingtian02", "channel": 5, "open": "OFF", "close": "ON" } }
 			}
 		},
-		"pump_dakterras": {
+		"dakterras": {
+			"name": "Pomp dakterras",
 			"mixing_valve": true,
 			"relay": { "board": "dingtian02", "channel": 6, "on": "ON", "off": "OFF" },
 			"zones_when_idle": "open",

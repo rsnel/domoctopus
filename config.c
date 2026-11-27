@@ -172,6 +172,7 @@ static int parse_relay(json_t *j, const char *where, json_t *boards,
 	if (channel < 1) return fail(where, "channel must be 1 or more");
 
 	r->topic = xasprintf("%s/in/r%d", btopic, channel);
+	r->state_topic = xasprintf("%s/out/r%d", btopic, channel);
 
 	return 0;
 }
@@ -248,7 +249,9 @@ static int parse_pumps(config_t *c, json_t *j, json_t *boards) {
 		if (check_id(where, id)) return -1;
 		pump->id = id;
 
-		if (unpack(p, where, "{s?: b, s: o, s?: s, s: o}",
+		pump->name = id;
+		if (unpack(p, where, "{s?: s, s?: b, s: o, s?: s, s: o}",
+					"name", &pump->name,
 					"mixing_valve", &mixing, "relay", &relay,
 					"zones_when_idle", &idle, "zones", &zones)) return -1;
 
@@ -514,10 +517,14 @@ static int parse_rooms(config_t *c, json_t *j, json_t *aircos) {
 	return 0;
 }
 
-static int parse_inverters(config_t *c, json_t *j) {
-	const char *id;
+static int parse_inverters(config_t *c, json_t *j, json_t *login) {
+	const char *id, *right, *password;
 	json_t *v;
 	int i = 0, solar = 0, battery = 0;
+
+	right = "istl";
+	if (unpack(login, "sma_login", "{s?: s, s: s}", "right", &right,
+				"password", &password)) return -1;
 
 	if (!json_is_object(j)) return fail("inverters", "must be an object");
 
@@ -532,12 +539,15 @@ static int parse_inverters(config_t *c, json_t *j) {
 		if (check_id(where, id)) return -1;
 		inv->name = id;
 		inv->unit_id = 3; // SMA
+		inv->right = right;
+		inv->password = password;
 
-		if (unpack(v, where, "{s: s, s: s, s?: s, s?: i, s?: s}",
+		if (unpack(v, where, "{s: s, s: s, s?: s, s?: i, s?: s, s?: s}",
 					"model", &inv->model, "url", &inv->url,
 					"modbus_host", &inv->modbus_host,
 					"unit_id", &inv->unit_id,
-					"mangrid", &inv->mangrid)) return -1;
+					"mangrid", &inv->mangrid,
+					"password", &inv->password)) return -1;
 
 		if (strcmp(inv->model, "sb15") && strcmp(inv->model, "sb40") &&
 				strcmp(inv->model, "si60"))
@@ -560,7 +570,7 @@ static int parse_inverters(config_t *c, json_t *j) {
 int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
-	       *mqtt, *database, *serial, *emeter, *aircos = NULL, *dummy;
+	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -575,7 +585,7 @@ int config_load(config_t *c, const char *path) {
 	}
 
 	if (fstat(fileno(f), &st) == 0 && st.st_mode&(S_IRWXG|S_IRWXO))
-		WARNING("config: %s contains the database password, but is "
+		WARNING("config: %s contains passwords, but is "
 				"accessible by others than its owner (chmod 600)", path);
 
 	if (fseek(f, 0, SEEK_END) || (len = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
@@ -611,12 +621,13 @@ int config_load(config_t *c, const char *path) {
 
 	// aircos, airco_defaults, fans and heat_price are checked and used
 	// in a later version, the parts that refer to them in rooms too
-	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, "
+	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
 				"s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
-				"emeter", &emeter, "inverters", &inverters,
+				"emeter", &emeter, "sma_login", &login,
+				"inverters", &inverters,
 				"relay_boards", &boards, "boiler", &boiler,
 				"pumps", &pumps, "radiators", &radiators,
 				"sensors", &sensors, "rooms", &rooms,
@@ -643,7 +654,7 @@ int config_load(config_t *c, const char *path) {
 			parse_radiators(c, radiators, boards) ||
 			parse_sensors(c, sensors, aircos) ||
 			parse_rooms(c, rooms, aircos) ||
-			parse_inverters(c, inverters)) return -1;
+			parse_inverters(c, inverters, login)) return -1;
 
 	return 0;
 }

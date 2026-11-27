@@ -1,0 +1,182 @@
+/* test_config.c - tests for config.c, run with: make check
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "verbose.h"
+#include "config.h"
+
+static int failures = 0, checks = 0;
+
+#define CHECK(cond, ...) do { \
+	checks++; \
+	if (!(cond)) { \
+		failures++; \
+		fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+		fprintf(stderr, __VA_ARGS__); \
+		fprintf(stderr, "\n"); \
+	} \
+} while (0)
+
+static char *text;	/* the good configuration */
+
+static char *read_file(const char *path) {
+	FILE *f = fopen(path, "r");
+	char *buf = NULL;
+	size_t size = 0;
+
+	if (!f) FATAL("unable to open %s", path);
+	if (getdelim(&buf, &size, '\0', f) == -1) FATAL("unable to read %s", path);
+	fclose(f);
+
+	return buf;
+}
+
+/* load the good configuration with one replacement, must fail */
+static void broken(const char *what, const char *old, const char *new) {
+	char path[] = "/tmp/test_config_XXXXXX";
+	char *p = strstr(text, old);
+	config_t c;
+	FILE *f;
+	int fd;
+
+	CHECK(p != NULL, "%s: \"%s\" not in the configuration", what, old);
+	if (!p) return;
+
+	if ((fd = mkstemp(path)) == -1 || !(f = fdopen(fd, "w"))) FATAL("mkstemp");
+	fwrite(text, 1, p - text, f);
+	fputs(new, f);
+	fputs(p + strlen(old), f);
+	fclose(f);
+
+	CHECK(config_load(&c, path) == -1, "%s: accepted", what);
+	unlink(path);
+}
+
+static room_t *room(config_t *c, const char *id) {
+	for (int i = 0; i < c->no_rooms; i++)
+		if (!strcmp(c->rooms[i].id, id)) return &c->rooms[i];
+	return NULL;
+}
+
+static void test_good(const char *path) {
+	config_t c;
+	room_t *r;
+
+	CHECK(config_load(&c, path) == 0, "%s refused", path);
+	if (c.root == NULL) return;
+
+	CHECK(c.no_pumps == 3 && c.no_rooms == 13 && c.no_radiators == 6, "counts");
+	CHECK(!strcmp(c.pumps[0].relay.topic, "/dingtian/relay1234/in/r5"), "%s", c.pumps[0].relay.topic);
+	CHECK(!strcmp(c.pumps[0].relay.state_topic, "/dingtian/relay1234/out/r5"), "state topic");
+	CHECK(!strcmp(c.pumps[0].zones[0].relay.active, "OFF"), "NO valve opens with OFF");
+	CHECK(c.pumps[2].zones[1].disconnected && !c.pumps[2].zones[1].room, "loop8 disconnected");
+	CHECK(!strcmp(c.inverters[0].url, "https://sb40.sma.example.org"), "// in a string is not a comment");
+	CHECK(!strcmp(c.inverters[0].right, "istl"), "sma_login");
+
+	r = room(&c, "salon");
+	CHECK(r && r->no_sensors == 4 && r->no_radiators == 1 && r->max_age == 3600, "salon");
+	CHECK(r && !strcmp(r->sensors[1].sensor->topic, "ems-esp/thermostat_data") &&
+			!strcmp(r->sensors[1].sensor->temperature_path, "hc1.currtemp"), "thermostat sensor");
+	CHECK(r && !strcmp(r->sensors[3].sensor->topic, "state/salon.daikin.iot"), "faikin topic");
+	CHECK(r && !strcmp(r->current_temperature, "domoctopus/radiator_salon/current_temperature"), "topic");
+
+	r = room(&c, "douchekamer");
+	CHECK(r && r->no_zones == 1 && r->no_radiators == 1 &&
+			r->radiators[0]->type == RADIATOR_VALVE &&
+			!strcmp(r->radiators[0]->relay.topic, "/dingtian/relay1234/in/r8") &&
+			!strcmp(r->radiators[0]->relay.active, "ON"), "douchekamer radiator on r8");
+}
+
+static void test_broken(void) {
+	broken("typo in a key", "\"max_age\": 3600,", "\"maxage\": 3600,");
+	broken("unknown sensor", "{ \"sensor\": \"sensor_keuken\" }", "{ \"sensor\": \"sensor_kitchen\" }");
+	broken("unknown zone", "[ \"zone_opslaghok\" ]", "[ \"zone_attic\" ]");
+	broken("zone in two rooms", "[ \"zone_opslaghok\" ]", "[ \"zone_logeerkamer\" ]");
+	broken("radiator in no room", "\"radiators\": [ \"radiator_keuken\" ]", "\"zones\": []");
+	broken("unknown relay board", "\"board\": \"dingtian01\", \"channel\": 5", "\"board\": \"dingtian03\", \"channel\": 5");
+	broken("bad id", "\"opslaghok\":      {", "\"opslag-hok\":      {");
+	broken("duplicate key", "\"name\": \"Pomp badkamer\",", "\"name\": \"Pomp badkamer\", \"name\": \"x\",");
+	broken("missing password", "\"password\": \"the_password_goes_here\",\n", "");
+	broken("syntax error", "\"timezone\": \"Europe/Amsterdam\",", "\"timezone\": \"Europe/Amsterdam\"");
+	broken("bad combine", "\"name\": \"Salon\",", "\"name\": \"Salon\", \"combine\": \"max\",");
+	broken("no sensor source", "{ \"topic\": \"zigbee2mqtt/sensor_keuken\",", "{");
+	broken("TRV sensor on a valve", "{ \"radiator\": \"radiator_salon\", \"temperature\"",
+			"{ \"radiator\": \"radiator_badkamer\", \"temperature\"");
+	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,");
+	broken("unsupported model", "\"model\": \"sb40\"", "\"model\": \"sb50\"");
+}
+
+static void test_room_temperature(void) {
+	sensor_t s[3] = { { .id = "a" }, { .id = "b" }, { .id = "c" } };
+	room_sensor_t rs[3] = { { &s[0], 0 }, { &s[1], -1.0 }, { &s[2], 0 } };
+	room_t r = { .id = "test", .sensors = rs, .no_sensors = 3, .max_age = 600 };
+	double t;
+
+	CHECK(!room_temperature(&r, 1000, &t), "no readings");
+
+	s[1].valid = 1; s[1].temp = 21.0; s[1].when = 900;
+	s[2].valid = 1; s[2].temp = 19.0; s[2].when = 990;
+	CHECK(room_temperature(&r, 1000, &t) && t == 20.0, "priority falls back to b with offset: %f", t);
+
+	s[0].valid = 1; s[0].temp = 22.0; s[0].when = 999;
+	CHECK(room_temperature(&r, 1000, &t) && t == 22.0, "priority takes a: %f", t);
+	CHECK(room_temperature(&r, 1700, &t) == 0, "all too old");
+	CHECK(room_temperature(&r, 1550, &t) && t == 22.0, "b too old, a still fresh: %f", t);
+
+	r.combine = COMBINE_MEDIAN;
+	CHECK(room_temperature(&r, 1000, &t) && t == 20.0, "median of 22, 20, 19: %f", t);
+	r.combine = COMBINE_MEAN;
+	CHECK(room_temperature(&r, 1000, &t) && t > 20.33 && t < 20.34, "mean: %f", t);
+
+	r.max_age = 0;
+	r.combine = COMBINE_PRIORITY;
+	CHECK(room_temperature(&r, 1000000, &t) && t == 22.0, "max_age 0: never too old");
+}
+
+static void test_path(void) {
+	json_t *j = json_loads("{\"hc1\": {\"currtemp\": 20.5, \"x\": \"s\"}, \"t\": 3}", 0, NULL);
+	double v;
+
+	CHECK(!json_path_number(j, "hc1.currtemp", &v) && v == 20.5, "a.b");
+	CHECK(!json_path_number(j, "t", &v) && v == 3, "integer");
+	CHECK(json_path_number(j, "hc1.x", &v), "string is not a number");
+	CHECK(json_path_number(j, "hc2.currtemp", &v), "missing");
+	CHECK(json_path_number(j, "t.u", &v), "below a number");
+	json_decref(j);
+}
+
+int main(int argc, char *argv[]) {
+	const char *path = argc > 1 ? argv[1] : "domoctopus.jsonc";
+
+	verbose_init(argv[0]);
+	verbose = 0;
+
+	text = read_file(path);
+
+	test_good(path);
+	test_broken();
+	test_room_temperature();
+	test_path();
+
+	printf("%d checks, %d failures\n", checks, failures);
+
+	return failures?EXIT_FAILURE:EXIT_SUCCESS;
+}

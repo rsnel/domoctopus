@@ -1,11 +1,11 @@
 CFLAGS=-Wall -I/usr/include/modbus -g
 LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
-.PHONY: all clean install restore check regs
+.PHONY: all clean install restore check checkconfig regs
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h
 
 strenum_helper: strenum_helper.c strenum.c strenum.h verbose.c verbose.h
 
@@ -16,9 +16,18 @@ test_codec: test_codec.c codec.c codec.h verbose.c verbose.h
 test_mbcmd: test_mbcmd.c mbcmd.c modbus_regs.c modbus_regs.h sma.c sma.h codec.h verbose.c verbose.h
 	$(CC) $(CFLAGS) -o $@ test_mbcmd.c mbcmd.c modbus_regs.c sma.c verbose.c -lpthread
 
-check: test_codec test_mbcmd
+# loads domoctopus.jsonc (and broken variants of it) with config.c
+test_config: test_config.c config.c config.h verbose.c verbose.h domoctopus.jsonc
+	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c -ljansson -lpthread
+
+check: test_codec test_mbcmd test_config
 	./test_codec
 	./test_mbcmd
+	./test_config domoctopus.jsonc
+
+# check the installed configuration file
+checkconfig: domoctopus
+	./domoctopus -t -c /etc/domoctopus/domoctopus.jsonc
 
 # regenerate the table of writable registers from SMA's HTML modbus
 # lists (after a firmware update), e.g.
@@ -28,11 +37,12 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper test_codec test_mbcmd
+	rm -f domoctopus strenum_helper test_codec test_mbcmd test_config
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep
 install: domoctopus
+	./domoctopus -t -c /etc/domoctopus/domoctopus.jsonc
 	if [ -e /usr/local/bin/domoctopus ]; then sudo mv /usr/local/bin/domoctopus /usr/local/bin/domoctopus.old; fi
 	sudo cp domoctopus /usr/local/bin/domoctopus
 	sudo systemctl restart domoctopus

@@ -35,7 +35,6 @@
 #include <ctype.h>
 #include <getopt.h>
 
-#include "credentials.h"
 #include "verbose.h"
 #include "strenum.h"
 #include "shashtbl.h"
@@ -43,121 +42,11 @@
 #include "sma.h"
 #include "codec.h"
 #include "modbus_regs.h"
+#include "config.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
 #define OVERCURRENT_A			35
-
-//#define SETPOINT_STATE			"temperature_state"
-//#define SETPOINT_COMMAND		"temperature_command"
-//#define RECREATIEKAMER_VLOERVERWARMING	"domoctopus/vloerverwarming_recreatiekamer/"
-
-#define RECREATIEKAMER_ACTION		"domoctopus/radiator_recreatiekamer/action"
-#define RECREATIEKAMER_SETPOINT_STATE	"domoctopus/radiator_recreatiekamer/temperature_state"
-#define RECREATIEKAMER_SETPOINT_COMMAND	"domoctopus/radiator_recreatiekamer/temperature_command"
-#define RECREATIEKAMER_MODE_STATE	"domoctopus/radiator_recreatiekamer/mode_state"
-#define RECREATIEKAMER_MODE_COMMAND	"domoctopus/radiator_recreatiekamer/mode_command"
-#define RECREATIEKAMER_SENSOR		"zigbee2mqtt/sensor_recreatiekamer"
-#define LOGEERKAMER_ACTION		"domoctopus/radiator_logeerkamer/action"
-#define LOGEERKAMER_SETPOINT_STATE	"domoctopus/radiator_logeerkamer/temperature_state"
-#define LOGEERKAMER_SETPOINT_COMMAND	"domoctopus/radiator_logeerkamer/temperature_command"
-#define LOGEERKAMER_MODE_STATE		"domoctopus/radiator_logeerkamer/mode_state"
-#define LOGEERKAMER_MODE_COMMAND		"domoctopus/radiator_logeerkamer/mode_command"
-#define LOGEERKAMER_SENSOR		"zigbee2mqtt/sensor_logeerkamer"
-#define OPSLAGHOK_ACTION		"domoctopus/radiator_opslaghok/action"
-#define OPSLAGHOK_SETPOINT_STATE	"domoctopus/radiator_opslaghok/temperature_state"
-#define OPSLAGHOK_SETPOINT_COMMAND	"domoctopus/radiator_opslaghok/temperature_command"
-#define OPSLAGHOK_MODE_STATE		"domoctopus/radiator_opslaghok/mode_state"
-#define OPSLAGHOK_MODE_COMMAND		"domoctopus/radiator_opslaghok/mode_command"
-#define OPSLAGHOK_SENSOR		"zigbee2mqtt/sensor_opslaghok"
-#define BADKAMER_ACTION			"domoctopus/radiator_badkamer/action"
-#define BADKAMER_SETPOINT_STATE		"domoctopus/radiator_badkamer/temperature_state"
-#define BADKAMER_SETPOINT_COMMAND	"domoctopus/radiator_badkamer/temperature_command"
-#define BADKAMER_MODE_STATE		"domoctopus/radiator_badkamer/mode_state"
-#define BADKAMER_MODE_COMMAND		"domoctopus/radiator_badkamer/mode_command"
-#define BADKAMER_SENSOR			"zigbee2mqtt/sensor_badkamer"
-#define SALON_ACTION			"domoctopus/radiator_salon/action"
-#define SALON_SETPOINT_STATE		"domoctopus/radiator_salon/temperature_state"
-#define SALON_SETPOINT_COMMAND		"domoctopus/radiator_salon/temperature_command"
-#define SALON_MODE_STATE		"domoctopus/radiator_salon/mode_state"
-#define SALON_MODE_COMMAND		"domoctopus/radiator_salon/mode_command"
-#define SALON_SENSOR			"zigbee2mqtt/sensor_salon"
-#define SALON_RADIATOR			"zigbee2mqtt/radiator_salon"
-#define NERDKAMER_ACTION		"domoctopus/radiator_nerdkamer/action"
-#define NERDKAMER_SETPOINT_STATE	"domoctopus/radiator_nerdkamer/temperature_state"
-#define NERDKAMER_SETPOINT_COMMAND	"domoctopus/radiator_nerdkamer/temperature_command"
-#define NERDKAMER_MODE_STATE		"domoctopus/radiator_nerdkamer/mode_state"
-#define NERDKAMER_MODE_COMMAND		"domoctopus/radiator_nerdkamer/mode_command"
-#define NERDKAMER_SENSOR		"zigbee2mqtt/sensor_nerdkamer"
-#define NERDKAMER_RADIATOR		"zigbee2mqtt/radiator_nerdkamer"
-#define KEUKEN_ACTION			"domoctopus/radiator_keuken/action"
-#define KEUKEN_SETPOINT_STATE		"domoctopus/radiator_keuken/temperature_state"
-#define KEUKEN_SETPOINT_COMMAND		"domoctopus/radiator_keuken/temperature_command"
-#define KEUKEN_MODE_STATE		"domoctopus/radiator_keuken/mode_state"
-#define KEUKEN_MODE_COMMAND		"domoctopus/radiator_keuken/mode_command"
-#define KEUKEN_SENSOR			"zigbee2mqtt/sensor_keuken"
-#define KEUKEN_RADIATOR			"zigbee2mqtt/radiator_keuken"
-#define VOORSLAAPKAMER_ACTION		"domoctopus/radiator_voorslaapkamer/action"
-#define VOORSLAAPKAMER_SETPOINT_STATE	"domoctopus/radiator_voorslaapkamer/temperature_state"
-#define VOORSLAAPKAMER_SETPOINT_COMMAND	"domoctopus/radiator_voorslaapkamer/temperature_command"
-#define VOORSLAAPKAMER_MODE_STATE	"domoctopus/radiator_voorslaapkamer/mode_state"
-#define VOORSLAAPKAMER_MODE_COMMAND	"domoctopus/radiator_voorslaapkamer/mode_command"
-#define VOORSLAAPKAMER_SENSOR		"zigbee2mqtt/sensor_voorslaapkamer"
-#define VOORSLAAPKAMER_RADIATOR		"zigbee2mqtt/radiator_voorslaapkamer"
-/*#define ACHTERSLAAPKAMER_ACTION          "domoctopus/radiator_achterslaapkamer/action"
-#define ACHTERSLAAPKAMER_SETPOINT_STATE  "domoctopus/radiator_achterslaapkamer/temperature_state"
-#define ACHTERSLAAPKAMER_SETPOINT_COMMAND "domoctopus/radiator_achterslaapkamer/temperature_command"
-#define ACHTERSLAAPKAMER_MODE_STATE      "domoctopus/radiator_achterslaapkamer/mode_state"
-#define ACHTERSLAAPKAMER_MODE_COMMAND    "domoctopus/radiator_achterslaapkamer/mode_command"
-#define ACHTERSLAAPKAMER_SENSOR          "zigbee2mqtt/sensor_achterslaapkamer"
-#define ACHTERSLAAPKAMER_RADIATOR	"zigbee2mqtt/radiator_achterslaapkamer"*/
-
-#define TOPICS_VLOERVERWARMING(a,b) \
-	{ \
-		.elt.key = a##_SETPOINT_COMMAND, \
-		.handler = on_vloerverwarming_setpoint_command, \
-		.init = on_vloerverwarming_init, \
-		.priv = &data.vs[b] \
-	}, { \
-		.elt.key = a##_SETPOINT_STATE, \
-		.handler = on_vloerverwarming_setpoint_state, \
-		.priv = &data.vs[b], \
-		.oneshot = 1 \
-	}, { \
-		.elt.key = a##_MODE_COMMAND, \
-		.handler = on_vloerverwarming_mode_command, \
-		.priv = &data.vs[b] \
-	}, { \
-		.elt.key = a##_MODE_STATE, \
-		.handler = on_vloerverwarming_mode_state, \
-		.priv = &data.vs[b], \
-		.oneshot = 1 \
-	}, { \
-		.elt.key = a##_SENSOR, \
-		.priv = &data.vs[b], \
-		.handler = on_sensor \
-	}
-
-/* one wildcard subscription per inverter, the state topics have one
- * level more and don't match */
-#define TOPICS_MODBUS(a) \
-	{ \
-		.elt.key = "domoctopus/" #a "/modbus/+", \
-		.priv = &data.a, \
-		.raw_handler = on_modbus_command \
-	}
-
-#define TOPICS_RADIATOR(a,b) \
-	{ \
-		.elt.key = a##_RADIATOR, \
-		.priv = &data.rs[b], \
-		.handler = on_radiator, \
-	}, \
-	{ \
-		.elt.key = a##_RADIATOR "/availability", \
-		.priv = &data.rs[b], \
-		.raw_handler = on_radiator_availability, \
-	}
 
 pthread_mutex_t interruptible_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t interruptible_sleep_cond = PTHREAD_COND_INITIALIZER;
@@ -248,17 +137,6 @@ strenum_t boolean;
 const char *boolean_elts[] = { "false", "true" };
 const char **boolean_lookup[2];
 
-typedef enum radiator_force_e {
-	FORCE_NORMAL, FORCE_OPEN, FORCE_CLOSE
-} radiator_force_t;
-
-strenum_t ocn;
-const char *ocn_elts[] = { "normal", "open", "close" };
-const char **ocn_lookup[4];
-
-typedef enum climate_mode_e {
-	MODE_AUTO, MODE_OFF, MODE_COOL, MODE_HEAT, MODE_DRY, MODE_FAN_ONLY
-} climate_mode_t;
 
 strenum_t hvacmode;
 const char *hvacmode_elts[] = { "auto", "off", "cool", "heat", "dry", "fan_only" };
@@ -271,26 +149,6 @@ typedef enum offon_e {
 strenum_t offon;
 const char *offon_elts[] = { "OFF", "ON" };
 const char **offon_lookup[2];
-
-typedef struct vloerverwarming_s {
-	double temp;
-	bool temp_valid;
-	int open;
-	double setpoint;
-	bool setpoint_valid;
-	double maxtemp;
-	const char *command; /* command topic of valve */
-	const char *action;
-	const char *setpoint_state;
-	const char *mode_state;
-	char *area;
-	int channel;
-	climate_mode_t mode;
-} vloerverwarming_t;
-
-typedef enum radiator_preset_e {
-	PRESET_UNKNOWN, PRESET_ON, PRESET_OFF, PRESET_OTHER
-} radiator_preset_t;
 
 /* we used to send preset to every TRV every 6 seconds, whatever it
  * reported; zigbee2mqtt handles the sets to one device one at a time,
@@ -309,21 +167,6 @@ typedef enum radiator_preset_e {
 #define RADIATOR_BACKOFF_MIN	300	/* s, before repeating the same set */
 #define RADIATOR_BACKOFF_MAX	3600
 #define RADIATOR_STARTUP_WAIT	60	/* s, wait for state before first set */
-
-typedef struct radiator_s {
-	int position;
-	double setpoint, temp;
-	bool valid;
-	char *area;
-
-	radiator_preset_t preset;	/* as reported by the TRV */
-	radiator_preset_t preset_sent;	/* last value we sent */
-	time_t last_send;		/* monotonic, 0 = never */
-	time_t heard;			/* monotonic, last state message */
-	int backoff;			/* s, before repeating preset_sent */
-	int offline;			/* zigbee2mqtt availability says offline */
-	int retry_now;			/* it is back, don't wait for the backoff */
-} radiator_t;
 
 #define ARDUINO_MAX_IN_PACKET_SIZE 128
 #define ARDUINO_MAX_OUT_PACKET_SIZE 20
@@ -539,6 +382,7 @@ typedef struct inverter_s {
         const char *name; /* used in topics: domoctopus/<name>/... */
         size_t target;
         const char *url;
+        const char *right, *password; /* login of the web interface */
         const char *data_topic;
         const char *status_topic;
 
@@ -637,10 +481,13 @@ typedef struct data_s {
 	shashtbl_t topics;
 	struct mosquitto *m;
 
-	/* vs[0..3] are floor heating zones (relay1234 r1..r4), vs[4..7]
-	 * are controlled through the zigbee radiator valves in rs[0..3] */
-	vloerverwarming_t vs[8];
-	radiator_t rs[4];
+	/* everything from the configuration file, including the rooms,
+	 * pumps, zones, radiators and sensors with their state */
+	config_t cfg;
+
+	/* topic -> sensors on that topic (several sensors can share a
+	 * topic, and a topic can also have a handler in topics) */
+	shashtbl_t sensor_topics;
 
 	/* boiler */
 	int pump_active_for_heating;
@@ -662,7 +509,9 @@ typedef struct data_s {
 	emeter_t e;
 	mangrid_t g;
 
-	inverter_t sb40, si60, sb15left, sb15right;
+	inverter_t *inverters;
+	int no_inverters;
+	inverter_t *solar, *battery;	/* for mangrid, may be NULL */
 
 	p1_data_t p1;
 } data_t;
@@ -677,51 +526,50 @@ typedef struct topic_s {
 	int oneshot;
 } topic_t;
 
-void on_vloerverwarming_mode_state(data_t *d, json_t *j, const char *topic, void *priv) {
-	vloerverwarming_t *v = priv;
+void on_room_mode_state(data_t *d, json_t *j, const char *topic, void *priv) {
+	room_t *r = priv;
 	const char *mode;
 
 	if (!mq_unpackj(j, topic, "{ s: s }", "mode", &mode)) return;
 
-	if (!strenum_to_enum(&hvacmode, mode, &v->mode)) {
+	if (!strenum_to_enum(&hvacmode, mode, &r->mode)) {
 		WARNING("unexpected HVAC mode: %s", mode);
 		return;
 	}
 }
 
-void on_vloerverwarming_setpoint_state(data_t *d, json_t *j, const char *topic, void *priv) {
-	vloerverwarming_t *v = priv;
-	if (!v->setpoint_valid)
-		v->setpoint_valid = mq_unpackj(j, topic, "{ s: F }", "setpoint", &v->setpoint);
+void on_room_setpoint_state(data_t *d, json_t *j, const char *topic, void *priv) {
+	room_t *r = priv;
+	if (!r->setpoint_valid)
+		r->setpoint_valid = mq_unpackj(j, topic, "{ s: F }", "setpoint", &r->setpoint);
 }
 
-void on_vloerverwarming_setpoint_command(data_t *d, json_t *j, const char *topic, void *priv) {
-	vloerverwarming_t *v = priv;
+void on_room_setpoint_command(data_t *d, json_t *j, const char *topic, void *priv) {
+	room_t *r = priv;
+	VERBOSE("received command on %s", r->id);
+	if (!(r->setpoint_valid = mq_unpackj(j, topic, "F", &r->setpoint))) return;
 
-	VERBOSE("received command on %s", v->area);
-	if (!(v->setpoint_valid = mq_unpackj(j, topic, "F", &v->setpoint))) return;
-
-	mq_publishj(d->m, v->setpoint_state, "{ s: f }", "setpoint", v->setpoint);
+	mq_publishj(d->m, r->setpoint_state, "{ s: f }", "setpoint", r->setpoint);
 }
 
-void on_vloerverwarming_mode_command(data_t *d, json_t *j, const char *topic, void *priv) {
-	vloerverwarming_t *v = priv;
+void on_room_mode_command(data_t *d, json_t *j, const char *topic, void *priv) {
+	room_t *r = priv;
 	const char *mode;
 
         if (!mq_unpackj(j, topic, "s", &mode)) return;
 
-	if (!strenum_to_enum(&hvacmode, mode, &v->mode)) {
+	if (!strenum_to_enum(&hvacmode, mode, &r->mode)) {
 		WARNING("unexpected HVAC mode: %s", mode);
 		return;
 	}
 
-	if (v->mode != MODE_OFF && v->mode != MODE_AUTO) {
+	if (r->mode != MODE_OFF && r->mode != MODE_AUTO) {
 		WARNING("unsupported mode \"%s\", we only support \"auto\" and \"off\", "
-				"switching to \"auto\"", strenum_to_string(&hvacmode, v->mode));
-		v->mode = MODE_AUTO;
+				"switching to \"auto\"", strenum_to_string(&hvacmode, r->mode));
+		r->mode = MODE_AUTO;
 	}
 
-	mq_publishj(d->m, v->mode_state, "{ s: s }", "mode", strenum_to_string(&hvacmode, v->mode));
+	mq_publishj(d->m, r->mode_state, "{ s: s }", "mode", strenum_to_string(&hvacmode, r->mode));
 }
 
 static const char *preset_str(radiator_preset_t p) {
@@ -741,13 +589,11 @@ static time_t monotonic_s(void) {
 	return ts.tv_sec;
 }
 
-/* make the TRV follow v->open through its preset; now is a monotonic
+/* make the TRV follow open through its preset; now is a monotonic
  * time in seconds (a parameter, so it can be tested) */
-void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r, time_t now) {
+void force_radiator(data_t *d, int open, radiator_t *r, time_t now) {
 	static time_t first_call = 0;
-	radiator_preset_t want = v->open ? PRESET_ON : PRESET_OFF;
-
-	assert(!strcmp(v->area, r->area));
+	radiator_preset_t want = open ? PRESET_ON : PRESET_OFF;
 
 	if (!first_call) first_call = now;
 
@@ -788,121 +634,178 @@ void force_radiator(data_t *d, vloerverwarming_t *v, radiator_t *r, time_t now) 
 
 	VERBOSE("radiator %s: preset %s -> %s", r->area, preset_str(r->preset),
 			preset_str(want));
-	mq_publishj(d->m, v->command, "{ s: s }", "preset", preset_str(want));
+	mq_publishj(d->m, r->set_topic, "{ s: s }", "preset", preset_str(want));
 	r->preset_sent = want;
 	r->last_send = now;
 	r->retry_now = 0;
 }
 
+static void set_relay(data_t *d, const relay_t *r, int active) {
+	mq_publishf(d->m, r->topic, "%s", active ? r->active : r->inactive);
+}
+
+/* a room only takes part if domoctopus can heat it (aircos: later) */
+static int room_controlled(const room_t *r) {
+	return r->no_zones || r->no_radiators;
+}
+
 void warmtevraag(data_t *d) {
-	bool vraag = false;
-	double requested_heatingtemp = d->min_heatingtemp;
-	//VERBOSE("max_heatingtemp=%.1f (%s)", d->max_heatingtemp, d->max_heatingtemp_valid?"valid":"invalid");
-	for (int i = 0; i < ARRAY_SIZE(d->vs); i++) {
-		vloerverwarming_t *v = &d->vs[i];
-		VERBOSE("vloerverwarming %s set %3.1f (%s) current %4.2f (%s), mode: %s", v->area, v->setpoint, v->setpoint_valid?"valid":"invalid", v->temp, v->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, v->mode));
-		if (v->temp_valid && v->setpoint_valid) {
-			if (v->setpoint > v->temp && v->mode == MODE_AUTO) {
-				if (i == 3) { // badkamer
-					mq_publishf(d->m, "/dingtian/relay1234/in/r8", "ON");
-				}
-				mq_publishf(d->m, v->action, d->pump_active_for_heating?"heating":"idle");
-				v->open = true;
+	config_t *c = &d->cfg;
+	bool vraag = false, hot = false;
+	double requested_heatingtemp;
+	time_t now = monotonic_s();
+
+	for (int i = 0; i < c->no_rooms; i++) {
+		room_t *r = &c->rooms[i];
+
+		if (!room_controlled(r)) continue;
+
+		r->temp_valid = room_temperature(r, now, &r->temp);
+
+		// the temperature HA shows, from the sensor(s) of the room
+		if (r->temp_valid && fabs(r->temp - r->published_temp) >= 0.005) {
+			mq_publishj(d->m, r->current_temperature, "{ s: f }",
+					"temperature", round(100*r->temp)/100);
+			r->published_temp = r->temp;
+		}
+
+		VERBOSE("room %s set %3.1f (%s) current %4.2f (%s), mode: %s", r->id, r->setpoint, r->setpoint_valid?"valid":"invalid", r->temp, r->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, r->mode));
+		if (r->temp_valid && r->setpoint_valid) {
+			if (r->setpoint > r->temp && r->mode == MODE_AUTO) {
+				for (int k = 0; k < r->no_radiators; k++)
+					if (r->radiators[k]->type == RADIATOR_VALVE)
+						set_relay(d, &r->radiators[k]->relay, 1);
+				mq_publishf(d->m, r->action, d->pump_active_for_heating?"heating":"idle");
+				r->open = true;
 				vraag = true;
-				if (v->maxtemp > requested_heatingtemp)
-					requested_heatingtemp = v->maxtemp;
+				// radiators need the higher supply temperature
+				if (r->no_radiators) hot = true;
 			} else {
-				if (i == 3) { // badkamer
-					mq_publishf(d->m, "/dingtian/relay1234/in/r8", "OFF");
-				}
-				v->open = false;
-				mq_publishf(d->m, v->action, v->mode == MODE_OFF?"off":"idle");
+				for (int k = 0; k < r->no_radiators; k++)
+					if (r->radiators[k]->type == RADIATOR_VALVE)
+						set_relay(d, &r->radiators[k]->relay, 0);
+				r->open = false;
+				mq_publishf(d->m, r->action, r->mode == MODE_OFF?"off":"idle");
 			}
 
 		}
 	}
-	for (int i = 0; i < ARRAY_SIZE(d->rs); i++) {
-		radiator_t *r = &d->rs[i];
+
+	// a TRV that is fully open needs heat, whatever the room sensor says
+	for (int i = 0; i < c->no_radiators; i++) {
+		radiator_t *r = &c->radiators[i];
+		if (r->type != RADIATOR_TRV) continue;
 		VERBOSE("radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f preset=%s (%s)", r->area, r->position, r->setpoint, r->temp, preset_str(r->preset), r->valid?"valid":"invalid");
 		if (r->valid && r->position == 100) {
 			vraag = true;
-			if (95 > requested_heatingtemp) requested_heatingtemp = 95;
+			hot = true;
 		}
 	}
 
+	requested_heatingtemp = hot ? d->max_heatingtemp : d->min_heatingtemp;
 	if (requested_heatingtemp > d->max_heatingtemp) requested_heatingtemp = d->max_heatingtemp;
 
 	if (vraag) {
 		VERBOSE("warmtevraag on %3.1f d->temp, d->valid %d", d->temp, d->valid);
 		mq_publishf(d->m, "domoctopus/warmtevraag/state", "true");
-		if (d->on && d->setpoint < d->temp + 1 && d->valid)
-			mq_publishf(d->m, "ems-esp/thermostat/hc1/seltemp", "%3.1f",
-                                        roundf(2*(d->temp + 2.))/2.);
+		if (d->on && d->setpoint < d->temp + c->nudge/2 && d->valid)
+			mq_publishf(d->m, c->thermostat_setpoint_topic, "%3.1f",
+                                        roundf(2*(d->temp + c->nudge))/2.);
 		if (d->boiler_valid && d->heatingtemp != requested_heatingtemp)
-			mq_publishf(d->m, "ems-esp/boiler/heatingtemp", "%2.0f", requested_heatingtemp);
+			mq_publishf(d->m, c->heatingtemp_topic, "%2.0f", requested_heatingtemp);
 	} else {
 		mq_publishf(d->m, "domoctopus/warmtevraag/state", "false");
-		if (d->on && d->setpoint > d->temp - 1 && d->valid)
-			mq_publishf(d->m, "ems-esp/thermostat/hc1/seltemp", "%3.1f",
-                                        roundf(2*(d->temp - 2.))/2.);
+		if (d->on && d->setpoint > d->temp - c->nudge/2 && d->valid)
+			mq_publishf(d->m, c->thermostat_setpoint_topic, "%3.1f",
+                                        roundf(2*(d->temp - c->nudge))/2.);
 	}
 
-	if (d->pump_active_for_heating && (d->vs[0].open || d->vs[1].open
-				|| d->vs[2].open || d->vs[3].open)) {
-		for (int i = 0; i < 4; i++) {
-			vloerverwarming_t *v = &d->vs[i];
-			mq_publishf(d->m, v->command, v->open?"OFF":"ON");
+	// a pump runs while one of its zones is open and the boiler heats;
+	// when it doesn't, its zones are open (or closed, zones_when_idle)
+	for (int p = 0; p < c->no_pumps; p++) {
+		pump_t *pump = &c->pumps[p];
+		int open = 0;
+
+		for (int z = 0; z < pump->no_zones; z++)
+			if (!pump->zones[z].disconnected && pump->zones[z].room->open) open = 1;
+
+		if (d->pump_active_for_heating && open) {
+			for (int z = 0; z < pump->no_zones; z++) {
+				zone_t *zone = &pump->zones[z];
+				set_relay(d, &zone->relay, !zone->disconnected && zone->room->open);
+			}
+			set_relay(d, &pump->relay, 1);
+		} else {
+			for (int z = 0; z < pump->no_zones; z++) {
+				zone_t *zone = &pump->zones[z];
+				set_relay(d, &zone->relay, !zone->disconnected && pump->idle_open);
+			}
+			set_relay(d, &pump->relay, 0);
 		}
-
-		mq_publishf(d->m, "/dingtian/relay1234/in/r5", "ON");
-	} else {
-		for (int i = 0; i < 4; i++)
-			mq_publishf(d->m, d->vs[i].command, "OFF");
-
-		mq_publishf(d->m, "/dingtian/relay1234/in/r5", "OFF");
 	}
 
-	// salon, nerdkamer, keuken, voorslaapkamer /*, achterslaapkamer */
-	time_t now = monotonic_s();
-	for (int i = 0; i < ARRAY_SIZE(d->rs); i++)
-		force_radiator(d, &d->vs[4 + i], &d->rs[i], now);
+	for (int i = 0; i < c->no_radiators; i++) {
+		radiator_t *r = &c->radiators[i];
+		if (r->type == RADIATOR_TRV) force_radiator(d, r->room->open, r, now);
+	}
 }
 
-void on_sensor(data_t *d, json_t *j, const char *topic, void *priv) {
-	vloerverwarming_t *s = priv;
-	double humidity;
-	int snr, percent;
+/* a message on a topic with one or more sensors */
+void on_sensors(data_t *d, json_t *j, const char *topic, sensor_t **sensors, int n) {
+	for (int i = 0; i < n; i++) {
+		sensor_t *s = sensors[i];
+		double v;
 
-	if (!(s->temp_valid = mq_unpackj(j, topic,
-					"{s : F, s : F, s : i, s : i}",
-					"temperature", &s->temp,
-					"humidity", &humidity,
-					"linkquality", &snr,
-					"battery", &percent))) return;
+		if (json_path_number(j, s->temperature_path, &s->temp)) {
+			// on a shared topic (TRV, inverter data) not every
+			// message has the value
+			if (s->humidity_path) WARNING("%s: no %s in message", topic, s->temperature_path);
+			continue;
+		}
 
+		s->valid = true;
+		s->when = monotonic_s();
 
-	mq_publishj(d->m, "home/temp", "{s: s, s: i, s: f, s: f, s: i, s: i, "
-			"s: s, s: s, s: i, s: i, s: i, s: i }",
-			"model", "Zigbee", "id", 0, "temperature_C", s->temp,
-			"humidity", humidity, "battery_ok", percent>10?1:0,
-			"channel", s->channel, "test", "no", "mod", "ASK",
-			"freq", 2400, "rssi", 0, "snr", snr, "noise", 0);
+		int has_humidity = s->humidity_path && !json_path_number(j, s->humidity_path, &s->humidity);
+		int has_battery = s->battery_path && !json_path_number(j, s->battery_path, &v);
+		if (has_battery) s->battery_percent = v;
+		int has_lq = !json_path_number(j, "linkquality", &v);
+		if (has_lq) s->linkquality = v;
 
-	VERBOSE("temperature of %s is %4.2f", topic, s->temp);
+		// as before: zigbee sensors that have a channel are also
+		// published in the format of rtl_433
+		if (s->channel && has_humidity && has_battery && has_lq)
+			mq_publishj(d->m, "home/temp", "{s: s, s: i, s: f, s: f, s: i, s: i, "
+					"s: s, s: s, s: i, s: i, s: i, s: i }",
+					"model", "Zigbee", "id", 0, "temperature_C", s->temp,
+					"humidity", s->humidity, "battery_ok", s->battery_percent>10?1:0,
+					"channel", s->channel, "test", "no", "mod", "ASK",
+					"freq", 2400, "rssi", 0, "snr", s->linkquality, "noise", 0);
+
+		VERBOSE("temperature of %s (%s) is %4.2f", s->id, topic, s->temp);
+	}
 }
 
 void on_radiator(data_t *d, json_t *j, const char *topic, void *priv) {
 	radiator_t *r = priv;
 	const char *preset = NULL;
+	double position;
 
 	// nothing is sent from here: zigbee2mqtt publishes the state after
-	// each set, reacting to that is how the feedback loop started
-	if (!(r->valid = mq_unpackj(j, topic, "{s: i, s: F, s: F, s?: s}",
-					"position", &r->position,
-					"current_heating_setpoint", &r->setpoint,
-					"local_temperature", &r->temp,
-					"preset", &preset))) return;
+	// each set, reacting to that is how the backlog would grow again
+	if (json_path_number(j, r->position_path, &position)) {
+		WARNING("%s: no %s in message", topic, r->position_path);
+		r->valid = 0;
+		return;
+	}
+	r->position = position;
+	r->valid = 1;
 
+	// only for the log
+	json_path_number(j, "current_heating_setpoint", &r->setpoint);
+	json_path_number(j, "local_temperature", &r->temp);
+
+	json_unpack(j, "{s: s}", "preset", &preset);
 	if (!preset) r->preset = PRESET_UNKNOWN;
 	else if (!strcmp(preset, "on")) r->preset = PRESET_ON;
 	else if (!strcmp(preset, "off")) r->preset = PRESET_OFF;
@@ -951,46 +854,43 @@ void on_radiator_availability(data_t *d, const struct mosquitto_message *msg, vo
 }
 
 void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
-	if (!(d->valid = mq_unpackj(j, topic,
-					"{s: { s: F, s: F }}", "hc1",
-					"currtemp", &d->temp,
-					"seltemp", &d->setpoint))) return;
+	if (!(d->valid = !json_path_number(j, d->cfg.thermostat_temperature, &d->temp) &&
+				!json_path_number(j, d->cfg.thermostat_setpoint, &d->setpoint))) {
+		WARNING("%s: no %s or %s in message", topic, d->cfg.thermostat_temperature,
+				d->cfg.thermostat_setpoint);
+		return;
+	}
 
 	VERBOSE("thermostat currtemp %3.1f, setpoint %3.1f", d->temp, d->setpoint);
 }
 
-void on_vloerverwarming_init(data_t *d, void *priv) {
-	vloerverwarming_t *v = priv;
+void on_room_init(data_t *d, void *priv) {
+	room_t *r = priv;
 	char topic[128];
 
 	if (snprintf(topic, sizeof(topic),"homeassistant/climate/vloerverwarming_%s/config",
-				v->area) >= sizeof(topic))
+				r->id) >= sizeof(topic))
 		BUG("not enough memory reserved to store topic of "
-				"homeassistant autoconfig for vloerverwarming_%s", v->area);
-
+				"homeassistant autoconfig for vloerverwarming_%s", r->id);
 
 	mq_publishj(d->m, topic,
-			"{ s: s, s: s+, s: s, s: s, s: s+, s: s, s: s++, s: s, s: s++, "
-			"s: s, s: s++, s: s, s: s++, s: [ s, s ], s: f, s: O }",
-			"name", v->area,
-			"unique_id", "vloerverwarming_", v->area,
+			"{ s: s, s: s+, s: s, s: s, s: s, s: s, s: s, s: s, s: s, "
+			"s: s, s: s, s: s, s: s, s: [ s, s ], s: f, s: O }",
+			"name", r->name,
+			"unique_id", "vloerverwarming_", r->id,
 			"availability_topic", "domoctopus/status",
-			"action_topic", v->action,
-			"current_temperature_topic", "zigbee2mqtt/sensor_", v->area,
+			"action_topic", r->action,
+			"current_temperature_topic", r->current_temperature,
 			"current_temperature_template", "{{ value_json.temperature }}",
-			"temperature_command_topic", "domoctopus/radiator_",
-					v->area, "/temperature_command",
+			"temperature_command_topic", r->setpoint_command,
 			"temperature_state_template", "{{value_json.setpoint}}",
-			"temperature_state_topic", "domoctopus/radiator_",
-					v->area, "/temperature_state",
+			"temperature_state_topic", r->setpoint_state,
 			"mode_command_template", "{{value|to_json}}",
-			"mode_command_topic", "domoctopus/radiator_",
-					v->area, "/mode_command",
+			"mode_command_topic", r->mode_command,
 			"mode_state_template", "{{value_json.mode}}",
-			"mode_state_topic", "domoctopus/radiator_",
-					v->area, "/mode_state",
+			"mode_state_topic", r->mode_state,
 			"modes", "auto", "off",
-			"temp_step", 0.5, "device", d->device);
+			"temp_step", r->setpoint_step, "device", d->device);
 }
 
 void on_p1_debug_init(data_t *d, void *priv) {
@@ -1357,19 +1257,6 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 #define SMA_BAT (SIXH13)
 #define SMA_ALL (SMA_PV|SMA_BAT)
 
-/* SMA inverters use modbus unit id 3 */
-#define MODBUS_IO_INIT(inv, h, mdl) \
-	.name = #inv, \
-	.io = { \
-		.mutex = PTHREAD_MUTEX_INITIALIZER, \
-		.cond = PTHREAD_COND_INITIALIZER, \
-		.host = h, \
-		.unit_id = 3, \
-		.model = &mb_model_##mdl, \
-		.first = NULL, \
-		.last = &data.inv.io.first \
-	}
-
 data_t data = {
 	.a = {
 		.fds[0] = {
@@ -1396,147 +1283,20 @@ data_t data = {
 		.last = &data.sql.first
 	},
 	.mutex = PTHREAD_MUTEX_INITIALIZER,
-	.vs = {
-		{
-			.command = "/dingtian/relay1234/in/r1",
-			.action = RECREATIEKAMER_ACTION,
-			.setpoint_state = RECREATIEKAMER_SETPOINT_STATE,
-			.mode_state = RECREATIEKAMER_MODE_STATE,
-			.channel = 1,
-			.maxtemp = 45,
-			.area = "recreatiekamer"
-		}, {
-			.command = "/dingtian/relay1234/in/r2",
-			.action = LOGEERKAMER_ACTION,
-			.setpoint_state = LOGEERKAMER_SETPOINT_STATE,
-			.mode_state = LOGEERKAMER_MODE_STATE,
-			.channel = 2,
-			.maxtemp = 45,
-			.area = "logeerkamer"
-		}, {
-			.command = "/dingtian/relay1234/in/r3",
-			.action = OPSLAGHOK_ACTION,
-			.setpoint_state = OPSLAGHOK_SETPOINT_STATE,
-			.mode_state = OPSLAGHOK_MODE_STATE,
-			.channel = 3,
-			.maxtemp = 45,
-			.area = "opslaghok"
-		}, {
-			.command = "/dingtian/relay1234/in/r4",
-			.action = BADKAMER_ACTION,
-			.setpoint_state = BADKAMER_SETPOINT_STATE,
-			.mode_state = BADKAMER_MODE_STATE,
-			.channel = 4,
-			//.maxtemp = 45,
-			.maxtemp = 95,
-			.area = "badkamer"
-		}, {
-			.command = "zigbee2mqtt/radiator_salon/set",
-			.action = SALON_ACTION,
-			.setpoint_state = SALON_SETPOINT_STATE,
-			.mode_state = SALON_MODE_STATE,
-			.channel = 5,
-			.maxtemp = 95,
-			.area = "salon"
-		}, {
-			.command = "zigbee2mqtt/radiator_nerdkamer/set",
-			.action = NERDKAMER_ACTION,
-			.setpoint_state = NERDKAMER_SETPOINT_STATE,
-			.mode_state = NERDKAMER_MODE_STATE,
-			.channel = 8,
-			.maxtemp = 95,
-			.area = "nerdkamer"
-		}, {
-			.command = "zigbee2mqtt/radiator_keuken/set",
-			.action = KEUKEN_ACTION,
-			.setpoint_state = KEUKEN_SETPOINT_STATE,
-			.mode_state = KEUKEN_MODE_STATE,
-			.channel = 6,
-			.maxtemp = 95,
-			.area = "keuken"
-		}, {
-			.command = "zigbee2mqtt/radiator_voorslaapkamer/set",
-			.action = VOORSLAAPKAMER_ACTION,
-			.setpoint_state = VOORSLAAPKAMER_SETPOINT_STATE,
-			.mode_state = VOORSLAAPKAMER_MODE_STATE,
-			.channel = 7,
-			.maxtemp = 95,
-			.area = "voorslaapkamer"
-		} /*, {
-			.command = "zigbee2mqtt/radiator_achterslaapkamer/set",
-			.action = ACHTERSLAAPKAMER_ACTION,
-			.setpoint_state = ACHTERSLAAPKAMER_SETPOINT_STATE,
-			.mode_state = ACHTERSLAAPKAMER_MODE_STATE,
-			.channel = 9,
-			.maxtemp = 95,
-			.area = "achterslaapkamer"
-		} */
-	},
-	.rs = {
-		{
-			.area = "salon"
-		}, {
-			.area = "nerdkamer"
-		}, {
-			.area = "keuken"
-		}, {
-			.area = "voorslaapkamer"
-		} /*, {
-			.area = "achterslaapkamer"
-		} */
-	},
 	.temp = M_PI, // initialize to 3.1415.. so that the system knows that it is uninitialized...
 	.setpoint = M_PI,
 	.max_heatingtemp_state = "domoctopus/max_heatingtemp/state",
-	.max_heatingtemp = 70,
 	.max_heatingtemp_valid = false,
-	.min_heatingtemp = 45,
 	.e.mutex = PTHREAD_MUTEX_INITIALIZER,
 	.e.timestamp = { 0, 0 },
 	.g = {
 		.mutex = PTHREAD_MUTEX_INITIALIZER,
 		.cond = PTHREAD_COND_INITIALIZER,
 		.reason = 0,
-	},
-	.sb40 = {
-		.url = "https://sb40.sma.example.org",
-		.target = SBAV41,
-		.data_topic = "domoctopus/sb40/data",
-		.status_topic = "domoctopus/sb40/status",
-		MODBUS_IO_INIT(sb40, "sb40.sma.example.org", sb40),
-	},
-	.si60 = {
-        	.url = "http://si60.sma.example.org",
-        	.target = SIXH13,
-        	.data_topic = "domoctopus/si60/data",
-        	.status_topic = "domoctopus/si60/status",
-		MODBUS_IO_INIT(si60, "si60.sma.example.org", si60),
-	},
-	.sb15left = {
-        	.url = "http://sb15links.sma.example.org",
-        	.target = SBVL40,
-        	.data_topic = "domoctopus/sb15left/data",
-        	.status_topic = "domoctopus/sb15left/status",
-		MODBUS_IO_INIT(sb15left, "sb15links.sma.example.org", sb15),
-	},
-	.sb15right = {
-        	.url = "http://sb15rechts.sma.example.org",
-        	.target = SBVL40,
-        	.data_topic = "domoctopus/sb15right/data",
-        	.status_topic = "domoctopus/sb15right/status",
-		MODBUS_IO_INIT(sb15right, "sb15rechts.sma.example.org", sb15),
 	}
 };
 
 topic_t topics_list[] = {
-	TOPICS_VLOERVERWARMING(RECREATIEKAMER, 0),
-	TOPICS_VLOERVERWARMING(LOGEERKAMER, 1),
-	TOPICS_VLOERVERWARMING(OPSLAGHOK, 2),
-	TOPICS_VLOERVERWARMING(BADKAMER, 3),
-	TOPICS_VLOERVERWARMING(SALON, 4),
-	TOPICS_VLOERVERWARMING(NERDKAMER, 5),
-	TOPICS_VLOERVERWARMING(KEUKEN, 6),
-	TOPICS_VLOERVERWARMING(VOORSLAAPKAMER, 7),
 	{
 		.elt.key = "domoctopus/p1_debug/state",
 		.handler = on_p1_debug_state,
@@ -1562,12 +1322,6 @@ topic_t topics_list[] = {
 		.handler = on_max_heatingtemp_command,
 		.init = on_max_heatingtemp_init,
 	}, {
-		.elt.key = "ems-esp/thermostat_data",
-		.handler = on_thermostat
-	}, {
-		.elt.key = "ems-esp/boiler_data",
-		.handler = on_boiler,
-	}, {
 		.elt.key = "domoctopus/arduino/lichtvandevisjes/command",
 		.handler = on_lichtvandevisjes_command,
 	}, {
@@ -1577,16 +1331,131 @@ topic_t topics_list[] = {
 		.elt.key = "domoctopus/arduino/geldla/command",
 		.handler = on_geldla_command,
 	},
-	TOPICS_RADIATOR(SALON, 0),
-	TOPICS_RADIATOR(NERDKAMER, 1),
-	TOPICS_RADIATOR(KEUKEN, 2),
-	TOPICS_RADIATOR(VOORSLAAPKAMER, 3),
-	//TOPICS_RADIATOR(ACHTERSLAAPKAMER, 4),
-	TOPICS_MODBUS(sb40),
-	TOPICS_MODBUS(si60),
-	TOPICS_MODBUS(sb15left),
-	TOPICS_MODBUS(sb15right),
 };
+
+/* topics that come from the configuration */
+static void add_topic(data_t *d, const char *key, void *priv,
+		void (*handler)(data_t*, json_t*, const char*, void*),
+		void (*raw_handler)(data_t*, const struct mosquitto_message*, void*),
+		void (*init)(data_t*, void*), int oneshot) {
+	topic_t *t = calloc(1, sizeof(*t));
+
+	if (!t) FATAL("out of memory");
+
+	t->elt.key = (char*)key;
+	t->priv = priv;
+	t->handler = handler;
+	t->raw_handler = raw_handler;
+	t->init = init;
+	t->oneshot = oneshot;
+
+	if (shashtbl_search_elt_bykey(&d->topics, key))
+		FATAL("topic %s is used twice in the configuration", key);
+
+	shashtbl_add_elt(&d->topics, t);
+}
+
+/* topic -> sensors, see on_message() */
+typedef struct sensor_topic_s {
+	shashtbl_elt_t elt;
+	sensor_t **sensors;
+	int no_sensors;
+} sensor_topic_t;
+
+static void add_config_topics(data_t *d) {
+	config_t *c = &d->cfg;
+
+	add_topic(d, c->boiler_topic, NULL, on_boiler, NULL, NULL, 0);
+	add_topic(d, c->thermostat_topic, NULL, on_thermostat, NULL, NULL, 0);
+
+	for (int i = 0; i < c->no_rooms; i++) {
+		room_t *r = &c->rooms[i];
+		if (!room_controlled(r)) {
+			VERBOSE("room %s has no zones or radiators, it is not "
+					"controlled (yet)", r->id);
+			continue;
+		}
+		add_topic(d, r->setpoint_command, r, on_room_setpoint_command, NULL, on_room_init, 0);
+		add_topic(d, r->setpoint_state, r, on_room_setpoint_state, NULL, NULL, 1);
+		add_topic(d, r->mode_command, r, on_room_mode_command, NULL, NULL, 0);
+		add_topic(d, r->mode_state, r, on_room_mode_state, NULL, NULL, 1);
+	}
+
+	for (int i = 0; i < c->no_radiators; i++) {
+		radiator_t *r = &c->radiators[i];
+		if (r->type != RADIATOR_TRV) continue;
+		add_topic(d, r->topic, r, on_radiator, NULL, NULL, 0);
+		add_topic(d, r->availability_topic, r, NULL, on_radiator_availability, NULL, 0);
+	}
+
+	for (int i = 0; i < d->no_inverters; i++) {
+		inverter_t *inv = &d->inverters[i];
+		if (!inv->io.host) continue;
+		// one wildcard subscription per inverter, the state topics
+		// have one level more and don't match
+		char *key;
+		if (asprintf(&key, "domoctopus/%s/modbus/+", inv->name) == -1)
+			FATAL("out of memory");
+		add_topic(d, key, inv, NULL, on_modbus_command, NULL, 0);
+	}
+
+	// sensors, grouped by topic
+	shashtbl_init_simple(&d->sensor_topics, 5, 1);
+	for (int i = 0; i < c->no_sensors; i++) {
+		sensor_t *s = &c->sensors[i];
+		sensor_topic_t *st = shashtbl_search_elt_bykey(&d->sensor_topics, s->topic);
+		if (!st) {
+			if (!(st = calloc(1, sizeof(*st)))) FATAL("out of memory");
+			st->elt.key = (char*)s->topic;
+			shashtbl_add_elt(&d->sensor_topics, st);
+		}
+		if (!(st->sensors = realloc(st->sensors, (st->no_sensors + 1)*sizeof(*st->sensors))))
+			FATAL("out of memory");
+		st->sensors[st->no_sensors++] = s;
+	}
+}
+
+static void setup_inverters(data_t *d) {
+	config_t *c = &d->cfg;
+
+	d->no_inverters = c->no_inverters;
+	if (!(d->inverters = calloc(d->no_inverters ? d->no_inverters : 1, sizeof(*d->inverters))))
+		FATAL("out of memory");
+
+	for (int i = 0; i < c->no_inverters; i++) {
+		inverter_config_t *ic = &c->inverters[i];
+		inverter_t *inv = &d->inverters[i];
+
+		inv->name = ic->name;
+		inv->url = ic->url;
+		inv->right = ic->right;
+		inv->password = ic->password;
+		if (!strcmp(ic->model, "sb40")) {
+			inv->target = SBAV41;
+			inv->io.model = &mb_model_sb40;
+		} else if (!strcmp(ic->model, "si60")) {
+			inv->target = SIXH13;
+			inv->io.model = &mb_model_si60;
+		} else {
+			inv->target = SBVL40;
+			inv->io.model = &mb_model_sb15;
+		}
+		if (asprintf((char**)&inv->data_topic, "domoctopus/%s/data", ic->name) == -1 ||
+				asprintf((char**)&inv->status_topic, "domoctopus/%s/status", ic->name) == -1)
+			FATAL("out of memory");
+		pthread_mutex_init(&inv->mutex, NULL);
+
+		pthread_mutex_init(&inv->io.mutex, NULL);
+		pthread_cond_init(&inv->io.cond, NULL);
+		inv->io.host = ic->modbus_host;
+		inv->io.unit_id = ic->unit_id;
+		inv->io.first = NULL;
+		inv->io.last = &inv->io.first;
+
+		if (ic->mangrid && !strcmp(ic->mangrid, "solar")) d->solar = inv;
+		if (ic->mangrid && !strcmp(ic->mangrid, "battery")) d->battery = inv;
+	}
+}
 
 static void *match_wildcard(void *e, void *topic) {
 	topic_t *t = e;
@@ -1605,7 +1474,9 @@ void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *
 	pthread_mutex_lock(&d->mutex);
 	topic_t *t = shashtbl_search_elt_bykey(&d->topics, msg->topic);
 	if (!t) t = shashtbl_iterator(&d->topics, match_wildcard, msg->topic);
-	if (!t) {
+	// a topic can have sensors too (or only sensors)
+	sensor_topic_t *st = shashtbl_search_elt_bykey(&d->sensor_topics, msg->topic);
+	if (!t && !st) {
 		// happens with a retained message on a oneshot topic that
 		// arrives right after we unsubscribed; returning without
 		// unlocking would deadlock the whole daemon
@@ -1613,9 +1484,9 @@ void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *
 		pthread_mutex_unlock(&d->mutex);
 		return;
 	}
-	if (t->raw_handler) {
+	if (t && t->raw_handler) {
 		(*t->raw_handler)(d, msg, t->priv);
-	} else if (t->handler) {
+	} else if ((t && t->handler) || st) {
 		json_error_t error;
 		json_t *j = json_loadb(msg->payload, msg->payloadlen,
 				JSON_DECODE_ANY|JSON_REJECT_DUPLICATES, &error);
@@ -1624,13 +1495,14 @@ void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *
 		 * - just subcribe with mosquitto_sub */
 
 		if (j) {
-			(*t->handler)(d, j, msg->topic, t->priv);
+			if (t && t->handler) (*t->handler)(d, j, msg->topic, t->priv);
+			if (st) on_sensors(d, j, msg->topic, st->sensors, st->no_sensors);
 			json_decref(j);
 		} else WARNING("unable to parse JSON on line %d and column %d "
 				"of topic %s: %s (%s)", error.line, error.column,
 				msg->topic, error.text, error.source);
 
-		if (t->oneshot) {
+		if (t && t->oneshot) {
 			shashtbl_del_elt_bykey(&d->topics, msg->topic);
 			mosquitto_call(unsubscribe, d->m, NULL, msg->topic);
 		}
@@ -1677,12 +1549,24 @@ void *subscribe_and_init(void *e, void *priv) {
 	return NULL;
 }
 
+/* topics with only sensors; subscribing twice is harmless */
+void *subscribe_sensor_topic(void *e, void *priv) {
+	sensor_topic_t *st = e;
+	data_t *d = priv;
+
+	if (!shashtbl_search_elt_bykey(&d->topics, st->elt.key))
+		mosquitto_call(subscribe, d->m, NULL, st->elt.key, 1);
+
+	return NULL;
+}
+
 void on_connect(struct mosquitto *m, void *priv, int rc) {
 	data_t *d = priv;
 
 	pthread_mutex_lock(&d->mutex);
 
 	shashtbl_iterator(&d->topics, subscribe_and_init, d);
+	shashtbl_iterator(&d->sensor_topics, subscribe_sensor_topic, d);
 
 	mq_publishj(m, "homeassistant/binary_sensor/warmtevraag/config",
 			"{ s: s, s: s, s: s, s: s, s: s, s: s, s: O }",
@@ -1742,37 +1626,17 @@ void on_connect(struct mosquitto *m, void *priv, int rc) {
 			"unique_id", "emeter_status",
 			"device", d->device);
 
-	mq_publishj(m, "homeassistant/sensor/sb40_status/config",
-			"{ s: s, s: s, s: s, s: s, s: O }",
-			"name", "sb40 status",
-			"state_topic", "domoctopus/sb40/status",
-			"availability_topic", "domoctopus/status",
-			"unique_id", "sb40_status",
-			"device", d->device);
-
-	mq_publishj(m, "homeassistant/sensor/si60_status/config",
-			"{ s: s, s: s, s: s, s: s, s: O }",
-			"name", "si60 status",
-			"state_topic", "domoctopus/si60/status",
-			"availability_topic", "domoctopus/status",
-			"unique_id", "si60_status",
-			"device", d->device);
-
-	mq_publishj(m, "homeassistant/sensor/sb15left_status/config",
-			"{ s: s, s: s, s: s, s: s, s: O }",
-			"name", "sb15left status",
-			"state_topic", "domoctopus/sb15left/status",
-			"availability_topic", "domoctopus/status",
-			"unique_id", "sb15left_status",
-			"device", d->device);
-
-	mq_publishj(m, "homeassistant/sensor/sb15right_status/config",
-			"{ s: s, s: s, s: s, s: s, s: O }",
-			"name", "sb15right status",
-			"state_topic", "domoctopus/sb15right/status",
-			"availability_topic", "domoctopus/status",
-			"unique_id", "sb15right_status",
-			"device", d->device);
+	for (int i = 0; i < d->no_inverters; i++) {
+		inverter_t *inv = &d->inverters[i];
+		char topic[128];
+		snprintf(topic, sizeof(topic), "homeassistant/sensor/%s_status/config", inv->name);
+		mq_publishj(m, topic, "{ s: s+, s: s, s: s, s: s+, s: O }",
+				"name", inv->name, " status",
+				"state_topic", inv->status_topic,
+				"availability_topic", "domoctopus/status",
+				"unique_id", inv->name, "_status",
+				"device", d->device);
+	}
 
 	mq_publishf(m, "domoctopus/modbus_ups/status", "offline");
 
@@ -1784,13 +1648,8 @@ void on_connect(struct mosquitto *m, void *priv, int rc) {
 
 	mq_publishf(m, "domoctopus/emeter/status", "offline");
 
-	mq_publishf(m, "domoctopus/sb40/status", "offline");
-
-	mq_publishf(m, "domoctopus/si60/status", "offline");
-
-	mq_publishf(m, "domoctopus/sb15left/status", "offline");
-
-	mq_publishf(m, "domoctopus/sb15right/status", "offline");
+	for (int i = 0; i < d->no_inverters; i++)
+		mq_publishf(m, d->inverters[i].status_topic, "offline");
 
 	mq_publishf(m, "domoctopus/mysql/status", "disconnected");
 
@@ -1803,41 +1662,31 @@ void on_connect(struct mosquitto *m, void *priv, int rc) {
 
 	mq_publishf(m, "domoctopus/status", "online");
 
-	mq_publishj(m, "homeassistant/binary_sensor/vloerverwarming_pump/config",
-			"{ s: s, s: s, s: s, s: s, s: O }",
-			"name", "Pomp vloerverwarming",
-			"availability_topic", "domoctopus/status",
-			"state_topic", "/dingtian/relay1234/out/r5",
-			"unique_id", "pomp_vloerverwarming",
-			"device", d->device);
+	// the pumps and the zone valves (the state of their relays)
+	for (int p = 0; p < d->cfg.no_pumps; p++) {
+		pump_t *pump = &d->cfg.pumps[p];
+		char topic[128];
 
-	mq_publishj(m, "homeassistant/binary_sensor/afsluiter_recreatiekamer/config",
-			"{ s: s, s: s, s: s, s: O }",
-			"name", "Afsluiter recreatiekamer",
-			"state_topic", "/dingtian/relay1234/out/r1",
-			"unique_id", "afsluiter_recreatiekamer",
-			"device", d->device);
+		snprintf(topic, sizeof(topic), "homeassistant/binary_sensor/%s_pump/config", pump->id);
+		mq_publishj(m, topic, "{ s: s, s: s, s: s, s: s+, s: O }",
+				"name", pump->name,
+				"availability_topic", "domoctopus/status",
+				"state_topic", pump->relay.state_topic,
+				"unique_id", "pomp_", pump->id,
+				"device", d->device);
 
-	mq_publishj(m, "homeassistant/binary_sensor/afsluiter_logeerkamer/config",
-			"{ s: s, s: s, s: s, s: O }",
-			"name", "Afsluiter Logeerkamer",
-			"state_topic", "/dingtian/relay1234/out/r2",
-			"unique_id", "afsluiter_logeerkamer",
-			"device", d->device);
-
-	mq_publishj(m, "homeassistant/binary_sensor/afsluiter_opslaghok/config",
-			"{ s: s, s: s, s: s, s: O }",
-			"name", "Afsluiter opslaghok",
-			"state_topic", "/dingtian/relay1234/out/r3",
-			"unique_id", "afsluiter_opslaghok",
-			"device", d->device);
-
-	mq_publishj(m, "homeassistant/binary_sensor/afsluiter_badkamer/config",
-			"{ s: s, s: s, s: s, s: O }",
-			"name", "Afsluiter badkamer",
-			"state_topic", "/dingtian/relay1234/out/r4",
-			"unique_id", "afsluiter_badkamer",
-			"device", d->device);
+		for (int z = 0; z < pump->no_zones; z++) {
+			zone_t *zone = &pump->zones[z];
+			if (zone->disconnected) continue;
+			snprintf(topic, sizeof(topic), "homeassistant/binary_sensor/afsluiter_%s/config",
+					zone->room->id);
+			mq_publishj(m, topic, "{ s: s+, s: s, s: s+, s: O }",
+					"name", "Afsluiter ", zone->room->name,
+					"state_topic", zone->relay.state_topic,
+					"unique_id", "afsluiter_", zone->room->id,
+					"device", d->device);
+		}
+	}
 
 	/* signal to the main thread that the connection is established */
 	pthread_cond_signal(&d->cond);
@@ -1891,7 +1740,7 @@ void *modbus_thread(void *priv) {
 		if (backoff < 64) backoff <<= 1;
 start:
 
-		if (!(m = modbus_new_rtu("/dev/ttyUSB_modbus", 9600, 'N', 8, 1))) {
+		if (!(m = modbus_new_rtu(d->cfg.serial_ups, 9600, 'N', 8, 1))) {
 			WARNING("modbus_new_rtu %d: %s, retry in %d seconds",
 					errno, modbus_strerror(errno), backoff);
 			continue;
@@ -1911,7 +1760,7 @@ start:
 			continue;
         	}
 
-		VERBOSE("modbus connected ttyUSB_modbus");
+		VERBOSE("modbus connected %s", d->cfg.serial_ups);
 		read_fail = 0;
 		mq_publishf(d->m, "domoctopus/modbus_ups/connected", "yes");
 
@@ -2391,7 +2240,8 @@ void *mysql_thread(void *priv) {
 	while (keep_running) {
 		backoff = 1;
 
-		while (!mysql_real_connect(m->mysql, "localhost", MARIADB_USERNAME, MARIADB_PASSWORD, MARIADB_DBNAME, 0, NULL, 0)) {
+		while (!mysql_real_connect(m->mysql, d->cfg.db_host, d->cfg.db_user,
+					d->cfg.db_password, d->cfg.db_name, d->cfg.db_port, NULL, 0)) {
 			WARNING("mysql_real_connect:ERR%u:%s", mysql_errno(m->mysql), mysql_error(m->mysql));
 			if (interruptible_sleep(1000*backoff)) break;
 			if (backoff < 64) backoff <<= 1;
@@ -2399,7 +2249,7 @@ void *mysql_thread(void *priv) {
 
 		if (!keep_running) break;
 
-		VERBOSE("connected as %s to database %s", MARIADB_USERNAME, MARIADB_DBNAME);
+		VERBOSE("connected as %s to database %s", d->cfg.db_user, d->cfg.db_name);
 
 		mq_publishf(d->m, "domoctopus/mysql/status", "connected");
 		VERBOSE("published connected");
@@ -2501,7 +2351,7 @@ void *arduino_thread(void *priv) {
 		if (backoff < 64) backoff <<= 1;
 start:
 
-		if ((d->a.fds->fd = open_serial_port("/dev/ttyUSB_arduino")) == -1)
+		if ((d->a.fds->fd = open_serial_port(d->cfg.serial_arduino)) == -1)
 			continue;
 
 		// synchonise communication (EVEN/ODD) by sending RESET ('empty' packet)
@@ -2557,7 +2407,7 @@ start:
 			}
 		} while (ret == 1 && keep_running);
 
-		if (close(a->fds->fd) == -1) WARNING("error closing /dev/ttyUSB_arduino");
+		if (close(a->fds->fd) == -1) WARNING("error closing %s", data.cfg.serial_arduino);
 
 	}
 
@@ -2833,7 +2683,6 @@ fail:
 
 #define EMETER_GROUP	"239.12.255.254"
 #define EMETER_PORT	9522
-#define EMETER_LOCAL_IP	"192.168.1.1"
 
 static int store_number32(obis_info_t *i, void *arg) {
         obis_data_t *n = (void*)&data.e + i->offset;
@@ -3250,17 +3099,21 @@ int mb_read_int32(modbus_t *mb, int32_t *out, int addr) {
 
 void mangrid_manage(data_t *d, int reason) {
 	//time_t now = time(NULL);
-	double sb40_power;
-	double si60_power;
+	double sb40_power = 0; // the inverters with mangrid solar and battery
+	double si60_power = 0;
 	double grid_power;
 
-	pthread_mutex_lock(&d->sb40.mutex);
-	sb40_power = d->sb40.total_power;
-	pthread_mutex_unlock(&d->sb40.mutex);
+	if (d->solar) {
+		pthread_mutex_lock(&d->solar->mutex);
+		sb40_power = d->solar->total_power;
+		pthread_mutex_unlock(&d->solar->mutex);
+	}
 
-	pthread_mutex_lock(&d->si60.mutex);
-	si60_power = d->si60.total_power;
-	pthread_mutex_unlock(&d->si60.mutex);
+	if (d->battery) {
+		pthread_mutex_lock(&d->battery->mutex);
+		si60_power = d->battery->total_power;
+		pthread_mutex_unlock(&d->battery->mutex);
+	}
 
 	pthread_mutex_lock(&d->e.mutex);
 	grid_power = d->e.sum_pef.active_power_in.number - d->e.sum_pef.active_power_out.number;
@@ -3970,7 +3823,7 @@ start:
 	        // use setsockopt() to request that the kernel join a multicast group
 		struct ip_mreq mreq;
 		mreq.imr_multiaddr.s_addr = inet_addr(EMETER_GROUP);
-		mreq.imr_interface.s_addr = inet_addr(EMETER_LOCAL_IP);
+		mreq.imr_interface.s_addr = inet_addr(d->cfg.emeter_local_ip);
 		if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char*) &mreq, sizeof(mreq)) < 0) {
                 	WARNING("set membership to multicast group: %s, retry in %d milliseconds", strerror(errno), backoff);
 			close(fd); // was leaked on every retry
@@ -4181,7 +4034,7 @@ void *p1_thread(void *priv) {
 start:
 
 		VERBOSE("opening connection");
-		if ((fds->fd = open_serial_canon("/dev/ttyUSB_P1")) == -1)
+		if ((fds->fd = open_serial_canon(d->cfg.serial_p1)) == -1)
 			continue;
 		VERBOSE("connection open");
 
@@ -4824,7 +4677,7 @@ start:
 		}
 
 		// try to log in
-		if (!(j = jcurl(c, "/dyn/login.json", "{ s: s, s: s }", "right", "istl", "pass", SMA_PASSWORD))) continue;
+		if (!(j = jcurl(c, "/dyn/login.json", "{ s: s, s: s }", "right", i->right, "pass", i->password))) continue;
 
 		char *sid;
 		if (!mq_unpackj(j,  "/dyn/login.json", "{s: { s: s } }", "result", "sid", &sid)) {
@@ -4865,50 +4718,13 @@ start:
 	curl_cleanup(c);
 }
 
-void *sb40_thread(void *priv) {
-	data_t *d = priv;
-	inverter_t *i = &d->sb40;
-
+void *inverter_thread(void *priv) {
+	inverter_t *i = priv;
 	curl_t c;
-	verbose_set_thread_name("sb40");
 
-	smajson_common(&c, i, d);
+	verbose_set_thread_name(i->name);
 
-	return NULL;
-}
-
-void *sb15left_thread(void *priv) {
-	data_t *d = priv;
-	inverter_t *i = &d->sb15left;
-
-	curl_t c;
-	verbose_set_thread_name("sb15left");
-
-	smajson_common(&c, i, d);
-
-	return NULL;
-}
-
-void *sb15right_thread(void *priv) {
-	data_t *d = priv;
-	inverter_t *i = &d->sb15right;
-
-	curl_t c;
-	verbose_set_thread_name("sb15right");
-
-	smajson_common(&c, i, d);
-
-	return NULL;
-}
-
-void *si60_thread(void *priv) {
-	data_t *d = priv;
-	inverter_t *i = &d->si60;
-
-	curl_t c;
-	verbose_set_thread_name("si60");
-
-	smajson_common(&c, i, d);
+	smajson_common(&c, i, &data);
 
 	return NULL;
 }
@@ -4921,7 +4737,9 @@ void *hitachi_thread(void *priv) {
 	*/
 
 static void usage(const char *argv0) {
-	fprintf(stderr, "usage: %s [-q] [-h]\n"
+	fprintf(stderr, "usage: %s [-c config] [-t] [-q] [-h]\n"
+			"  -c  configuration file (default " CONFIG_DEFAULT_PATH ")\n"
+			"  -t  check the configuration file and exit\n"
 			"  -q  quiet, only print warnings and errors\n"
 			"  -h  show this help\n", argv0);
 }
@@ -4934,12 +4752,9 @@ int main(int argc, char *argv[]) {
 	pthread_t mysql;
 	pthread_t emeter;
 	pthread_t mangrid; //, hitachi;
-	pthread_t sb40;
-	pthread_t si60;
-	pthread_t sb15left;
-	pthread_t sb15right;
-	inverter_t *modbus_inverters[] = { &data.sb40, &data.si60, &data.sb15left, &data.sb15right };
-	pthread_t modbus_io[ARRAY_SIZE(modbus_inverters)];
+	pthread_t *inverter_threads, *modbus_io;
+	const char *config_path = CONFIG_DEFAULT_PATH;
+	int check_only = 0;
 	struct ev_loop *loop = EV_DEFAULT;
 	struct ev_timer warmtevraag_timer = { .data = &data };
 	struct ev_timer alive_timer = { .data = &data };
@@ -4948,8 +4763,14 @@ int main(int argc, char *argv[]) {
 	verbose_init(argv[0]);
 
 	int opt;
-	while ((opt = getopt(argc, argv, "qh")) != -1) {
+	while ((opt = getopt(argc, argv, "c:tqh")) != -1) {
 		switch (opt) {
+			case 'c':
+				config_path = optarg;
+				break;
+			case 't':
+				check_only = 1;
+				break;
 			case 'q':
 				verbose = 0;
 				debug = 0;
@@ -4968,8 +4789,28 @@ int main(int argc, char *argv[]) {
 		exit(EXIT_FAILURE);
 	}
 
+	if (config_load(&data.cfg, config_path)) FATAL("error in %s", config_path);
+
+	if (check_only) {
+		printf("%s: ok, %d rooms, %d pumps, %d radiators, %d sensors, "
+				"%d inverters\n", config_path, data.cfg.no_rooms,
+				data.cfg.no_pumps, data.cfg.no_radiators,
+				data.cfg.no_sensors, data.cfg.no_inverters);
+		exit(EXIT_SUCCESS);
+	}
+
+	data.min_heatingtemp = data.cfg.min_supply_temp;
+	data.max_heatingtemp = data.cfg.max_supply_temp; // until HA tells us
+
+	setup_inverters(&data);
+	if (!(inverter_threads = calloc(data.no_inverters + 1, sizeof(pthread_t))) ||
+			!(modbus_io = calloc(data.no_inverters + 1, sizeof(pthread_t))))
+		FATAL("out of memory");
+
 	// set timezone for P1 time
-	if (setenv("TZ", "/usr/share/zoneinfo/Europe/Amsterdam", 1)) {
+	char tz[256];
+	snprintf(tz, sizeof(tz), "/usr/share/zoneinfo/%s", data.cfg.timezone);
+	if (setenv("TZ", tz, 1)) {
 		WARNING("unable to set timezone");
 	}
 
@@ -4991,7 +4832,6 @@ int main(int argc, char *argv[]) {
 
 	mosquitto_call(lib_init);
 
-	strenum_init(&ocn, ocn_elts, 3, 0, ocn_lookup, 2);
 	strenum_init(&boolean, boolean_elts, 2, 0, boolean_lookup, 1);
 	strenum_init(&hvacmode, hvacmode_elts, 6, 58, hvacmode_lookup, 3);
 	strenum_init(&offon, offon_elts, 2, 2, offon_lookup, 1);
@@ -5026,10 +4866,12 @@ int main(int argc, char *argv[]) {
 
 	mq_will_setf(data.m, "domoctopus/status", "offline");
 
-	mosquitto_call(connect, data.m, "localhost", 1883, 300);
-
 	for (int i = 0; i < sizeof(topics_list)/sizeof(*topics_list); i++)
 		shashtbl_add_elt(&data.topics, &topics_list[i]);
+	add_config_topics(&data);
+
+	mosquitto_call(connect, data.m, data.cfg.mqtt_host, data.cfg.mqtt_port,
+			data.cfg.mqtt_keepalive);
 
 	VERBOSE("connecting to mqtt broker");
 	struct timeval now;
@@ -5071,16 +4913,11 @@ int main(int argc, char *argv[]) {
 
 	pthread_create(&mysql, NULL, &mysql_thread, &data);
 
-	pthread_create(&sb40, NULL, sb40_thread, &data);
-
-	pthread_create(&si60, NULL, si60_thread, &data);
-
-	pthread_create(&sb15left, NULL, sb15left_thread, &data);
-
-	pthread_create(&sb15right, NULL, sb15right_thread, &data);
-
-	for (int i = 0; i < ARRAY_SIZE(modbus_inverters); i++)
-		pthread_create(&modbus_io[i], NULL, modbus_io_thread, modbus_inverters[i]);
+	for (int i = 0; i < data.no_inverters; i++) {
+		pthread_create(&inverter_threads[i], NULL, inverter_thread, &data.inverters[i]);
+		if (data.inverters[i].io.host)
+			pthread_create(&modbus_io[i], NULL, modbus_io_thread, &data.inverters[i]);
+	}
 
 	ev_run(loop, 0);
 
@@ -5102,10 +4939,10 @@ int main(int argc, char *argv[]) {
 	pthread_cond_signal(&data.a.cond);
 	pthread_mutex_unlock(&data.a.mutex);
 
-	for (int i = 0; i < ARRAY_SIZE(modbus_inverters); i++) {
-		pthread_mutex_lock(&modbus_inverters[i]->io.mutex);
-		pthread_cond_signal(&modbus_inverters[i]->io.cond);
-		pthread_mutex_unlock(&modbus_inverters[i]->io.mutex);
+	for (int i = 0; i < data.no_inverters; i++) {
+		pthread_mutex_lock(&data.inverters[i].io.mutex);
+		pthread_cond_signal(&data.inverters[i].io.cond);
+		pthread_mutex_unlock(&data.inverters[i].io.mutex);
 	}
 
 	VERBOSE("waiting on mqtt thread");
@@ -5141,28 +4978,14 @@ int main(int argc, char *argv[]) {
 	pthread_join(mangrid, NULL);
 	VERBOSE("mangrid thread exited");
 
-	VERBOSE("waiting on sb15left thread");
-	pthread_join(sb15left, NULL);
-	VERBOSE("sb15left thread exited");
-
-	VERBOSE("waiting on sb15right thread");
-	pthread_join(sb15right, NULL);
-	VERBOSE("sb15right thread exited");
-
-	VERBOSE("waiting on sb40 thread");
-	pthread_join(sb40, NULL);
-	VERBOSE("sb40 thread exited");
-
-	VERBOSE("waiting on si60 thread");
-	pthread_join(si60, NULL);
-	VERBOSE("si60 thread exited");
-
-	for (int i = 0; i < ARRAY_SIZE(modbus_inverters); i++) {
-		VERBOSE("waiting on modbus thread of %s", modbus_inverters[i]->name);
-		pthread_join(modbus_io[i], NULL);
-		free(modbus_inverters[i]->io.warned);
+	for (int i = 0; i < data.no_inverters; i++) {
+		inverter_t *inv = &data.inverters[i];
+		VERBOSE("waiting on %s threads", inv->name);
+		pthread_join(inverter_threads[i], NULL);
+		if (inv->io.host) pthread_join(modbus_io[i], NULL);
+		free(inv->io.warned);
 	}
-	VERBOSE("modbus threads exited");
+	VERBOSE("inverter threads exited");
 
 	json_decref(data.device);
 
