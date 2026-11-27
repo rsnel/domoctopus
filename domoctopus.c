@@ -1099,23 +1099,18 @@ void on_geldla_command(data_t *d, json_t *j, const char *topic, void *priv) {
 }
 
 void on_boiler(data_t *d, json_t *j, const char *topic, void *priv) {
-	//const char *tapwateractive, *heatingpump;
 	int t, h;
-	if (!(d->boiler_valid = mq_unpackj(j, topic, "{s: b, s: b, s: F}", "tapwateractive",
-				&t, "heatingpump", &h,
-				"heatingtemp", &d->heatingtemp))) return;
 
-	/*
-	if (!strenum_to_enum(&boolean, tapwateractive, &t)) {
-		WARNING("unexpected value of \"tapwateractive\": \"%s\"", tapwateractive);
+	// EMS-ESP sends booleans in the format chosen in its settings
+	// ("on"/"off", true/false, 1/0, ...), all of them are accepted
+	if (json_path_bool(j, "tapwateractive", &t) || json_path_bool(j, "heatingpump", &h) ||
+			json_path_number(j, "heatingtemp", &d->heatingtemp)) {
+		WARNING("%s: tapwateractive, heatingpump (booleans) or heatingtemp "
+				"(number) missing or of an unexpected type", topic);
+		d->boiler_valid = 0;
 		return;
 	}
-
-	if (!strenum_to_enum(&boolean, heatingpump, &h)) {
-		WARNING("unexpected value of \"heatingpump\": \"%s\"", heatingpump);
-		return;
-	}
-	*/
+	d->boiler_valid = 1;
 
 	if (t == 0 && h == 1) d->pump_active_for_heating = 1;
 	else d->pump_active_for_heating = 0;

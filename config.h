@@ -197,6 +197,10 @@ int config_load(config_t*, const char *path);
 /* number at path (a.b.c) in j, returns 0 on success */
 int json_path_number(json_t *j, const char *path, double *out);
 
+/* boolean at path; EMS-ESP sends, depending on its settings, true/false,
+ * "on"/"off", "true"/"false", 1/0 or "1"/"0"; returns 0 on success */
+int json_path_bool(json_t *j, const char *path, int *out);
+
 /* combined temperature of the room at time now (monotonic), returns 0
  * if there is no fresh reading */
 int room_temperature(const room_t*, time_t now, double *out);

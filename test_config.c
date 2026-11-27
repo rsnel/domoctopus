@@ -205,6 +205,32 @@ static void test_path(void) {
 	json_decref(j);
 }
 
+static void test_bool(void) {
+	/* part of the payload EMS-ESP actually sends with booleans as on/off */
+	json_t *j = json_loads("{\"heatingactive\":\"off\",\"tapwateractive\":\"off\","
+			"\"selflowtemp\":55,\"heatingtemp\":55,\"heatingpump\":\"on\","
+			"\"a\":true,\"b\":false,\"c\":1,\"d\":0,\"e\":\"TRUE\",\"f\":\"0\","
+			"\"g\":2,\"h\":\"maybe\",\"i\":0.5}", 0, NULL);
+	int v;
+	double t;
+
+	CHECK(j != NULL, "payload");
+	CHECK(!json_path_bool(j, "tapwateractive", &v) && v == 0, "\"off\"");
+	CHECK(!json_path_bool(j, "heatingpump", &v) && v == 1, "\"on\"");
+	CHECK(!json_path_number(j, "heatingtemp", &t) && t == 55, "heatingtemp");
+	CHECK(!json_path_bool(j, "a", &v) && v == 1, "true");
+	CHECK(!json_path_bool(j, "b", &v) && v == 0, "false");
+	CHECK(!json_path_bool(j, "c", &v) && v == 1, "1");
+	CHECK(!json_path_bool(j, "d", &v) && v == 0, "0");
+	CHECK(!json_path_bool(j, "e", &v) && v == 1, "\"TRUE\"");
+	CHECK(!json_path_bool(j, "f", &v) && v == 0, "\"0\"");
+	CHECK(json_path_bool(j, "g", &v), "2 is not a boolean");
+	CHECK(json_path_bool(j, "h", &v), "\"maybe\" is not a boolean");
+	CHECK(json_path_bool(j, "i", &v), "0.5 is not a boolean");
+	CHECK(json_path_bool(j, "missing", &v), "missing");
+	json_decref(j);
+}
+
 int main(int argc, char *argv[]) {
 	const char *path = argc > 1 ? argv[1] : "domoctopus.jsonc";
 
@@ -217,6 +243,7 @@ int main(int argc, char *argv[]) {
 	test_insecure();
 	test_room_temperature();
 	test_path();
+	test_bool();
 
 	printf("%d checks, %d failures\n", checks, failures);
 

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdarg.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -102,12 +103,13 @@ static void strip_comments(char *s, size_t len) {
 	}
 }
 
-int json_path_number(json_t *j, const char *path, double *out) {
+/* the value at path a.b.c, or NULL */
+static json_t *json_path(json_t *j, const char *path) {
 	char key[64];
 
 	while (j && *path) {
 		size_t len = strcspn(path, ".");
-		if (len >= sizeof(key)) return -1;
+		if (len >= sizeof(key)) return NULL;
 		memcpy(key, path, len);
 		key[len] = '\0';
 		j = json_object_get(j, key);
@@ -115,9 +117,40 @@ int json_path_number(json_t *j, const char *path, double *out) {
 		if (*path == '.') path++;
 	}
 
+	return j;
+}
+
+int json_path_number(json_t *j, const char *path, double *out) {
+	j = json_path(j, path);
+
 	if (!json_is_number(j)) return -1;
 
 	*out = json_number_value(j);
+
+	return 0;
+}
+
+int json_path_bool(json_t *j, const char *path, int *out) {
+	const char *s;
+
+	j = json_path(j, path);
+
+	if (json_is_boolean(j)) {
+		*out = json_is_true(j);
+		return 0;
+	}
+
+	if (json_is_integer(j) && (json_integer_value(j) == 0 || json_integer_value(j) == 1)) {
+		*out = json_integer_value(j);
+		return 0;
+	}
+
+	if (!json_is_string(j)) return -1;
+
+	s = json_string_value(j);
+	if (!strcasecmp(s, "on") || !strcasecmp(s, "true") || !strcmp(s, "1")) *out = 1;
+	else if (!strcasecmp(s, "off") || !strcasecmp(s, "false") || !strcmp(s, "0")) *out = 0;
+	else return -1;
 
 	return 0;
 }
