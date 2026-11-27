@@ -752,7 +752,9 @@ void warmtevraag(data_t *d) {
 	}
 
 	// a pump runs while one of its zones is open and the boiler heats;
-	// when it doesn't, its zones are open (or closed, zones_when_idle)
+	// when it doesn't, its zones are open (or closed, zones_when_idle);
+	// a disconnected zone always gets its open payload: its circuit is
+	// closed anyway and for an NO valve that means it is not powered
 	for (int p = 0; p < c->no_pumps; p++) {
 		pump_t *pump = &c->pumps[p];
 		int open = 0;
@@ -763,13 +765,13 @@ void warmtevraag(data_t *d) {
 		if (d->pump_active_for_heating && open) {
 			for (int z = 0; z < pump->no_zones; z++) {
 				zone_t *zone = &pump->zones[z];
-				set_relay(d, &zone->relay, !zone->disconnected && zone->room->open);
+				set_relay(d, &zone->relay, zone->disconnected || zone->room->open);
 			}
 			set_relay(d, &pump->relay, 1);
 		} else {
 			for (int z = 0; z < pump->no_zones; z++) {
 				zone_t *zone = &pump->zones[z];
-				set_relay(d, &zone->relay, !zone->disconnected && pump->idle_open);
+				set_relay(d, &zone->relay, zone->disconnected || pump->idle_open);
 			}
 			set_relay(d, &pump->relay, 0);
 		}

@@ -134,7 +134,8 @@
 			"zones_when_idle": "open",
 			"zones": {
 				"zone_dakterraskeuken": { "relay": { "board": "dingtian02", "channel": 7, "open": "OFF", "close": "ON" } },
-				// not connected to a room: always kept closed
+				// not connected to a room, its circuit is closed: the relay
+				// always gets "open" (OFF), so the NO valve is not powered
 				"zone_loop8":           { "relay": { "board": "dingtian02", "channel": 8, "open": "OFF", "close": "ON" },
 				                          "disconnected": true }
 			}

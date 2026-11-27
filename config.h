@@ -103,7 +103,7 @@ typedef struct room_sensor_s {
 typedef struct zone_s {
 	const char *id;
 	relay_t relay;			/* active = open */
-	int disconnected;		/* always closed, no room */
+	int disconnected;		/* no room; relay always "open" (NO: unpowered) */
 	pump_t *pump;
 	room_t *room;
 } zone_t;
