@@ -5323,6 +5323,7 @@ static json_t *status_json(data_t *d) {
 /* electricity prices for the status page: from the start of today (local
  * time) until the last known one, from v_electricity_price (see
  * price_views.sql); only used by the http thread, cached */
+#define KWH_PER_M3	9.7694	/* m3 (n; 35.17 MJ) of gas */
 #define PRICES_REFRESH	300	/* s, new day-ahead prices show up within this */
 #define PRICES_RETRY	60	/* s, after an error */
 
@@ -5345,6 +5346,46 @@ static void price_row(void *priv) {
 	json_array_append_new(p->rows, json_pack("[I, o, o]", (json_int_t)p->start,
 				p->buy_null ? json_null() : json_integer(p->buy),
 				p->sell_null ? json_null() : json_integer(p->sell)));
+}
+
+typedef struct gas_row_s {
+	long long start, gas;
+	my_bool gas_null;
+	json_t *rows;
+} gas_row_t;
+
+static void gas_row(void *priv) {
+	gas_row_t *g = priv;
+
+	json_array_append_new(g->rows, json_pack("[I, o]", (json_int_t)g->start,
+				g->gas_null ? json_null() : json_integer(g->gas)));
+}
+
+/* gas price per gas day (06:00-06:00) from v_gas_price, all-in like the
+ * buy price of electricity, millicent/m3; from the gas day that covers
+ * the start of today; the last row is the sentinel (NULL) of egsi */
+static json_t *get_gas_prices(data_t *d, long long from) {
+	gas_row_t g = { .rows = json_array() };
+	long long since = from - 86400;
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+	};
+	MYSQL_BIND result[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &g.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &g.gas, .is_null = &g.gas_null },
+	};
+
+	// the last gas day that started before 'from' and everything after
+	if (do_mysql_query_rows(d, result, "SELECT egsi_start, CAST(gas AS SIGNED) "
+				"FROM v_gas_price WHERE egsi_start >= ("
+				"SELECT COALESCE(MAX(egsi_start), ?) FROM egsi WHERE egsi_start <= ?) "
+				"ORDER BY egsi_start", param, gas_row, &g)) {
+		json_decref(g.rows);
+		return NULL;
+	}
+
+	return g.rows;
 }
 
 static time_t local_day_start(time_t t) {
@@ -5394,6 +5435,16 @@ static json_t *get_prices(data_t *d) {
 	json_decref(prices.json);
 	prices.json = json_pack("{s: I, s: s, s: o}", "day_start", (json_int_t)day_start,
 			"unit", "millicent/kWh", "prices", p.rows);
+
+	// the gas price is extra: without it the chart still shows electricity
+	{
+		json_t *gas = get_gas_prices(d, from);
+		if (gas) json_object_set_new(prices.json, "gas", gas);
+		else json_object_set_new(prices.json, "gas_error",
+				json_string("unable to get the gas prices from the database"));
+		json_object_set_new(prices.json, "gas_unit", json_string("millicent/m3"));
+		json_object_set_new(prices.json, "kwh_per_m3", json_real(KWH_PER_M3));
+	}
 	prices.fetched = now;
 	prices.day_start = day_start;
 	prices.failed = 0;

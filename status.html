@@ -83,8 +83,8 @@ details .kv { margin-top: 6px; }
 .err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
 a.ext { color: var(--accent); }
 /* price chart: categorical slots 1 and 2, validated for both modes */
-#prices_c { --buy: #257de0; --sell: #f47230; }
-@media (prefers-color-scheme: dark) { #prices_c { --buy: #338ced; --sell: #e76624; } }
+#prices_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; }
+@media (prefers-color-scheme: dark) { #prices_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; } }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
 .chart .grid line { stroke: var(--line); stroke-width: 1; }
@@ -93,6 +93,7 @@ a.ext { color: var(--accent); }
 .chart .series { fill: none; stroke-width: 2; stroke-linejoin: round; }
 .chart .buy { stroke: var(--buy); }
 .chart .sell { stroke: var(--sell); }
+.chart .gas { stroke: var(--gas); stroke-dasharray: 7 3; }
 .chart .label { fill: var(--fg); font-size: 12px; font-weight: 600; }
 .chart .now line { stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .chart .now text { fill: var(--fg); font-size: 12px; font-weight: 600; }
@@ -501,7 +502,14 @@ function renderPrices() {
 	const len = rows.length > 1 ? rows[rows.length-1][0] - rows[rows.length-2][0] : 900;
 	const t0 = P.day_start, t1 = end !== null ? end : rows[rows.length-1][0] + len;
 	const rowEnd = r => { const i = rows.indexOf(r); return i + 1 < rows.length ? rows[i+1][0] : t1; };
-	const vals = rows.flatMap(r => [r[1], r[2]]).filter(v => v !== null).map(v => v/1000);
+	// gas: per gas day (06:00-06:00), millicent/m3 -> per kWh of gas; a
+	// row lasts until the next one (the last one, the sentinel, has no
+	// price); only the part within the electricity axis is drawn
+	const G = P.gas || [], kwh = P.kwh_per_m3 || 9.7694;
+	const gas = G.map((g, i) => ({ start: g[0], end: i + 1 < G.length ? G[i+1][0] : g[0] + 86400,
+		v: g[1] === null ? null : g[1]/kwh })).filter(g => g.v !== null && g.end > t0 && g.start < t1);
+	const gasAt = t => { const g = gas.find(g => g.start <= t && t < g.end); return g ? g.v : null; };
+	const vals = rows.flatMap(r => [r[1], r[2]]).filter(v => v !== null).concat(gas.map(g => g.v)).map(v => v/1000);
 	let lo = Math.min(0, ...vals), hi = Math.max(...vals);
 	const step = niceStep(hi - lo || 1, 5);
 	lo = Math.floor(lo/step)*step; hi = Math.ceil(hi/step)*step;
@@ -511,7 +519,7 @@ function renderPrices() {
 	const y = v => mt + (hi - v)/(hi - lo)*(H - mt - mb);
 	const cur = rows.filter(r => r[0] <= now).pop();
 
-	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="electricity price per quarter, buy and sell">';
+	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="electricity price per quarter, buy and sell, and gas price per kWh">';
 	// past part of the day, recessive
 	if (now > t0) svg += '<rect class="past" x="' + ml + '" y="' + mt + '" width="' + (Math.min(x(now), W - mr) - ml) + '" height="' + (H - mt - mb) + '"/>';
 	// horizontal grid + y labels
@@ -532,6 +540,18 @@ function renderPrices() {
 	}
 	svg += '</g>';
 	if (lo < 0) svg += '<line class="zero" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(0) + '" y2="' + y(0) + '"/>';
+	// gas, clipped to the axis
+	{
+		let d = "", pen = false, prevEnd = null;
+		for (const g of gas) {
+			const a = Math.max(g.start, t0), b = Math.min(g.end, t1);
+			if (prevEnd !== g.start) pen = false;
+			d += (pen ? "L" : "M") + x(a) + " " + y(g.v/1000) + "H" + x(b);
+			pen = true;
+			prevEnd = g.end;
+		}
+		if (d) svg += '<path class="series gas" d="' + d + '"/>';
+	}
 	// step lines (gaps where a value is missing)
 	for (const [k, cls] of [[2, "sell"], [1, "buy"]]) {
 		let d = "", pen = false;
@@ -546,11 +566,18 @@ function renderPrices() {
 	}
 	// direct labels at the right end
 	const last = rows[rows.length-1];
-	const lb = last[1] !== null ? y(last[1]/1000) : null, ls = last[2] !== null ? y(last[2]/1000) : null;
-	let lby = lb, lsy = ls;
-	if (lb !== null && ls !== null && Math.abs(lb - ls) < 14) { const m = (lb + ls)/2; lby = m - 7; lsy = m + 7; }
-	if (lb !== null) svg += '<text class="label" x="' + (W - mr + 6) + '" y="' + (lby + 4) + '">buy</text>';
-	if (ls !== null) svg += '<text class="label" x="' + (W - mr + 6) + '" y="' + (lsy + 4) + '">sell</text>';
+	// gas: at the end of its line, which may be before the end of the axis
+	const lastGas = gas.length ? gas[gas.length-1] : null;
+	const labels = [];
+	if (last[1] !== null) labels.push({ text: "buy", x: W - mr + 6, y: y(last[1]/1000) });
+	if (last[2] !== null) labels.push({ text: "sell", x: W - mr + 6, y: y(last[2]/1000) });
+	if (lastGas) labels.push({ text: "gas", x: x(Math.min(lastGas.end, t1)) + 6, y: y(lastGas.v/1000) });
+	// labels at (about) the same x at least 14 px apart
+	labels.sort((a, b) => a.y - b.y);
+	for (let i = 1; i < labels.length; i++)
+		for (let j = 0; j < i; j++)
+			if (Math.abs(labels[i].x - labels[j].x) < 30 && labels[i].y - labels[j].y < 14) labels[i].y = labels[j].y + 14;
+	for (const l of labels) svg += '<text class="label" x="' + l.x + '" y="' + (l.y + 4) + '">' + l.text + '</text>';
 	// now
 	if (now >= t0 && now <= t1) {
 		const nx = x(now);
@@ -558,19 +585,28 @@ function renderPrices() {
 			'<text x="' + nx + '" y="' + (mt - 8) + '" text-anchor="middle">now ' + hhmm(now) + '</text></g>';
 		if (cur && cur[1] !== null) svg += '<circle class="dot" cx="' + nx + '" cy="' + y(cur[1]/1000) + '" r="4.5" fill="var(--buy)"/>';
 		if (cur && cur[2] !== null) svg += '<circle class="dot" cx="' + nx + '" cy="' + y(cur[2]/1000) + '" r="4.5" fill="var(--sell)"/>';
+		if (gasAt(now) !== null) svg += '<circle class="dot" cx="' + nx + '" cy="' + y(gasAt(now)/1000) + '" r="4.5" fill="var(--gas)"/>';
 	}
 	// hover layer
 	svg += '<line class="cross" id="pcross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
 		'<rect id="phit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/></svg>';
 
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
+	// the last gas day with a price, and its end (the sentinel)
+	const gs = G.length > 1 && G[G.length-1][1] === null ? G.length - 2 : G.length - 1;
+	// a gas day crosses midnight: both days
+	const gasEnd = gs >= 0 ? (gs + 1 < G.length ? G[gs+1][0] : G[gs][0] + 86400) : 0;
+	const gasKnown = gs >= 0 && G[gs][1] !== null ? ', gas ' + dayName(G[gs][0]) + ' ' + hhmm(G[gs][0]) +
+		' – ' + dayName(gasEnd) + ' ' + hhmm(gasEnd) : '';
 	const head = '<div class="legend"><span>' + sw("buy") + 'buy</span><span>' + sw("sell") + 'sell (feed-in)</span>' +
+		'<span>' + sw("gas") + 'gas (per kWh of gas, ' + kwh + ' kWh/m³)</span>' +
 		'<span class="muted">now: buy <b>' + (cur ? ct(cur[1]) : "–") + '</b>, sell <b>' + (cur ? ct(cur[2]) : "–") +
-		'</b> ct/kWh · incl. tax and btw · last known price: ' + quarter(last[0], t1) + '</span></div>';
+		'</b>, gas <b>' + ct(gasAt(now)) + '</b> ct/kWh · incl. tax and btw · last known: electricity ' +
+		quarter(last[0], t1) + gasKnown + (P.gas_error ? ' · ' + esc(P.gas_error) : '') + '</span></div>';
 	const table = '<details><summary>table (' + rows.length + ' rows)</summary><table><tr><th>from</th>' +
-		'<th class="num">buy ct/kWh</th><th class="num">sell ct/kWh</th></tr>' +
+		'<th class="num">buy ct/kWh</th><th class="num">sell ct/kWh</th><th class="num">gas ct/kWh</th></tr>' +
 		rows.map(r => '<tr' + (r === cur ? ' style="font-weight:600"' : '') + '><td>' + quarter(r[0], rowEnd(r)) + '</td><td class="num">' +
-			ct(r[1]) + '</td><td class="num">' + ct(r[2]) + '</td></tr>').join("") + '</table></details>';
+			ct(r[1]) + '</td><td class="num">' + ct(r[2]) + '</td><td class="num">' + ct(gasAt(r[0])) + '</td></tr>').join("") + '</table></details>';
 	const wasOpen = box.querySelector("details[open]") !== null;
 	box.innerHTML = head + '<div class="chart">' + svg + '<div class="tip" id="ptip"></div></div>' + table;
 	if (wasOpen) box.querySelector("details").open = true;
@@ -583,7 +619,8 @@ function renderPrices() {
 		if (!r) { tip.style.display = cross.style.display = "none"; return; }
 		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
 		tip.innerHTML = '<b>' + quarter(r[0], rowEnd(r)) + '</b><br>' + sw("buy") + 'buy ' + ct(r[1]) +
-			'<br>' + sw("sell") + 'sell ' + ct(r[2]) + ' <span class="muted">ct/kWh</span>';
+			'<br>' + sw("sell") + 'sell ' + ct(r[2]) + '<br>' + sw("gas") + 'gas ' + ct(gasAt(r[0])) +
+			' <span class="muted">ct/kWh</span>';
 		tip.style.display = "block";
 		const px = (e.clientX - pt.left);
 		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";

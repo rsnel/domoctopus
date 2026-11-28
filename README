@@ -100,7 +100,10 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
 
 It also shows a chart of the electricity price (buy and sell per quarter,
 from the start of today until the last known price, with a "now" line),
-from the view v_electricity_price (price_views.sql); /prices.json is that
+from the view v_electricity_price (price_views.sql), and the gas price
+per gas day (06:00-06:00, v_gas_price, all-in) per kWh of gas (9.7694
+kWh/m3), dashed; the electricity prices set the time axis, the gas line
+is cut off there or stops where its prices end. /prices.json is that
 data, cached for 5 minutes.
 
 /status.json is the same as JSON. There is no login: let it listen on
