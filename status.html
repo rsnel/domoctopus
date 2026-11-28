@@ -307,13 +307,27 @@ function renderRooms() {
 		'<th>Mode</th><th>State</th><th>Heat sources</th><th>Sensors</th></tr>' + rows.join("") + '</table>';
 }
 
+// when water last flowed through a zone; a warning when the next
+// maintenance run is due (it waits for the hours and an idle boiler)
+function flow(z) {
+	if (z.disconnected) return "";
+	if (z.flowing) return ' · <span class="muted">water flowing</span>';
+	if (z.last_flow === null) return ' · <span class="muted">last flow unknown</span>';
+	const days = (S.time - z.last_flow)/86400, m = S.floor_maintenance;
+	const due = m.enabled && S.time - z.last_flow >= m.interval;
+	return ' · <span class="' + (due ? "pill warn" : "muted") + '">' + (due ? "maintenance due, " : "") + 'flow ' +
+		(days < 1 ? ago(S.time - z.last_flow) : days.toFixed(1) + " d ago") + '</span>';
+}
+
 function renderPumps() {
 	$("pumps_g").innerHTML = S.pumps.map(p => {
 		const zones = p.zones.map(z => '<div class="zone"><span>' +
 			(z.disconnected ? '<span class="muted">' + esc(z.id) + ' (disconnected)</span>' :
 				esc(z.room_name || z.room) + ' <span class="muted mono">' + esc(z.id) + '</span>') +
-			'<br>' + relayNote(z.relay) + '</span><span>' + relay(z.relay, "open", "closed") + '</span></div>').join("");
-		return '<div class="card"><h3>' + esc(p.name || p.id) + ' ' + relay(p.relay, "running", "off") +
+			'<br>' + relayNote(z.relay) + flow(z) + '</span><span>' + relay(z.relay, "open", "closed") + '</span></div>').join("");
+		const maint = p.maintenance_left !== null ? ' ' + pill("maintenance, " +
+			Math.max(1, Math.ceil(p.maintenance_left/60)) + " min left", "on") : "";
+		return '<div class="card"><h3>' + esc(p.name || p.id) + ' ' + relay(p.relay, "running", "off") + maint +
 			'</h3><div class="muted" style="font-size:12px">' + relayNote(p.relay) +
 			' · zones ' + (p.idle_open ? "open" : "closed") + ' when idle' +
 			(p.mixing_valve ? " · mixing valve" : "") + '</div>' + zones + '</div>';

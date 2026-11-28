@@ -685,6 +685,100 @@ static int room_controlled(const room_t *r) {
  * must have arrived */
 #define SETPOINT_GRACE 15
 
+/* while water flows through a zone, its last_flow is published (retained)
+ * at most this often, and when the flow stops */
+#define FLOW_PUBLISH_INTERVAL 3600
+
+/* zones that have water flowing (pump on, zone open) get last_flow = now */
+static void track_flow(data_t *d, pump_t *pump, int on) {
+	time_t wall = time(NULL);
+
+	for (int z = 0; z < pump->no_zones; z++) {
+		zone_t *zone = &pump->zones[z];
+		int flowing = on && !zone->disconnected && zone->relay.sent == zone->relay.active;
+
+		if (flowing) {
+			zone->last_flow = wall;
+			if (wall - zone->published_flow >= FLOW_PUBLISH_INTERVAL) {
+				mq_publishj(d->m, zone->flow_topic, "{ s: I }", "time", (json_int_t)wall);
+				zone->published_flow = wall;
+			}
+		} else if (zone->flowing) {
+			mq_publishj(d->m, zone->flow_topic, "{ s: I }", "time", (json_int_t)zone->last_flow);
+			zone->published_flow = zone->last_flow;
+		}
+		zone->flowing = flowing;
+	}
+}
+
+/* the zone of a pump that waits longest for flow, NULL if none is due */
+static zone_t *maintenance_due(data_t *d, pump_t *pump, time_t wall) {
+	zone_t *due = NULL;
+
+	for (int z = 0; z < pump->no_zones; z++) {
+		zone_t *zone = &pump->zones[z];
+		if (zone->disconnected || !zone->last_flow) continue;
+		if (wall - zone->last_flow < d->cfg.maint_interval) continue;
+		if (!due || zone->last_flow < due->last_flow) due = zone;
+	}
+
+	return due;
+}
+
+/* end maintenance runs that are over, start one if a zone is due */
+static void maintenance_start(data_t *d, time_t now) {
+	config_t *c = &d->cfg;
+	time_t wall = time(NULL);
+	int running = 0;
+	struct tm tm;
+
+	for (int p = 0; p < c->no_pumps; p++) {
+		pump_t *pump = &c->pumps[p];
+
+		for (int z = 0; z < pump->no_zones; z++) {
+			zone_t *zone = &pump->zones[z];
+			// a zone that never had flow (new, or the retained
+			// message is gone): count from now
+			if (!zone->disconnected && !zone->last_flow && d->mqtt_connected &&
+					now - d->mqtt_connected >= SETPOINT_GRACE) {
+				VERBOSE("zone %s: no last flow on %s, counting from now",
+						zone->id, zone->flow_topic);
+				zone->last_flow = zone->published_flow = wall;
+				mq_publishj(d->m, zone->flow_topic, "{ s: I }", "time", (json_int_t)wall);
+			}
+		}
+
+		if (!pump->maintenance_until) continue;
+		if (now < pump->maintenance_until) {
+			running = 1;
+			continue;
+		}
+		VERBOSE("floor heating maintenance of %s done", pump->id);
+		pump->maintenance_until = 0;
+	}
+
+	if (!c->maint_enabled || running) return;
+
+	// not while the boiler heats: the pump would take hot water
+	// to rooms that don't need it
+	if (d->pump_active_for_heating) return;
+
+	localtime_r(&wall, &tm);
+	if (tm.tm_hour < c->maint_from || tm.tm_hour >= c->maint_to) return;
+
+	for (int p = 0; p < c->no_pumps; p++) {
+		pump_t *pump = &c->pumps[p];
+		zone_t *zone = maintenance_due(d, pump, wall);
+
+		if (!zone) continue;
+		VERBOSE("floor heating maintenance: %s runs for %d s, %s had no flow "
+				"for %.1f days", pump->id, c->maint_duration, zone->id,
+				(wall - zone->last_flow)/86400.);
+		pump->maintenance_until = now + c->maint_duration;
+		return;		// one pump at a time
+	}
+}
+
 void warmtevraag(data_t *d) {
 	config_t *c = &d->cfg;
 	bool vraag = false, hot = false;
@@ -777,9 +871,14 @@ void warmtevraag(data_t *d) {
 	// when it doesn't, its zones are open (or closed, zones_when_idle);
 	// a disconnected zone always gets its open payload: its circuit is
 	// closed anyway and for an NO valve that means it is not powered
+	//
+	// maintenance: a pump also runs, with all its zones open, for a
+	// while when one of its zones had no flow for a week; that is not
+	// heat demand (vraag above is only about rooms and TRVs)
+	maintenance_start(d, now);
 	for (int p = 0; p < c->no_pumps; p++) {
 		pump_t *pump = &c->pumps[p];
-		int open = 0;
+		int open = 0, on;
 
 		for (int z = 0; z < pump->no_zones; z++)
 			if (!pump->zones[z].disconnected && pump->zones[z].room->open) open = 1;
@@ -789,14 +888,21 @@ void warmtevraag(data_t *d) {
 				zone_t *zone = &pump->zones[z];
 				set_relay(d, &zone->relay, zone->disconnected || zone->room->open);
 			}
-			set_relay(d, &pump->relay, 1);
+			on = 1;
+		} else if (pump->maintenance_until) {
+			for (int z = 0; z < pump->no_zones; z++)
+				set_relay(d, &pump->zones[z].relay, 1);
+			on = 1;
 		} else {
 			for (int z = 0; z < pump->no_zones; z++) {
 				zone_t *zone = &pump->zones[z];
 				set_relay(d, &zone->relay, zone->disconnected || pump->idle_open);
 			}
-			set_relay(d, &pump->relay, 0);
+			on = 0;
 		}
+		set_relay(d, &pump->relay, on);
+
+		track_flow(d, pump, on);
 	}
 
 	for (int i = 0; i < c->no_radiators; i++) {
@@ -1456,6 +1562,17 @@ void on_airco(data_t *d, json_t *j, const char *topic, void *priv) {
 	a->heard = monotonic_s();
 }
 
+/* retained domoctopus/<zone>/last_flow: when water last flowed */
+void on_zone_flow(data_t *d, json_t *j, const char *topic, void *priv) {
+	zone_t *zone = priv;
+	json_int_t t;
+
+	if (!mq_unpackj(j, topic, "{s: I}", "time", &t)) return;
+	if (t <= zone->last_flow || t > time(NULL) + 3600) return;
+
+	zone->last_flow = zone->published_flow = t;
+}
+
 /* topics that come from the configuration */
 static void add_topic(data_t *d, const char *key, void *priv,
 		void (*handler)(data_t*, json_t*, const char*, void*),
@@ -1516,6 +1633,11 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, r->topic, r, on_radiator, NULL, NULL, 0);
 		add_topic(d, r->availability_topic, r, NULL, on_radiator_availability, NULL, 0);
 	}
+
+	for (int p = 0; p < c->no_pumps; p++)
+		for (int z = 0; z < c->pumps[p].no_zones; z++)
+			add_topic(d, c->pumps[p].zones[z].flow_topic, &c->pumps[p].zones[z],
+					on_zone_flow, NULL, NULL, 1);
 
 	for (int i = 0; i < d->no_inverters; i++) {
 		inverter_t *inv = &d->inverters[i];
@@ -5018,20 +5140,28 @@ static json_t *status_json(data_t *d) {
 			zone_t *zone = &pump->zones[z];
 			board_use(uses, &zone->relay, "zone", zone->id,
 					zone->room ? zone->room->name : "disconnected");
-			json_array_append_new(zones, json_pack("{s: s, s: s?, s: s?, s: b, s: b, s: o}",
+			json_array_append_new(zones, json_pack("{s: s, s: s?, s: s?, s: b, s: b, s: o, "
+						"s: o, s: b}",
 						"id", zone->id,
 						"room", zone->room ? zone->room->id : NULL,
 						"room_name", zone->room ? zone->room->name : NULL,
 						"disconnected", zone->disconnected,
 						"room_open", zone->room && zone->room->open,
-						"relay", relay_json(&zone->relay, now)));
+						"relay", relay_json(&zone->relay, now),
+						"last_flow", zone->last_flow ? json_integer(zone->last_flow) : json_null(),
+						"flowing", zone->flowing));
 		}
-		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: b, s: o, s: o}",
+		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: b, s: o, s: o, s: o}",
 					"id", pump->id, "name", pump->name,
 					"idle_open", pump->idle_open, "mixing_valve", pump->mixing_valve,
-					"relay", relay_json(&pump->relay, now), "zones", zones));
+					"relay", relay_json(&pump->relay, now), "zones", zones,
+					"maintenance_left", pump->maintenance_until ?
+						json_integer(pump->maintenance_until - now) : json_null()));
 	}
 	json_object_set_new(s, "pumps", a);
+	json_object_set_new(s, "floor_maintenance", json_pack("{s: b, s: i, s: i, s: [i, i]}",
+				"enabled", c->maint_enabled, "interval", c->maint_interval,
+				"duration", c->maint_duration, "hours", c->maint_from, c->maint_to));
 
 	a = json_array();
 	for (int i = 0; i < c->no_radiators; i++) {

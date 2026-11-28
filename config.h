@@ -112,6 +112,13 @@ typedef struct zone_s {
 	int disconnected;		/* no room; relay always "open" (NO: unpowered) */
 	pump_t *pump;
 	room_t *room;
+
+	/* maintenance: when water last flowed through it (pump on, zone
+	 * open), wall clock, kept (retained) on flow_topic over restarts */
+	char *flow_topic;		/* domoctopus/<id>/last_flow */
+	time_t last_flow;		/* 0 = not known (yet) */
+	time_t published_flow;
+	int flowing;
 } zone_t;
 
 struct pump_s {
@@ -122,6 +129,9 @@ struct pump_s {
 	int mixing_valve;
 	zone_t *zones;
 	int no_zones;
+
+	/* state */
+	time_t maintenance_until;	/* monotonic, 0 = no maintenance run */
 };
 
 typedef enum radiator_type_e { RADIATOR_TRV, RADIATOR_VALVE } radiator_type_t;
@@ -219,6 +229,14 @@ typedef struct config_s {
 	const char *serial_p1, *serial_arduino, *serial_ups;
 
 	const char *emeter_local_ip;
+
+	/* floor heating maintenance: a connected zone without flow for
+	 * maint_interval seconds gets its pump running for maint_duration
+	 * seconds, between maint_from and maint_to o'clock (local time),
+	 * without heat demand; one pump at a time */
+	int maint_enabled;
+	int maint_interval, maint_duration;
+	int maint_from, maint_to;
 
 	/* status page, port 0: no web server */
 	const char *http_listen;	/* NULL: every address */

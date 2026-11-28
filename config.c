@@ -388,6 +388,7 @@ static int parse_pumps(config_t *c, json_t *j, json_t *boards) {
 			if (check_id(zwhere, zid)) return -1;
 			zone->id = zid;
 			zone->pump = pump;
+			zone->flow_topic = xasprintf("domoctopus/%s/last_flow", zid);
 
 			if (unpack(z, zwhere, "{s: o, s?: b}", "relay", &relay,
 						"disconnected", &disconnected)) return -1;
@@ -691,7 +692,7 @@ int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
-	       *http = NULL;
+	       *http = NULL, *maint = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -739,7 +740,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -749,7 +750,7 @@ int config_load(config_t *c, const char *path) {
 				"sensors", &sensors, "rooms", &rooms,
 				"aircos", &aircos, "airco_defaults", &dummy,
 				"fans", &dummy, "heat_price", &dummy,
-				"http", &http)) return -1;
+				"http", &http, "floor_maintenance", &maint)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -768,6 +769,26 @@ int config_load(config_t *c, const char *path) {
 					"port", &c->http_port)) return -1;
 		if (c->http_port < 1 || c->http_port > 65535)
 			return fail("http", "port must be between 1 and 65535");
+	}
+
+	c->maint_enabled = 1;
+	c->maint_interval = 7*86400;
+	c->maint_duration = 900;
+	c->maint_from = 10;
+	c->maint_to = 17;
+	if (maint) {
+		if (unpack(maint, "floor_maintenance", "{s?: b, s?: i, s?: i, s?: [i, i]}",
+					"enabled", &c->maint_enabled,
+					"interval", &c->maint_interval,
+					"duration", &c->maint_duration,
+					"hours", &c->maint_from, &c->maint_to)) return -1;
+		if (c->maint_interval < 3600)
+			return fail("floor_maintenance", "interval must be at least 3600 (s)");
+		if (c->maint_duration < 60 || c->maint_duration > 7200)
+			return fail("floor_maintenance", "duration must be between 60 and 7200 (s)");
+		if (c->maint_from < 0 || c->maint_from > 23 || c->maint_to < 1 ||
+				c->maint_to > 24 || c->maint_from >= c->maint_to)
+			return fail("floor_maintenance", "hours must be [from, to] with 0 <= from < to <= 24");
 	}
 
 	if (parse_boards(c, boards) ||

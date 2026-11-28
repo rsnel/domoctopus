@@ -110,6 +110,11 @@ static void test_good(const char *path) {
 			!strcmp(r->radiators[0]->relay.topic, "/dingtian/relay1234/in/r8") &&
 			!strcmp(r->radiators[0]->relay.active, "ON"), "douchekamer radiator on r8");
 
+	// floor heating maintenance, defaults and the configured values
+	CHECK(c.maint_enabled && c.maint_interval == 7*86400 && c.maint_duration == 900 &&
+			c.maint_from == 10 && c.maint_to == 17, "floor_maintenance");
+	CHECK(!strcmp(c.pumps[0].zones[0].flow_topic, "domoctopus/zone_recreatiekamer/last_flow"), "flow topic");
+
 	// status page
 	CHECK(c.http_port == 8088 && !c.http_listen, "http: port %d", c.http_port);
 	CHECK(c.no_boards == 2 && !strcmp(c.boards[1].out_topic, "/dingtian/relay5678/out/#"), "boards");
@@ -170,6 +175,10 @@ static void test_broken(void) {
 	broken("airco twice", "\"aircos\": [ \"airco_kelderhal\" ] } },\n\t\t\"logeerkamer\"",
 			"\"aircos\": [ \"airco_kelderhal\", \"airco_kelderhal\" ] } },\n\t\t\"logeerkamer\"",
 			"airco airco_kelderhal listed twice");
+	broken("maintenance hours", "\"hours\": [ 10, 17 ]", "\"hours\": [ 17, 10 ]",
+			"floor_maintenance: hours must be [from, to] with 0 <= from < to <= 24");
+	broken("maintenance duration", "\"duration\": 900", "\"duration\": 5",
+			"floor_maintenance: duration must be between 60 and 7200 (s)");
 	broken("http port", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 0 }",
 			"http: port must be between 1 and 65535");
 	broken("http typo", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 8088, \"listn\": \"::\" }",

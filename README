@@ -40,6 +40,20 @@ Per room, domoctopus publishes the temperature it uses (from the sensors
 of the room) on domoctopus/radiator_<room>/current_temperature, the HA
 climate entity reads it from there.
 
+Floor heating maintenance
+-------------------------
+
+Floor heating pipes can clog when the water doesn't flow. domoctopus keeps,
+per zone, when water last flowed (pump on, zone open; normal heating
+counts), retained on domoctopus/<zone>/last_flow so a restart doesn't
+reset it. A connected zone without flow for a week makes its pump run for
+15 minutes with all its zones open: only between 10 and 17 o'clock, never
+while the boiler heats, one pump at a time. It is not heat demand: no
+warmtevraag, no supply temperature, the thermostat is not touched. A zone
+without a retained last_flow counts from the start. Settings:
+"floor_maintenance" (enabled, interval, duration, hours). The status page
+shows per zone when water last flowed and a running maintenance.
+
 Aircos serving more than one room
 ---------------------------------
 

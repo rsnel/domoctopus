@@ -142,6 +142,14 @@
 		}
 	},
 
+	// floor heating pipes clog when the water doesn't flow: a connected
+	// zone without flow for 'interval' seconds (heating counts) gets its
+	// pump running for 'duration' seconds with all its zones open, between
+	// 'hours' (local time, [from, to)), never while the boiler heats, one
+	// pump at a time, without heat demand; when water last flowed is kept
+	// (retained) on domoctopus/<zone>/last_flow; these are the defaults
+	"floor_maintenance": { "enabled": true, "interval": 604800, "duration": 900, "hours": [ 10, 17 ] },
+
 	// radiators, either a zigbee TRV or a plain valve on a relay; both are
 	// on the boiler circuit directly (no floor heating pump); while one
 	// needs heat the boiler supplies max_supply_temp
