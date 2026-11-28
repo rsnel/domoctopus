@@ -24,7 +24,8 @@
  * - 0x300..0x30a: Sunny Island to the battery (SMA battery protocol)
  * - 0x351..0x381: BMS (SMA battery protocol, 0x37x/0x38x as Victron/
  *   Pylontech extensions)
- * - 0x561: text (the debug output), 0x580+n/0x600+n: CANopen SDO
+ * - 0x561: text (the debug output), 0x580+n/0x600+n: CANopen SDO, the
+ *   master sets the date (2D67) and time (2D68) of the slaves with it
  *
  * a field name with a ? is a guess */
 #include <stdio.h>
@@ -84,6 +85,24 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
 	return n;
 }
 
+/* 0x1Dn: -380 W while the cluster delivered 1203 W, 22 W idle; the second
+ * value went from about -213 to 0 at the same time */
+static int dec_pq(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "P=%d W?, Q=%d VAr?", s32(f, 0), s32(f, 4));
+}
+
+/* 0x20n: the first value went from about 15 to 455 with the load, the
+ * second from 3 (idle) to 4 (delivering) */
+static int dec_20n(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "%u, state %u?", u32(f, 0), u16(f, 4));
+}
+
+/* 0x060: 02 28, big endian 552 = 55.2 V like 0x306 and 0x351 */
+static int dec_volt_be(const frame_t *f, char *buf, size_t size) {
+	if (f->dlc < 2) return 0;
+	return snprintf(buf, size, "%.1f V", (f->data[0]<<8 | f->data[1])/10.0);
+}
+
 /* --- Sunny Island to the battery --------------------------------------- */
 
 static int dec_ac(const frame_t *f, char *buf, size_t size) {
@@ -96,7 +115,7 @@ static int dec_phases(const frame_t *f, char *buf, size_t size) {
 }
 
 static int dec_si_bat(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "V=%.1f V, I=%.1f A, T=%.1f °C, SOC=%.1f %%",
+	return snprintf(buf, size, "V=%.1f V, I=%.1f A (+: discharging), T=%.1f °C, SOC=%.1f %%",
 			u16(f, 0)/10.0, s16(f, 2)/10.0, s16(f, 4)/10.0, u16(f, 6)/10.0);
 }
 
@@ -175,6 +194,13 @@ static int dec_sdo(const frame_t *f, char *buf, size_t size) {
 
 	switch (cs>>5) {
 		case 1:		// download (write) request
+			// the master sets the date and time of the slaves
+			if (cs == 0x23 && index == 0x2D67 && sub == 0)
+				return snprintf(buf, size, "write 2D67:00 := date %04u-%02u-%02u",
+						u16(f, 6), f->data[5], f->data[4]);
+			if (cs == 0x23 && index == 0x2D68 && sub == 0)
+				return snprintf(buf, size, "write 2D68:00 := time %02u:%02u:%02u",
+						f->data[6], f->data[5], f->data[4]);
 			if (cs & 0x02) {
 				uint32_t v = u32(f, 4) & (len == 4 ? 0xFFFFFFFFU : (1U<<8*len) - 1);
 				return snprintf(buf, size, "write %04X:%02X := 0x%0*X (%u, %d bytes)",
@@ -221,15 +247,15 @@ static const known_t known[] = {
 	{ 0x1A0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1B0, 0x7F0, "SLV%d", "frequency, current", 0, dec_freq_cur },
 	{ 0x1C0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
-	{ 0x1D0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
+	{ 0x1D0, 0x7F0, "SLV%d", "P, Q?", 0, dec_pq },
 	{ 0x1E0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
-	{ 0x1F0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
-	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
+	{ 0x1F0, 0x7F0, "SLV%d", "follows the load?", 0, dec_2s32 },
+	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_20n },
 
 	/* low digit 0, probably the master */
 	{ 0x010, 0x7FF, "MSTR?", "100 Hz", 0, dec_4s16 },
 	{ 0x020, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
-	{ 0x060, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
+	{ 0x060, 0x7FF, "MSTR?", "charge voltage?", 0, dec_volt_be },
 	{ 0x070, 0x7FF, "MSTR?", "100 Hz", 0, dec_4s16 },
 	{ 0x110, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 
