@@ -300,8 +300,18 @@ function renderRooms() {
 		}).join(" · ");
 		let state;
 		if (!r.controlled) state = '<span class="muted">not controlled</span>';
+		else if (r.heat_off) state = pill("window open", "warn");
 		else if (r.mode === "off") state = pill("off");
 		else state = onoff(r.open, "heating", "idle", "heat");
+		// door and window contacts; open but not yet open_delay: muted note
+		const openings = (r.openings || []).map(o => {
+			const t = o.type + " " + o.id.replace(/^(raam|deur|window|door)_/, "");
+			const title = ' title="' + esc(o.topic) + (o.heat_off ? " · stops heating" : "") + '"';
+			if (o.open === null) return '<span class="pill"' + title + '>' + esc(t) + ' ?</span>';
+			return '<span class="pill ' + (o.open ? (o.heat_off ? "warn" : "on") : "") + '"' + title + '>' +
+				esc(t) + (o.open ? " open " + ago(o["for"]).replace(/ ago$/, "") : " closed") + '</span>';
+		});
+		if (openings.length) state += '<br>' + openings.join(" ");
 		return '<tr><td><b>' + esc(r.name || r.id) + '</b><br><span class="muted mono">' + esc(r.id) + '</span></td>' +
 			'<td class="num">' + num(r.temperature, "°C", 2) + '</td>' +
 			'<td class="num">' + num(r.setpoint, "°C") + '</td>' +

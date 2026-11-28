@@ -310,7 +310,17 @@
 				{ "sensor": "radiator_voorslaapkamer_temp", "offset": -1.0 },
 				{ "sensor": "airco_voorslaapkamer_temp", "offset": -1.5 }
 			],
-			"heat_sources": { "radiators": [ "radiator_voorslaapkamer" ], "aircos": [ "airco_voorslaapkamer" ] }
+			"heat_sources": { "radiators": [ "radiator_voorslaapkamer" ], "aircos": [ "airco_voorslaapkamer" ] },
+			// door and window contact sensors (optional): the heating of the
+			// room stops when one with heat_off is open for open_delay seconds
+			// (default 60); type window or door, heat_off defaults to true for
+			// a window and false for a door; contact is the path of the boolean
+			// in the message (default "contact", true = closed, zigbee2mqtt)
+			"open_delay": 60,
+			"openings": {
+				"raam_links": { "type": "window", "topic": "zigbee2mqtt/voorslaapkamerraam links" },
+				"raam_rechts": { "type": "window", "topic": "zigbee2mqtt/voorslaapkamerraam rechts" }
+			}
 		},
 		"sportkamer": {
 			"name": "Sportkamer",

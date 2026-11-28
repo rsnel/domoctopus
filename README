@@ -76,6 +76,18 @@ as an RC20, which has no writable min/max flow temperature or remote room
 temperature). The thermostat must ask for more than the cap: if the
 boiler's flow stays below heatingtemp, increase nudge.
 
+Doors and windows
+-----------------
+
+A room can list its door and window contact sensors under "openings"
+(zigbee2mqtt: "contact" true means closed). When an opening with
+heat_off (default for a window; a door only with "heat_off": true) is
+open for open_delay seconds (default 60), the room stops heating: its
+valves close, its TRVs get preset off, a fully open TRV no longer counts
+as heat demand, and HA shows action off. When it closes, the room heats
+again at once. A sensor that never reported counts as closed. The status
+page shows every opening and "window open" for a room that stopped.
+
 Floor heating maintenance
 -------------------------
 

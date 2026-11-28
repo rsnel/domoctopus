@@ -573,6 +573,52 @@ static int parse_sensors(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* rooms.<room>.openings: { "<id>": { "type": "window"|"door",
+ * "topic": ..., "contact": "contact", "heat_off": bool }, ... } */
+static int parse_openings(config_t *c, room_t *room, const char *where, json_t *j) {
+	const char *id;
+	json_t *o;
+	int i = 0;
+
+	if (!json_is_object(j)) return fail(where, "openings must be an object");
+
+	room->no_openings = json_object_size(j);
+	room->openings = xcalloc(room->no_openings, sizeof(*room->openings));
+
+	json_object_foreach(j, id, o) {
+		opening_t *op = &room->openings[i++];
+		char owhere[192];
+		int heat_off = -1;
+
+		snprintf(owhere, sizeof(owhere), "%s.openings.%s", where, id);
+		if (check_id(owhere, id)) return -1;
+		op->id = id;
+		op->room = room;
+		op->contact_path = "contact";
+
+		if (unpack(o, owhere, "{s: s, s: s, s?: s, s?: b}",
+					"type", &op->type, "topic", &op->topic,
+					"contact", &op->contact_path,
+					"heat_off", &heat_off)) return -1;
+
+		if (strcmp(op->type, "window") && strcmp(op->type, "door"))
+			return fail(owhere, "type must be window or door");
+
+		op->heat_off = heat_off == -1 ? !strcmp(op->type, "window") : heat_off;
+
+		// one handler per topic
+		for (int r = 0; r < c->no_rooms && c->rooms[r].id; r++)
+			for (int k = 0; k < c->rooms[r].no_openings; k++) {
+				opening_t *other = &c->rooms[r].openings[k];
+				if (other != op && other->topic && !strcmp(other->topic, op->topic))
+					return fail(owhere, "topic %s is also used by %s.openings.%s",
+							op->topic, c->rooms[r].id, other->id);
+			}
+	}
+
+	return 0;
+}
+
 static int parse_rooms(config_t *c, json_t *j) {
 	const char *id;
 	json_t *r;
@@ -588,7 +634,7 @@ static int parse_rooms(config_t *c, json_t *j) {
 		char where[128];
 		const char *combine = "priority";
 		json_t *sensors, *hs, *zones = NULL, *radiators = NULL, *raircos = NULL,
-		       *relays = NULL, *humidity = NULL, *cool_for = NULL, *e;
+		       *relays = NULL, *humidity = NULL, *cool_for = NULL, *openings = NULL, *e;
 		int cooling_only = 0;
 		size_t k;
 
@@ -597,15 +643,22 @@ static int parse_rooms(config_t *c, json_t *j) {
 		room->id = id;
 		room->setpoint_step = 0.5;
 		room->default_setpoint = 18;
+		room->open_delay = 60;
 
-		if (unpack(r, where, "{s: s, s?: s, s?: i, s?: F, s?: F, s: o, s: o, s?: o, s?: o, s?: b}",
+		if (unpack(r, where, "{s: s, s?: s, s?: i, s?: F, s?: F, s: o, s: o, s?: o, s?: o, s?: b, s?: o, s?: i}",
 					"name", &room->name, "combine", &combine,
 					"max_age", &room->max_age,
 					"setpoint_step", &room->setpoint_step,
 					"default_setpoint", &room->default_setpoint,
 					"sensors", &sensors, "heat_sources", &hs,
 					"humidity", &humidity, "cool_for", &cool_for,
-					"cooling_only", &cooling_only)) return -1;
+					"cooling_only", &cooling_only,
+					"openings", &openings,
+					"open_delay", &room->open_delay)) return -1;
+
+		if (room->open_delay < 0 || room->open_delay > 3600)
+			return fail(where, "open_delay must be between 0 and 3600");
+		if (openings && parse_openings(c, room, where, openings)) return -1;
 
 		if (!strcmp(combine, "priority")) room->combine = COMBINE_PRIORITY;
 		else if (!strcmp(combine, "median")) room->combine = COMBINE_MEDIAN;

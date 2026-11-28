@@ -787,6 +787,17 @@ static void maintenance_start(data_t *d, time_t now) {
 	}
 }
 
+/* an opening with heat_off that is open for at least open_delay seconds;
+ * an opening that never reported counts as closed */
+static int room_heat_off(const room_t *r, time_t now) {
+	for (int k = 0; k < r->no_openings; k++) {
+		const opening_t *o = &r->openings[k];
+		if (o->heat_off && o->known && o->open && now - o->since >= r->open_delay)
+			return 1;
+	}
+	return 0;
+}
+
 /* deficit control: the supply temperature goes from min (no deficit)
  * to max (full_deficit or more below the setpoint) linearly with the
  * largest deficit of a radiator room (or fully open TRV); the
@@ -855,8 +866,22 @@ void warmtevraag(data_t *d) {
 			r->published_temp = r->temp;
 		}
 
+		// an open window stops the heating of its room
+		int heat_off = room_heat_off(r, now);
+		if (heat_off != r->heat_off) {
+			VERBOSE("room %s: %s", r->id, heat_off ? "open window/door, heating off" :
+					"windows/doors closed, heating allowed");
+			r->heat_off = heat_off;
+		}
+
 		VERBOSE("room %s set %3.1f (%s) current %4.2f (%s), mode: %s", r->id, r->setpoint, r->setpoint_valid?"valid":"invalid", r->temp, r->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, r->mode));
-		if (r->temp_valid && r->setpoint_valid) {
+		if (r->heat_off) {
+			for (int k = 0; k < r->no_radiators; k++)
+				if (r->radiators[k]->type == RADIATOR_VALVE)
+					set_relay(d, &r->radiators[k]->relay, 0);
+			r->open = false;
+			mq_publishf(d->m, r->action, "off");
+		} else if (r->temp_valid && r->setpoint_valid) {
 			if (r->setpoint > r->temp && r->mode == MODE_AUTO) {
 				for (int k = 0; k < r->no_radiators; k++)
 					if (r->radiators[k]->type == RADIATOR_VALVE)
@@ -888,6 +913,8 @@ void warmtevraag(data_t *d) {
 		radiator_t *r = &c->radiators[i];
 		if (r->type != RADIATOR_TRV) continue;
 		VERBOSE("radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f preset=%s (%s)", r->area, r->position, r->setpoint, r->temp, preset_str(r->preset), r->valid?"valid":"invalid");
+		// its preset is forced off (below), the valve closes soon
+		if (r->room->heat_off) continue;
 		if (r->valid && r->position == 100) {
 			vraag = true;
 			hot = true;
@@ -1627,6 +1654,32 @@ void on_airco(data_t *d, json_t *j, const char *topic, void *priv) {
 	a->heard = monotonic_s();
 }
 
+/* a door or window contact sensor; zigbee2mqtt: contact true = closed */
+void on_opening(data_t *d, json_t *j, const char *topic, void *priv) {
+	opening_t *o = priv;
+	time_t now = monotonic_s();
+	int closed;
+
+	o->heard = now;
+
+	if (json_path_bool(j, o->contact_path, &closed)) {
+		if (!o->warned_missing) {
+			WARNING("%s.openings.%s: no boolean \"%s\" in the message on %s "
+					"(wrong path in the configuration?)", o->room->id,
+					o->id, o->contact_path, topic);
+			o->warned_missing = 1;
+		}
+		return;
+	}
+
+	if (!o->known || o->open != !closed) {
+		VERBOSE("%s %s of %s is %s", o->type, o->id, o->room->id, closed ? "closed" : "open");
+		o->open = !closed;
+		o->since = now;
+	}
+	o->known = 1;
+}
+
 /* retained domoctopus/<zone>/last_flow: when water last flowed */
 void on_zone_flow(data_t *d, json_t *j, const char *topic, void *priv) {
 	zone_t *zone = priv;
@@ -1691,6 +1744,12 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, r->mode_command, r, on_room_mode_command, NULL, NULL, 0);
 		add_topic(d, r->mode_state, r, on_room_mode_state, NULL, NULL, 1);
 	}
+
+	// openings, also of rooms that are not controlled: status page
+	for (int i = 0; i < c->no_rooms; i++)
+		for (int k = 0; k < c->rooms[i].no_openings; k++)
+			add_topic(d, c->rooms[i].openings[k].topic, &c->rooms[i].openings[k],
+					on_opening, NULL, NULL, 0);
 
 	for (int i = 0; i < c->no_radiators; i++) {
 		radiator_t *r = &c->radiators[i];
@@ -5300,14 +5359,26 @@ static json_t *status_json(data_t *d) {
 						"id", r->sensors[k].sensor->id,
 						"offset", r->sensors[k].offset));
 
-		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: o, s: o, s: s, s: b, "
+		json_t *openings = json_array();
+		for (int k = 0; k < r->no_openings; k++) {
+			opening_t *o = &r->openings[k];
+			json_array_append_new(openings, json_pack("{s: s, s: s, s: s, s: b, s: o, s: o, s: o}",
+						"id", o->id, "type", o->type, "topic", o->topic,
+						"heat_off", o->heat_off,
+						"open", !o->known ? json_null() : o->open ? json_true() : json_false(),
+						"for", o->known ? json_integer(now - o->since) : json_null(),
+						"age", age_json(now, o->heard)));
+		}
+
+		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: o, s: o, s: s, s: b, s: b, s: i, s: o, "
 					"s: s, s: o, s: o, s: o, s: o}",
 					"id", r->id, "name", r->name,
 					"controlled", room_controlled(r),
 					"temperature", number_or_null(temp_valid, temp),
 					"setpoint", number_or_null(r->setpoint_valid, r->setpoint),
 					"mode", strenum_to_string(&hvacmode, r->mode),
-					"open", r->open,
+					"open", r->open, "heat_off", r->heat_off,
+					"open_delay", r->open_delay, "openings", openings,
 					"combine", r->combine == COMBINE_PRIORITY ? "priority" :
 						r->combine == COMBINE_MEDIAN ? "median" : "mean",
 					"sensors", sensors,

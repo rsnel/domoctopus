@@ -188,6 +188,15 @@ static void test_broken(void) {
 			"radiator radiator_badkamer has no sensor");
 	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
 			"boiler: min_supply_temp is above max_supply_temp");
+	broken("opening type", "\"raam_links\": { \"type\": \"window\",", "\"raam_links\": { \"type\": \"skylight\",",
+			"rooms.voorslaapkamer.openings.raam_links: type must be window or door");
+	broken("opening topic twice", "\"zigbee2mqtt/voorslaapkamerraam rechts\"", "\"zigbee2mqtt/voorslaapkamerraam links\"",
+			"rooms.voorslaapkamer.openings.raam_rechts: topic zigbee2mqtt/voorslaapkamerraam links is also used by voorslaapkamer.openings.raam_links");
+	broken("open_delay", "\"open_delay\": 60,", "\"open_delay\": -1,",
+			"rooms.voorslaapkamer: open_delay must be between 0 and 3600");
+	broken("opening typo", "\"type\": \"window\", \"topic\": \"zigbee2mqtt/voorslaapkamerraam rechts\"",
+			"\"type\": \"window\", \"topci\": \"zigbee2mqtt/voorslaapkamerraam rechts\"",
+			"rooms.voorslaapkamer.openings.raam_rechts");
 	broken("supply control", "\"control\": \"deficit\",", "\"control\": \"pid\",",
 			"boiler.supply: control must be \"onoff\" or \"deficit\"");
 	broken("full_deficit", "\"full_deficit\": 2.0,", "\"full_deficit\": 0,",

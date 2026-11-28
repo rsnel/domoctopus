@@ -171,6 +171,25 @@ typedef struct radiator_s {
 
 typedef enum combine_e { COMBINE_PRIORITY, COMBINE_MEDIAN, COMBINE_MEAN } combine_t;
 
+/* a door or window contact sensor of a room (zigbee2mqtt: contact true
+ * means closed); one with heat_off stops the heating of its room when
+ * it is open for open_delay seconds */
+typedef struct opening_s {
+	const char *id;			/* key in rooms.<room>.openings */
+	const char *type;		/* window or door */
+	const char *topic;
+	const char *contact_path;	/* default "contact" */
+	int heat_off;			/* default: windows yes, doors no */
+	room_t *room;
+
+	/* state */
+	int known;			/* a contact value has arrived */
+	int open;
+	time_t since;			/* monotonic, when it opened/closed */
+	time_t heard;			/* monotonic, last message, 0 = never */
+	int warned_missing;
+} opening_t;
+
 struct room_s {
 	const char *id;			/* used in topics and HA ids */
 	const char *name;
@@ -186,6 +205,9 @@ struct room_s {
 	int no_radiators;
 	airco_t **aircos;
 	int no_aircos;
+	opening_t *openings;
+	int no_openings;
+	int open_delay;			/* s an opening must be open to stop heating */
 
 	/* domoctopus/radiator_<id>/... */
 	char *action, *setpoint_state, *setpoint_command, *mode_state,
@@ -200,6 +222,7 @@ struct room_s {
 	bool setpoint_valid;
 	climate_mode_t mode;
 	int open;			/* asks for heat */
+	int heat_off;			/* an opening with heat_off is open (long enough) */
 };
 
 typedef enum supply_control_e { SUPPLY_ONOFF, SUPPLY_DEFICIT } supply_control_t;
