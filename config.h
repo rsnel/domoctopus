@@ -99,6 +99,7 @@ typedef struct sensor_s {
 	int battery_percent, linkquality;
 	bool valid;
 	time_t when;			/* monotonic, last reading */
+	bool warned_missing;		/* its value was not in a message */
 } sensor_t;
 
 typedef struct room_sensor_s {

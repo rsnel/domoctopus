@@ -918,9 +918,16 @@ void on_sensors(data_t *d, json_t *j, const char *topic, sensor_t **sensors, int
 		double v;
 
 		if (json_path_number(j, s->temperature_path, &s->temp)) {
-			// on a shared topic (TRV, inverter data) not every
-			// message has the value
+			// on a shared topic (TRV, airco, inverter data) not
+			// every message has the value, but a sensor that never
+			// gets one probably has the wrong path: say so, once
 			if (s->humidity_path) WARNING("%s: no %s in message", topic, s->temperature_path);
+			else if (!s->valid && !s->warned_missing) {
+				WARNING("sensor %s: no number \"%s\" in the message on %s "
+						"(wrong path in the configuration?)", s->id,
+						s->temperature_path, topic);
+				s->warned_missing = true;
+			}
 			continue;
 		}
 

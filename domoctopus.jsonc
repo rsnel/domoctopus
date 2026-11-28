@@ -171,12 +171,13 @@
 	},
 
 	// Daikin units with a Faikin ESP32 (github.com/revk/ESP32-Faikin):
-	//   state/<mqtt_name>             JSON: online, inlet, outside, liquid, home, ...
+	//   state/<mqtt_name>             JSON: online, power, mode, temp, achome, outside, liquid, ...
 	//   command/<mqtt_name>/control   JSON: power, mode (H/C/A/D/F), temp, target, env
 	// In "remote" control domoctopus sends the room temperature (env) and
 	// the band around the setpoint (target: [min, max]) every
 	// control_interval seconds; Faikin regulates the unit itself.
-	// "home" in the state is then our own env, the unit's sensor is "inlet".
+	// "temp" in the state is then our own env, the unit's own sensor is
+	// "achome", that is what the airco sensors below read.
 	"aircos": {
 		"airco_kelderhal":      { "type": "faikin", "host": "kelder.daikin.iot.example.org", "mqtt_name": "kelder.daikin.iot" },
 		"airco_salon":          { "type": "faikin", "host": "salon.daikin.iot.example.org", "mqtt_name": "salon.daikin.iot" },
@@ -232,11 +233,11 @@
 		"radiator_voorslaapkamer_temp": { "radiator": "radiator_voorslaapkamer", "temperature": "local_temperature" },
 		"thermostat_temp":              { "thermostat": true },	// boiler.thermostat.temperature
 
-		"airco_kelderhal_temp":      { "airco": "airco_kelderhal", "temperature": "inlet" },
-		"airco_salon_temp":          { "airco": "airco_salon", "temperature": "inlet" },
-		"airco_voorslaapkamer_temp": { "airco": "airco_voorslaapkamer", "temperature": "inlet" },
-		"airco_sportkamer_temp":     { "airco": "airco_sportkamer", "temperature": "inlet" },
-		"airco_omvormers_temp":      { "airco": "airco_omvormers", "temperature": "inlet" },	// ambient zolder
+		"airco_kelderhal_temp":      { "airco": "airco_kelderhal", "temperature": "achome" },
+		"airco_salon_temp":          { "airco": "airco_salon", "temperature": "achome" },
+		"airco_voorslaapkamer_temp": { "airco": "airco_voorslaapkamer", "temperature": "achome" },
+		"airco_sportkamer_temp":     { "airco": "airco_sportkamer", "temperature": "achome" },
+		"airco_omvormers_temp":      { "airco": "airco_omvormers", "temperature": "achome" },	// ambient zolder
 
 		// every outdoor unit measures the outside temperature
 		"outside_kelderhal":  { "airco": "airco_kelderhal", "temperature": "outside" },
