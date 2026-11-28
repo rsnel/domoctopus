@@ -86,20 +86,21 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
 }
 
 /* 0x010: byte 6 0x00 while the cluster delivers, 0x0F in idle (energy
- * saving), it changes when 40805 switches (test2, test3) */
+ * saving), it changes when 40805 switches (test2, test3); byte 1 is
+ * 0x13 instead of 0x03 every 250 ms (a subcycle marker?) */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
 	const char *what = f->data[6] == 0x00 ? "delivering" :
 		f->data[6] == 0x0F ? "idle" : "?";
-	return snprintf(buf, size, "%d %d %d, byte 6 0x%02X (%s?)",
-			s16(f, 0), s16(f, 2), s16(f, 4), f->data[6], what);
+	return snprintf(buf, size, "byte 1 0x%02X, %d %d, byte 6 0x%02X (%s?)",
+			f->data[1], s16(f, 2), s16(f, 4), f->data[6], what);
 }
 
 /* 0x070: bytes 6-7 follow the effective setpoint (33120, after 40151 =
- * Act), with a ramp of a few seconds, about half the total: 1203 W ->
- * 598..600, 903 W -> 448 (test2, test3); it stays in idle; byte 4
- * alternates 0x14/0x15 */
+ * Act), with a ramp of a few seconds, half the total: 1203 W ->
+ * 598..600, 903 W -> 448 (test2, test3), 13800 W -> 6828, charging
+ * -6939 (October); it stays in idle; byte 4 alternates 0x14/0x15 */
 static int dec_070(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "%d (about %d W total?), byte 4 0x%02X",
+	return snprintf(buf, size, "%d, %d W total? (+: discharging), byte 4 0x%02X",
 			s16(f, 6), 2*s16(f, 6), f->data[4]);
 }
 
@@ -111,15 +112,25 @@ static int dec_03n(const frame_t *f, char *buf, size_t size) {
 }
 
 /* 0x1Dn: -380 W while the cluster delivered 1203 W, 22 W idle; the second
- * value went from about -213 to 0 at the same time */
+ * value went from about -213 to 0 at the same time (not Q in VAr: at
+ * 0.14 A idle S is only about 30 VA) */
 static int dec_pq(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "P=%d W?, Q=%d VAr?", s32(f, 0), s32(f, 4));
+	return snprintf(buf, size, "P=%d W?, %d", s32(f, 0), s32(f, 4));
 }
 
-/* 0x20n: the first value went from about 15 to 455 with the load, the
- * second from 3 (idle) to 4 (delivering) */
+/* 0x20n: the first value is V*I of 0x18n/0x1Bn (459 at 230 V, 2.0 A;
+ * 4573 at 228.2 V, 20.04 A in October): apparent power; the second 3
+ * (idle) or 4 (delivering) */
 static int dec_20n(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "%u, state %u?", u32(f, 0), u16(f, 4));
+	return snprintf(buf, size, "S=%u VA?, state %u?", u32(f, 0), u16(f, 4));
+}
+
+/* 0x04n: word 0 is a bit more than the AC power: 175 at 150 W, 311 at
+ * 279 W, about 4840 at 4600 W (October, ~95 %), -5 idle: DC power,
+ * positive discharging */
+static int dec_04n(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "P_dc=%d W?, %d %d %d", s16(f, 0), s16(f, 2),
+			s16(f, 4), s16(f, 6));
 }
 
 /* 0x060: 02 28, big endian 552 = 55.2 V like 0x306 and 0x351 */
@@ -266,13 +277,13 @@ typedef struct known_s {
 static const known_t known[] = {
 	/* slaves, low digit 1 or 2 */
 	{ 0x030, 0x7F0, "SLV%d", "100 Hz", 0, dec_03n },
-	{ 0x040, 0x7F0, "SLV%d", "measurements?", 0, dec_4s16 },
+	{ 0x040, 0x7F0, "SLV%d", "DC power?", 0, dec_04n },
 	{ 0x180, 0x7F0, "SLV%d", "AC voltages", 0, dec_volts },
 	{ 0x190, 0x7F0, "SLV%d", "temperatures", 0, dec_temps },
 	{ 0x1A0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1B0, 0x7F0, "SLV%d", "frequency, current", 0, dec_freq_cur },
 	{ 0x1C0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
-	{ 0x1D0, 0x7F0, "SLV%d", "P, Q?", 0, dec_pq },
+	{ 0x1D0, 0x7F0, "SLV%d", "AC power?", 0, dec_pq },
 	{ 0x1E0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1F0, 0x7F0, "SLV%d", "follows the load?", 0, dec_2s32 },
 	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_20n },
