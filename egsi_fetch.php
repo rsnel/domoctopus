@@ -48,7 +48,11 @@
 const API = 'https://public.api.energyzero.nl/public/v1/prices';
 const TZ = 'Europe/Amsterdam';
 const MAX_WAIT = 240;		// s, random wait before asking, < 6 min
-const DAYS_AHEAD = 3;		// ask up to today + this many dates
+// ask up to today + this many dates; the loop stops at the first future
+// date without prices, so a large value costs one extra request at most;
+// before holidays (Christmas on Monday and Tuesday) Friday's trading
+// covers up to Wednesday: today + 5
+const DAYS_AHEAD = 7;
 const LOCK = '/tmp/egsi_fetch.lock';
 
 function usage() {
