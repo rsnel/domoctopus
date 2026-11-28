@@ -41,7 +41,7 @@ static void ok(const mb_model_t *m, int addr, const char *payload,
 		uint16_t w1) {
 	const mb_reg_t *r = mb_find_reg(m, addr);
 	int64_t raw;
-	char canon[32];
+	char canon[MB_CANON_SIZE];
 	uint16_t regs[4];
 
 	CHECK(r != NULL, "%s %d not found", m->name, addr);
@@ -61,7 +61,7 @@ static void ok(const mb_model_t *m, int addr, const char *payload,
 static void bad(const mb_model_t *m, int addr, const char *payload) {
 	const mb_reg_t *r = mb_find_reg(m, addr);
 	int64_t raw;
-	char canon[32];
+	char canon[MB_CANON_SIZE];
 
 	CHECK(r != NULL, "%s %d not found", m->name, addr);
 	if (!r) return;
@@ -71,10 +71,10 @@ static void bad(const mb_model_t *m, int addr, const char *payload) {
 
 static void test_examples(void) {
 	// mbpoll -B -0 -r 40151 -t 4:int 802 writes 0x0000 0x0322
-	ok(&mb_model_si60, 40151, "Act", 802, "Act", 2, 0x0000, 0x0322);
-	ok(&mb_model_si60, 40151, "802", 802, "Act", 2, 0x0000, 0x0322);
-	ok(&mb_model_si60, 40151, "active\n", 802, "Act", 2, 0x0000, 0x0322);
-	ok(&mb_model_si60, 40151, "Ina", 803, "Ina", 2, 0x0000, 0x0323);
+	ok(&mb_model_si60, 40151, "Act", 802, "802/Active", 2, 0x0000, 0x0322);
+	ok(&mb_model_si60, 40151, "802", 802, "802/Active", 2, 0x0000, 0x0322);
+	ok(&mb_model_si60, 40151, "active\n", 802, "802/Active", 2, 0x0000, 0x0322);
+	ok(&mb_model_si60, 40151, "Ina", 803, "803/InActive", 2, 0x0000, 0x0323);
 	bad(&mb_model_si60, 40151, "Stop");
 	bad(&mb_model_si60, 40151, "804");
 	bad(&mb_model_si60, 40151, "NaN");
@@ -89,7 +89,7 @@ static void test_examples(void) {
 	bad(&mb_model_si60, 40149, "");
 	bad(&mb_model_si60, 40149, "3000000000");
 
-	ok(&mb_model_si60, 40236, "BatChaMod", 2289, "BatChaMod", 2, 0x0000, 0x08F1);
+	ok(&mb_model_si60, 40236, "BatChaMod", 2289, "2289/BatChaMod", 2, 0x0000, 0x08F1);
 	ok(&mb_model_si60, 40795, "2500", 2500, "2500", 2, 0x0000, 0x09C4);
 	bad(&mb_model_si60, 40795, "-1");
 
@@ -105,11 +105,18 @@ static void test_examples(void) {
 	bad(&mb_model_sb15, 40212, "2501");
 
 	// no value list in the si60 spec: names from sma.c are accepted
-	ok(&mb_model_si60, 40018, "Stop", 381, "Stop", 2, 0x0000, 0x017D);
-	ok(&mb_model_si60, 40018, "1467", 1467, "Start", 2, 0x0000, 0x05BB);
+	ok(&mb_model_si60, 40018, "Stop", 381, "381/Stop", 2, 0x0000, 0x017D);
+	ok(&mb_model_si60, 40018, "1467", 1467, "1467/Start", 2, 0x0000, 0x05BB);
 	bad(&mb_model_si60, 40018, "NoSuchTag");
+	// as published on the state topic: <number>/<name>
+	ok(&mb_model_si60, 40151, "802/Active", 802, "802/Active", 2, 0x0000, 0x0322);
+	ok(&mb_model_si60, 40151, "802/act", 802, "802/Active", 2, 0x0000, 0x0322);
+	ok(&mb_model_si60, 40018, "381/Stop", 381, "381/Stop", 2, 0x0000, 0x017D);
+	bad(&mb_model_si60, 40151, "802/InActive");
+	bad(&mb_model_si60, 40151, "802x");
+	ok(&mb_model_si60, 40236, "2289/BatChaMod", 2289, "2289/BatChaMod", 2, 0x0000, 0x08F1);
 	// but the sb40 has a list, and there "Str" is the abbreviation
-	ok(&mb_model_sb40, 40018, "Str", 1467, "Str", 2, 0x0000, 0x05BB);
+	ok(&mb_model_sb40, 40018, "Str", 1467, "1467/Start", 2, 0x0000, 0x05BB);
 
 	// time of day
 	ok(&mb_model_si60, 40541, "06:30", 23400, "06:30:00", 2, 0x0000, 0x5B68);
@@ -136,7 +143,7 @@ static void test_tables(const mb_model_t *m) {
 		CHECK(r->decimals <= 4, "%s %d decimals", m->name, r->addr);
 		for (int j = 0; j < r->no_tags; j++) {
 			// every tag must be accepted by number and by abbreviation
-			char num[16], canon[32];
+			char num[16], canon[MB_CANON_SIZE];
 			int64_t raw;
 			snprintf(num, sizeof(num), "%u", r->tags[j].value);
 			CHECK(!mb_parse_value(r, num, &raw, canon, sizeof(canon)) && raw == r->tags[j].value,

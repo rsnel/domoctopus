@@ -146,8 +146,19 @@ static const char *parse_tag(const mb_reg_t *reg, const char *in,
 	if (found) value = found->value;
 	else if (isdigit((unsigned char)*in)) {
 		unsigned long l = strtoul(in, &end, 10);
-		if (*end || l > 0xFFFFFFFFUL) return "unknown value for this register";
+		if (l > 0xFFFFFFFFUL) return "unknown value for this register";
 		value = l;
+		// <number>/<name>, as it is shown and published, the name
+		// must belong to the number
+		if (*end == '/' && end[1]) {
+			const char *name = sma_tag_name(value);
+			int match = name && !strcasecmp(name, end + 1);
+			for (int i = 0; i < reg->no_tags && !match; i++)
+				if (reg->tags[i].value == value && ((*reg->tags[i].abbr &&
+						!strcasecmp(reg->tags[i].abbr, end + 1)) ||
+						!strcasecmp(reg->tags[i].text, end + 1))) match = 1;
+			if (!match) return "the name after the / doesn't belong to the number";
+		} else if (*end) return "unknown value for this register";
 	} else if (!sma_tag_lookup(in, &value))
 		return "unknown value for this register";
 
@@ -159,9 +170,11 @@ static const char *parse_tag(const mb_reg_t *reg, const char *in,
 
 	*raw = value;
 
+	// <number>/<name>, as domoctopus shows tags elsewhere (sma_tag()),
+	// the abbreviation of the register if SMA has no name for it
 	const char *name = sma_tag_name(value);
-	if (found && *found->abbr) snprintf(canon, canon_size, "%s", found->abbr);
-	else if (name) snprintf(canon, canon_size, "%s", name);
+	if (name) snprintf(canon, canon_size, "%u/%s", value, name);
+	else if (found && *found->abbr) snprintf(canon, canon_size, "%u/%s", value, found->abbr);
 	else snprintf(canon, canon_size, "%u", value);
 
 	return NULL;

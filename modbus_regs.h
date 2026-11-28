@@ -83,7 +83,7 @@ int mb_encode(const mb_reg_t *reg, int64_t raw, uint16_t regs[4]);
 /* several values for consecutive registers, written in one modbus
  * request; 30 U64 values are 120 registers, a write may have 123 */
 #define MB_MAX_VALUES	30
-#define MB_CANON_SIZE	32
+#define MB_CANON_SIZE	64
 
 typedef struct mb_values_s {
 	int n;
