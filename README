@@ -182,6 +182,14 @@ writes 0 to 41175, 100 to 41177 and 200 to 41179. Quote the payload,
 the shell ends a command at a ';'. A ',' is a decimal separator, not a
 list separator. If one value is wrong, nothing is sent.
 
+A payload "?" reads the register instead, "? <n>" the n consecutive
+registers of the same type (e.g. 41175 "? 3" for the three phases); the
+values are logged and published on domoctopus/<inverter>/modbus/
+<register>/value. Write-only registers (setpoints) are usually refused
+by the inverter.
+
+  mosquitto_pub -t domoctopus/si60/modbus/41189 -m '?'      (PhsCtlMod)
+
 NaN writes the 'no value' code of the data type. Retained commands are
 ignored. After a successful write, the value is published (retained) on
 domoctopus/<inverter>/modbus/<register>/state, and logged (Inverters

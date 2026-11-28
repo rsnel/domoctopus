@@ -126,6 +126,19 @@ static void format_decimal(char *out, size_t size, int64_t v, int decimals) {
 			(long long)((v < 0 ? -v : v)%scale));
 }
 
+/* <number>/<name>, as domoctopus shows tags elsewhere (sma_tag()),
+ * the abbreviation of the register if SMA has no name for it */
+static void tag_canon(const mb_reg_t *reg, uint32_t value, char *canon, size_t canon_size) {
+	const char *name = sma_tag_name(value);
+
+	for (int i = 0; i < reg->no_tags && !name; i++)
+		if (reg->tags[i].value == value && *reg->tags[i].abbr)
+			name = reg->tags[i].abbr;
+
+	if (name) snprintf(canon, canon_size, "%u/%s", value, name);
+	else snprintf(canon, canon_size, "%u", value);
+}
+
 static const char *parse_tag(const mb_reg_t *reg, const char *in,
 		int64_t *raw, char *canon, size_t canon_size) {
 	uint32_t value;
@@ -170,12 +183,7 @@ static const char *parse_tag(const mb_reg_t *reg, const char *in,
 
 	*raw = value;
 
-	// <number>/<name>, as domoctopus shows tags elsewhere (sma_tag()),
-	// the abbreviation of the register if SMA has no name for it
-	const char *name = sma_tag_name(value);
-	if (name) snprintf(canon, canon_size, "%u/%s", value, name);
-	else if (found && *found->abbr) snprintf(canon, canon_size, "%u/%s", value, found->abbr);
-	else snprintf(canon, canon_size, "%u", value);
+	tag_canon(reg, value, canon, canon_size);
 
 	return NULL;
 }
@@ -242,6 +250,26 @@ const char *mb_parse_value(const mb_reg_t *reg, const char *payload,
 		format_decimal(canon, canon_size, *raw, reg->decimals);
 
 	return NULL;
+}
+
+void mb_decode(const mb_reg_t *reg, const uint16_t *regs, int64_t *raw,
+		char *canon, size_t canon_size) {
+	int n = mb_type_size(reg->type);
+	uint64_t u = 0;
+
+	for (int i = 0; i < n; i++) u = u<<16 | regs[i];
+
+	switch (reg->type) {
+		case MB_S16: *raw = (int16_t)u; break;
+		case MB_S32: *raw = (int32_t)u; break;
+		default: *raw = (int64_t)u; break;
+	}
+
+	if (*raw == mb_nan(reg->type)) snprintf(canon, canon_size, "NaN");
+	else if (reg->format == MB_TAG) tag_canon(reg, *raw, canon, canon_size);
+	else if (reg->format == MB_TM) snprintf(canon, canon_size, "%02d:%02d:%02d",
+			(int)(*raw/3600), (int)(*raw/60%60), (int)(*raw%60));
+	else format_decimal(canon, canon_size, *raw, reg->decimals);
 }
 
 int mb_encode(const mb_reg_t *reg, int64_t raw, uint16_t regs[4]) {

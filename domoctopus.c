@@ -326,6 +326,7 @@ typedef struct mangrid_s {
 typedef struct modbus_cmd_s {
 	struct modbus_cmd_s *next;
 	const mb_reg_t *reg;	/* first register, same as v.regs[0] */
+	int read;		/* payload "?": read v.n registers instead */
 	int tries;
 	mb_values_t v;		/* v.canon[] is published on the state topics */
 } modbus_cmd_t;
@@ -1456,9 +1457,11 @@ void on_boiler(data_t *d, json_t *j, const char *topic, void *priv) {
 /* MQTT topics for modbus commands, per inverter:
  *   domoctopus/<name>/modbus/<register>        command (not retained)
  *   domoctopus/<name>/modbus/<register>/state  last value written (retained)
+ *   domoctopus/<name>/modbus/<register>/value  value read with payload "?"
  *   domoctopus/<name>/modbus_status            online/offline */
 #define MODBUS_TOPIC_FMT	"domoctopus/%s/modbus/%d"
 #define MODBUS_STATE_FMT	"domoctopus/%s/modbus/%d/state"
+#define MODBUS_VALUE_FMT	"domoctopus/%s/modbus/%d/value"
 #define MODBUS_STATUS_FMT	"domoctopus/%s/modbus_status"
 
 /* the values of a command as one string, for log messages */
@@ -1473,15 +1476,15 @@ static const char *modbus_values_str(const mb_values_t *v, char *buf, size_t siz
 }
 
 /* called with io->mutex held, a pending command for the same registers */
-static modbus_cmd_t *find_modbus_cmd(modbus_io_t *io, const mb_reg_t *reg, int n) {
+static modbus_cmd_t *find_modbus_cmd(modbus_io_t *io, const mb_reg_t *reg, int n, int read) {
 	for (modbus_cmd_t *c = io->first; c; c = c->next)
-		if (c->reg == reg && c->v.n == n) return c;
+		if (c->reg == reg && c->v.n == n && c->read == read) return c;
 
 	return NULL;
 }
 
 static void queue_modbus_command(const char *name, modbus_io_t *io,
-		const mb_values_t *v) {
+		const mb_values_t *v, int read) {
 	modbus_cmd_t *c;
 	char old[256], new[256];
 
@@ -1489,7 +1492,11 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 
 	// setpoints that are still waiting are replaced, the inverter
 	// doesn't need to see values we already know are outdated
-	if ((c = find_modbus_cmd(io, v->regs[0], v->n))) {
+	if ((c = find_modbus_cmd(io, v->regs[0], v->n, read))) {
+		if (read) {
+			pthread_mutex_unlock(&io->mutex);
+			return;
+		}
 		SUBVERBOSE(LOG_INVERTERS, "%s: replacing pending value(s) %s of register %d by %s",
 				name, modbus_values_str(&c->v, old, sizeof(old)),
 				v->regs[0]->addr, modbus_values_str(v, new, sizeof(new)));
@@ -1504,11 +1511,16 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 	}
 
 	c->v = *v;
+	c->read = read;
 	c->tries = 0;
 
 	// writes are logged when they are done; without a connection that
 	// can take a while, so say why nothing happens
-	if (!io->connected)
+	if (!io->connected && read)
+		WARNING("%s: no modbus connection with %s (for %ld s), register %d "
+				"is read when it is there", name, io->host,
+				(long)(monotonic_s() - io->down_since), v->regs[0]->addr);
+	else if (!io->connected)
 		WARNING("%s: no modbus connection with %s (for %ld s), register %d := %s "
 				"is sent when it is there", name, io->host,
 				(long)(monotonic_s() - io->down_since), v->regs[0]->addr,
@@ -1559,6 +1571,38 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 	memcpy(payload, msg->payload, msg->payloadlen);
 	payload[msg->payloadlen] = '\0';
 
+	// "?" or "? <n>": read the register (and the n - 1 next ones of the
+	// same form) and publish on .../value, to see what the inverter has
+	char *p = payload;
+	while (isspace((unsigned char)*p)) p++;
+	if (*p == '?') {
+		long n = 1;
+		p++;
+		while (isspace((unsigned char)*p)) p++;
+		if (*p) {
+			n = strtol(p, &end, 10);
+			while (isspace((unsigned char)*end)) end++;
+			if (*end || n < 1 || n > MB_MAX_VALUES) {
+				WARNING("%s: \"%s\": read with \"?\" or \"? <n>\", n from 1 to %d",
+						msg->topic, payload, MB_MAX_VALUES);
+				return;
+			}
+		}
+		// n consecutive registers of the same type, from the list
+		memset(&v, 0, sizeof(v));
+		for (int addr = reg->addr; v.n < n; addr += mb_type_size(reg->type)) {
+			const mb_reg_t *r = mb_find_reg(io->model, addr);
+			if (!r || r->type != reg->type) {
+				WARNING("%s: can't read %ld registers: %d is not a register "
+						"of the same type in the list", msg->topic, n, addr);
+				return;
+			}
+			v.regs[v.n++] = r;
+		}
+		queue_modbus_command(i->name, io, &v, 1);
+		return;
+	}
+
 	if ((err = mb_parse_values(io->model, reg, payload, &v, errbuf, sizeof(errbuf)))) {
 		WARNING("%s: \"%s\" refused for %s%s%s: %s", msg->topic, payload,
 				reg->name, *reg->unit ? " in " : "", reg->unit, err);
@@ -1579,7 +1623,7 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 		}
 	}
 
-	queue_modbus_command(i->name, io, &v);
+	queue_modbus_command(i->name, io, &v, 0);
 }
 
 #define SBAV41 0x01
@@ -3727,20 +3771,58 @@ void *mangrid_thread(void *priv) {
 
 /* returns 0 on success, 1 if the inverter rejected the value (no use
  * trying again), -1 on a connection problem */
+/* payload "?": read and publish on .../value, logged (not only with
+ * Inverters debug), because somebody asked for it */
+static int modbus_io_read(inverter_t *i, modbus_cmd_t *c) {
+	modbus_io_t *io = &i->io;
+	uint16_t regs[4*MB_MAX_VALUES];
+	char topic[96], canon[MB_CANON_SIZE];
+	int n = c->v.n*mb_type_size(c->reg->type), off = 0;
+	int64_t raw;
+
+	if (modbus_read_registers(io->mb, c->reg->addr, n, regs) != n) {
+		if (errno >= EMBXILFUN && errno <= EMBXGTAR) {
+			WARNING("%s: inverter refused to read register %d (%s)%s: %s%s",
+					i->name, c->reg->addr, c->reg->name,
+					c->v.n > 1 ? " and following" : "", modbus_strerror(errno),
+					c->reg->flags&MB_WO ? " (write only)" : "");
+			return 1;
+		}
+		WARNING("%s: reading register %d: %s", i->name, c->reg->addr, modbus_strerror(errno));
+		return -1;
+	}
+
+	for (int j = 0; j < c->v.n; j++) {
+		const mb_reg_t *r = c->v.regs[j];
+		mb_decode(r, regs + off, &raw, canon, sizeof(canon));
+		off += mb_type_size(r->type);
+		VERBOSE("%s: register %d (%s) = %s%s%s", i->name, r->addr, r->name,
+				canon, *r->unit ? " " : "", r->unit);
+		snprintf(topic, sizeof(topic), MODBUS_VALUE_FMT, i->name, r->addr);
+		mq_publishf(data.m, topic, "%s", canon);
+	}
+
+	return 0;
+}
+
 static int modbus_io_write(inverter_t *i, modbus_cmd_t *c) {
 	modbus_io_t *io = &i->io;
 	const mb_reg_t *reg = c->reg;
 	uint16_t regs[4*MB_MAX_VALUES];
 	char topic[96], values[256];
-	int n = mb_encode_values(&c->v, regs), gridguard = 0;
+	int n, gridguard = 0;
+
+	if (c->read) return modbus_io_read(i, c);
+
+	n = mb_encode_values(&c->v, regs);
 
 	modbus_values_str(&c->v, values, sizeof(values));
 
 	if (modbus_write_registers(io->mb, reg->addr, n, regs) == n) {
 		for (int j = 0; j < c->v.n; j++) {
 			const mb_reg_t *r = c->v.regs[j];
-			SUBVERBOSE(LOG_INVERTERS, "%s: register %d (%s) := %s %s", i->name, r->addr,
-					r->name, c->v.canon[j], r->unit);
+			SUBVERBOSE(LOG_INVERTERS, "%s: register %d (%s) := %s%s%s", i->name, r->addr,
+					r->name, c->v.canon[j], *r->unit ? " " : "", r->unit);
 			snprintf(topic, sizeof(topic), MODBUS_STATE_FMT, i->name, r->addr);
 			mq_publishf(data.m, topic, "%s", c->v.canon[j]);
 		}
@@ -3808,7 +3890,7 @@ static int modbus_io_loop(inverter_t *i) {
 
 		if (ret == -1) {
 			pthread_mutex_lock(&io->mutex);
-			if (++c->tries < MODBUS_MAX_TRIES && !find_modbus_cmd(io, c->reg, c->v.n)) {
+			if (++c->tries < MODBUS_MAX_TRIES && !find_modbus_cmd(io, c->reg, c->v.n, c->read)) {
 				// put it back in front, it is sent after reconnect
 				if (!(c->next = io->first)) io->last = &c->next;
 				io->first = c;

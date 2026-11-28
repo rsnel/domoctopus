@@ -76,6 +76,11 @@ int mb_type_size(mb_type_t);
 const char *mb_parse_value(const mb_reg_t *reg, const char *payload,
 		int64_t *raw, char *canon, size_t canon_size);
 
+/* the inverse of mb_encode(): the raw value and its canonical text
+ * (as in mb_parse_value(), NaN for the 'no value' code) */
+void mb_decode(const mb_reg_t *reg, const uint16_t *regs, int64_t *raw,
+		char *canon, size_t canon_size);
+
 /* big endian (high word first) as SMA wants it, returns the number of
  * registers written to regs (at most 4) */
 int mb_encode(const mb_reg_t *reg, int64_t raw, uint16_t regs[4]);

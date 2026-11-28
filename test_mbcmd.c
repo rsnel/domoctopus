@@ -56,6 +56,13 @@ static void ok(const mb_model_t *m, int addr, const char *payload,
 	CHECK(mb_encode(r, raw, regs) == n, "%s %d size", m->name, addr);
 	CHECK(regs[0] == w0, "%s %d \"%s\": regs[0]=0x%04x", m->name, addr, payload, regs[0]);
 	if (n > 1) CHECK(regs[1] == w1, "%s %d \"%s\": regs[1]=0x%04x", m->name, addr, payload, regs[1]);
+
+	// reading it back ("?") gives the same raw value and text
+	int64_t back;
+	char canon2[MB_CANON_SIZE];
+	mb_decode(r, regs, &back, canon2, sizeof(canon2));
+	CHECK(back == raw && !strcmp(canon2, canon), "%s %d \"%s\": decoded %lld %s",
+			m->name, addr, payload, (long long)back, canon2);
 }
 
 static void bad(const mb_model_t *m, int addr, const char *payload) {
