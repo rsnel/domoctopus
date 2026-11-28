@@ -85,6 +85,31 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
 	return n;
 }
 
+/* 0x010: byte 6 0x00 while the cluster delivers, 0x0F in idle (energy
+ * saving), it changes when 40805 switches (test2, test3) */
+static int dec_010(const frame_t *f, char *buf, size_t size) {
+	const char *what = f->data[6] == 0x00 ? "delivering" :
+		f->data[6] == 0x0F ? "idle" : "?";
+	return snprintf(buf, size, "%d %d %d, byte 6 0x%02X (%s?)",
+			s16(f, 0), s16(f, 2), s16(f, 4), f->data[6], what);
+}
+
+/* 0x070: bytes 6-7 follow the effective setpoint (33120, after 40151 =
+ * Act), with a ramp of a few seconds, about half the total: 1203 W ->
+ * 598..600, 903 W -> 448 (test2, test3); it stays in idle; byte 4
+ * alternates 0x14/0x15 */
+static int dec_070(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "%d (about %d W total?), byte 4 0x%02X",
+			s16(f, 6), 2*s16(f, 6), f->data[4]);
+}
+
+/* 0x03n: byte 0 4 while delivering, 0x0B in idle; the other values
+ * change with the power (measurements) */
+static int dec_03n(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "state %u?, %d %d %d", f->data[0],
+			s16(f, 2), s16(f, 4), s16(f, 6));
+}
+
 /* 0x1Dn: -380 W while the cluster delivered 1203 W, 22 W idle; the second
  * value went from about -213 to 0 at the same time */
 static int dec_pq(const frame_t *f, char *buf, size_t size) {
@@ -240,8 +265,8 @@ typedef struct known_s {
 
 static const known_t known[] = {
 	/* slaves, low digit 1 or 2 */
-	{ 0x030, 0x7F0, "SLV%d", NULL, 0, dec_4s16 },
-	{ 0x040, 0x7F0, "SLV%d", NULL, 0, dec_4s16 },
+	{ 0x030, 0x7F0, "SLV%d", "100 Hz", 0, dec_03n },
+	{ 0x040, 0x7F0, "SLV%d", "measurements?", 0, dec_4s16 },
 	{ 0x180, 0x7F0, "SLV%d", "AC voltages", 0, dec_volts },
 	{ 0x190, 0x7F0, "SLV%d", "temperatures", 0, dec_temps },
 	{ 0x1A0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
@@ -253,10 +278,10 @@ static const known_t known[] = {
 	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_20n },
 
 	/* low digit 0, probably the master */
-	{ 0x010, 0x7FF, "MSTR?", "100 Hz", 0, dec_4s16 },
+	{ 0x010, 0x7FF, "MSTR?", "100 Hz", 0, dec_010 },
 	{ 0x020, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 	{ 0x060, 0x7FF, "MSTR?", "charge voltage?", 0, dec_volt_be },
-	{ 0x070, 0x7FF, "MSTR?", "100 Hz", 0, dec_4s16 },
+	{ 0x070, 0x7FF, "MSTR?", "power reference?", 0, dec_070 },
 	{ 0x110, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 
 	/* Sunny Island to the battery */
