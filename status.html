@@ -446,7 +446,7 @@ async function refresh() {
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
 		renderBoiler(); renderSensors(); renderAircos();
 		restoreDetails(open);
-		$("meta").textContent = "updated " + new Date(S.time*1000).toLocaleTimeString() +
+		$("meta").textContent = "updated " + new Date(S.time*1000).toLocaleTimeString([], { hourCycle: "h23" }) +
 			" · running " + duration(S.uptime);
 		$("err").style.display = "none";
 	} catch (e) {
@@ -460,7 +460,9 @@ async function refresh() {
 let P = null, priceTimer = null;
 
 function ct(m) { return m === null || m === undefined ? "–" : (m/1000).toFixed(2); }
-function hhmm(t) { return new Date(t*1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+// always 24 hours, whatever the locale of the browser
+function hhmm(t) { return new Date(t*1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); }
+function quarter(r, next) { return dayName(r) + ' ' + hhmm(r) + '–' + hhmm(next); }
 function dayName(t) { return new Date(t*1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); }
 
 function niceStep(range, n) {
@@ -480,6 +482,7 @@ function renderPrices() {
 	// a row lasts until the next one; the last one a quarter (or as long as the one before)
 	const len = rows.length > 1 ? rows[rows.length-1][0] - rows[rows.length-2][0] : 900;
 	const t0 = P.day_start, t1 = rows[rows.length-1][0] + len;
+	const rowEnd = r => { const i = rows.indexOf(r); return i + 1 < rows.length ? rows[i+1][0] : r[0] + len; };
 	const vals = rows.flatMap(r => [r[1], r[2]]).filter(v => v !== null).map(v => v/1000);
 	let lo = Math.min(0, ...vals), hi = Math.max(...vals);
 	const step = niceStep(hi - lo || 1, 5);
@@ -545,10 +548,10 @@ function renderPrices() {
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	const head = '<div class="legend"><span>' + sw("buy") + 'buy</span><span>' + sw("sell") + 'sell (feed-in)</span>' +
 		'<span class="muted">now: buy <b>' + (cur ? ct(cur[1]) : "–") + '</b>, sell <b>' + (cur ? ct(cur[2]) : "–") +
-		'</b> ct/kWh · incl. tax and btw · known until ' + dayName(t1) + ' ' + hhmm(t1) + '</span></div>';
+		'</b> ct/kWh · incl. tax and btw · last known price: ' + quarter(last[0], t1) + '</span></div>';
 	const table = '<details><summary>table (' + rows.length + ' rows)</summary><table><tr><th>from</th>' +
 		'<th class="num">buy ct/kWh</th><th class="num">sell ct/kWh</th></tr>' +
-		rows.map(r => '<tr' + (r === cur ? ' style="font-weight:600"' : '') + '><td>' + dayName(r[0]) + ' ' + hhmm(r[0]) + '</td><td class="num">' +
+		rows.map(r => '<tr' + (r === cur ? ' style="font-weight:600"' : '') + '><td>' + quarter(r[0], rowEnd(r)) + '</td><td class="num">' +
 			ct(r[1]) + '</td><td class="num">' + ct(r[2]) + '</td></tr>').join("") + '</table></details>';
 	const wasOpen = box.querySelector("details[open]") !== null;
 	box.innerHTML = head + '<div class="chart">' + svg + '<div class="tip" id="ptip"></div></div>' + table;
@@ -561,7 +564,7 @@ function renderPrices() {
 		const r = rows.filter(r => r[0] <= t).pop();
 		if (!r) { tip.style.display = cross.style.display = "none"; return; }
 		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
-		tip.innerHTML = '<b>' + dayName(r[0]) + ' ' + hhmm(r[0]) + '</b><br>' + sw("buy") + 'buy ' + ct(r[1]) +
+		tip.innerHTML = '<b>' + quarter(r[0], rowEnd(r)) + '</b><br>' + sw("buy") + 'buy ' + ct(r[1]) +
 			'<br>' + sw("sell") + 'sell ' + ct(r[2]) + ' <span class="muted">ct/kWh</span>';
 		tip.style.display = "block";
 		const px = (e.clientX - pt.left);
