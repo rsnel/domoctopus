@@ -50,13 +50,16 @@
 
 	// SMA inverters: url for the JSON interface of the web server,
 	// modbus_host for writes through domoctopus/<name>/modbus/<register>
-	// (unit_id 3 by default); mangrid: which one feeds the power summary
-	// (domoctopus/mangrid/power) as solar and which as battery
+	// (unit_id 3 by default); mangrid: which ones feed the power summary
+	// (domoctopus/mangrid/power) as solar (any number, added up) and which
+	// one as battery; phases: the grid phases it is connected to, one for
+	// a single phase inverter, all three for the si60 cluster (3 Sunny
+	// Islands that behave as one), for the per phase power and limits
 	"inverters": {
-		"sb40":      { "model": "sb40", "url": "https://sb40.sma.example.org", "modbus_host": "sb40.sma.example.org", "mangrid": "solar" },
-		"si60":      { "model": "si60", "url": "http://si60.sma.example.org", "modbus_host": "si60.sma.example.org", "mangrid": "battery" },
-		"sb15left":  { "model": "sb15", "url": "http://sb15links.sma.example.org", "modbus_host": "sb15links.sma.example.org" },
-		"sb15right": { "model": "sb15", "url": "http://sb15rechts.sma.example.org", "modbus_host": "sb15rechts.sma.example.org" }
+		"sb40":      { "model": "sb40", "url": "https://sb40.sma.example.org", "modbus_host": "sb40.sma.example.org", "mangrid": "solar", "phases": [ "L2" ] },
+		"si60":      { "model": "si60", "url": "http://si60.sma.example.org", "modbus_host": "si60.sma.example.org", "mangrid": "battery", "phases": [ "L1", "L2", "L3" ] },
+		"sb15left":  { "model": "sb15", "url": "http://sb15links.sma.example.org", "modbus_host": "sb15links.sma.example.org", "mangrid": "solar", "phases": [ "L1" ] },
+		"sb15right": { "model": "sb15", "url": "http://sb15rechts.sma.example.org", "modbus_host": "sb15rechts.sma.example.org", "mangrid": "solar", "phases": [ "L3" ] }
 	},
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },

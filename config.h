@@ -201,6 +201,10 @@ struct room_s {
 	int open;			/* asks for heat */
 };
 
+#define PHASE_L1	1
+#define PHASE_L2	2
+#define PHASE_L3	4
+
 typedef struct inverter_config_s {
 	const char *name;
 	const char *model;		/* sb15, sb40, si60 */
@@ -208,6 +212,7 @@ typedef struct inverter_config_s {
 	const char *modbus_host;
 	int unit_id;
 	const char *mangrid;		/* "solar", "battery" or NULL */
+	int phases;			/* PHASE_L1|PHASE_L2|PHASE_L3 it is connected to */
 	const char *right, *password;	/* login of the web interface */
 } inverter_config_t;
 

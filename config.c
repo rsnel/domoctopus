@@ -655,6 +655,8 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 	json_object_foreach(j, id, v) {
 		inverter_config_t *inv = &c->inverters[i++];
 		char where[128];
+		json_t *phases, *e;
+		size_t k;
 
 		snprintf(where, sizeof(where), "inverters.%s", id);
 		if (check_id(where, id)) return -1;
@@ -663,8 +665,8 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 		inv->right = right;
 		inv->password = password;
 
-		if (unpack(v, where, "{s: s, s: s, s?: s, s?: i, s?: s, s?: s}",
-					"model", &inv->model, "url", &inv->url,
+		if (unpack(v, where, "{s: s, s: s, s: o, s?: s, s?: i, s?: s, s?: s}",
+					"model", &inv->model, "url", &inv->url, "phases", &phases,
 					"modbus_host", &inv->modbus_host,
 					"unit_id", &inv->unit_id,
 					"mangrid", &inv->mangrid,
@@ -674,6 +676,19 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 				strcmp(inv->model, "si60"))
 			return fail(where, "model must be sb15, sb40 or si60");
 
+		// the grid phases it feeds: one for a single phase inverter,
+		// all three for a three phase one (or a cluster)
+		if (!json_is_array(phases) || !json_array_size(phases))
+			return fail(where, "phases must be a list like [ \"L1\" ]");
+		json_array_foreach(phases, k, e) {
+			const char *p = json_string_value(e);
+			int bit = !p ? 0 : !strcmp(p, "L1") ? PHASE_L1 : !strcmp(p, "L2") ? PHASE_L2 :
+				!strcmp(p, "L3") ? PHASE_L3 : 0;
+			if (!bit) return fail(where, "a phase is \"L1\", \"L2\" or \"L3\"");
+			if (inv->phases & bit) return fail(where, "phase %s listed twice", p);
+			inv->phases |= bit;
+		}
+
 		if (inv->mangrid) {
 			if (!strcmp(inv->mangrid, "solar")) solar++;
 			else if (!strcmp(inv->mangrid, "battery")) battery++;
@@ -681,9 +696,10 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 		}
 	}
 
-	if (solar > 1 || battery > 1)
-		return fail("inverters", "at most one inverter can be mangrid solar, "
-				"and one mangrid battery");
+	// any number of solar inverters, they are added up
+	(void)solar;
+	if (battery > 1)
+		return fail("inverters", "at most one inverter can be mangrid battery");
 
 	return 0;
 }

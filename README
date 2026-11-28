@@ -40,6 +40,18 @@ Per room, domoctopus publishes the temperature it uses (from the sensors
 of the room) on domoctopus/radiator_<room>/current_temperature, the HA
 climate entity reads it from there.
 
+mangrid power summary
+---------------------
+
+domoctopus/mangrid/power: grid_to_hub (from the SMA energy meter),
+battery_to_hub (the inverter with "mangrid": "battery"), solar_to_hub (all
+inverters with "mangrid": "solar", added up) and loads_from_hub (the sum),
+plus solar_per_phase and battery_per_phase ([L1, L2, L3]). Every inverter
+has "phases" in the configuration: a single phase inverter puts all its
+power on its phase, a three phase one (the si60 cluster) reports per
+phase itself. mangrid doesn't control anything yet (battery modes, solar
+limits): this is the data it will work from.
+
 Floor heating maintenance
 -------------------------
 

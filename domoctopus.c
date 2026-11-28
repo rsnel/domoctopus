@@ -396,6 +396,7 @@ typedef struct inverter_s {
         const char *right, *password; /* login of the web interface */
         const char *data_topic;
         const char *status_topic;
+	int phases;		/* PHASE_L1|PHASE_L2|PHASE_L3 */
 
 	struct timespec clock_realtime_coarse;
 
@@ -534,7 +535,9 @@ typedef struct data_s {
 
 	inverter_t *inverters;
 	int no_inverters;
-	inverter_t *solar, *battery;	/* for mangrid, may be NULL */
+	inverter_t **solar;		/* for mangrid: the solar inverters */
+	int no_solar;
+	inverter_t *battery;		/* for mangrid, may be NULL */
 
 	p1_data_t p1;
 } data_t;
@@ -1711,7 +1714,12 @@ static void setup_inverters(data_t *d) {
 		inv->io.last = &inv->io.first;
 		inv->io.down_since = monotonic_s();
 
-		if (ic->mangrid && !strcmp(ic->mangrid, "solar")) d->solar = inv;
+		inv->phases = ic->phases;
+		if (ic->mangrid && !strcmp(ic->mangrid, "solar")) {
+			if (!(d->solar = realloc(d->solar, (d->no_solar + 1)*sizeof(*d->solar))))
+				FATAL("out of memory");
+			d->solar[d->no_solar++] = inv;
+		}
 		if (ic->mangrid && !strcmp(ic->mangrid, "battery")) d->battery = inv;
 	}
 }
@@ -3396,21 +3404,40 @@ int mb_read_int32(modbus_t *mb, int32_t *out, int addr) {
 	return 0;
 }
 
+/* the power of inverter i (lock held) on the grid phases, added to
+ * per_phase[3]: a single phase inverter (its phase from the
+ * configuration) has all of it on that phase, whatever it calls its own
+ * output; a three phase one (or cluster) reports per phase itself; in
+ * between: evenly over its phases */
+static double add_per_phase(double per_phase[3], inverter_t *i) {
+	int n = !!(i->phases & PHASE_L1) + !!(i->phases & PHASE_L2) + !!(i->phases & PHASE_L3);
+
+	if (n == 3) {
+		per_phase[0] += i->l1.power;
+		per_phase[1] += i->l2.power;
+		per_phase[2] += i->l3.power;
+	} else for (int k = 0; k < 3; k++)
+		if (i->phases & (PHASE_L1<<k)) per_phase[k] += i->total_power/n;
+
+	return i->total_power;
+}
+
 void mangrid_manage(data_t *d, int reason) {
 	//time_t now = time(NULL);
-	double sb40_power = 0; // the inverters with mangrid solar and battery
-	double si60_power = 0;
+	double sb40_power = 0; // all mangrid solar inverters together
+	double si60_power = 0; // the mangrid battery inverter
 	double grid_power;
+	double solar_phase[3] = { 0, 0, 0 }, battery_phase[3] = { 0, 0, 0 };
 
-	if (d->solar) {
-		pthread_mutex_lock(&d->solar->mutex);
-		sb40_power = d->solar->total_power;
-		pthread_mutex_unlock(&d->solar->mutex);
+	for (int i = 0; i < d->no_solar; i++) {
+		pthread_mutex_lock(&d->solar[i]->mutex);
+		sb40_power += add_per_phase(solar_phase, d->solar[i]);
+		pthread_mutex_unlock(&d->solar[i]->mutex);
 	}
 
 	if (d->battery) {
 		pthread_mutex_lock(&d->battery->mutex);
-		si60_power = d->battery->total_power;
+		si60_power = add_per_phase(battery_phase, d->battery);
 		pthread_mutex_unlock(&d->battery->mutex);
 	}
 
@@ -3420,11 +3447,15 @@ void mangrid_manage(data_t *d, int reason) {
 
 	if (reason & 0x7e) VERBOSE("%d solar=%5.0lf si=%5.0lf grid=%5.0lf home=%5.0lf", reason, sb40_power, si60_power, grid_power, grid_power + si60_power + sb40_power);
 
-	mq_publishj(d->m, "domoctopus/mangrid/power", "{ s: f, s: f, s: f, s: f }", 
+	mq_publishj(d->m, "domoctopus/mangrid/power", "{ s: f, s: f, s: f, s: f, "
+			"s: [f, f, f], s: [f, f, f] }",
 			"loads_from_hub", grid_power + si60_power + sb40_power,
 			"solar_to_hub", sb40_power,
 			"battery_to_hub", si60_power,
-			"grid_to_hub", grid_power);
+			"grid_to_hub", grid_power,
+			// per phase L1, L2, L3
+			"solar_per_phase", solar_phase[0], solar_phase[1], solar_phase[2],
+			"battery_per_phase", battery_phase[0], battery_phase[1], battery_phase[2]);
 
 	//VERBOSE("now=%lu", now);
 	/*

@@ -110,6 +110,16 @@ static void test_good(const char *path) {
 			!strcmp(r->radiators[0]->relay.topic, "/dingtian/relay1234/in/r8") &&
 			!strcmp(r->radiators[0]->relay.active, "ON"), "douchekamer radiator on r8");
 
+	// inverters: phases, several solar inverters
+	int nsolar = 0, ph[4] = { 0 };
+	for (int i = 0; i < c.no_inverters; i++) {
+		if (c.inverters[i].mangrid && !strcmp(c.inverters[i].mangrid, "solar")) nsolar++;
+		ph[i] = c.inverters[i].phases;
+	}
+	CHECK(nsolar == 3, "three mangrid solar inverters (%d)", nsolar);
+	CHECK(ph[0] == PHASE_L2 && ph[1] == (PHASE_L1|PHASE_L2|PHASE_L3) && ph[2] == PHASE_L1 &&
+			ph[3] == PHASE_L3, "phases sb40 L2, si60 all, sb15left L1, sb15right L3");
+
 	// floor heating maintenance, defaults and the configured values
 	CHECK(c.maint_enabled && c.maint_interval == 7*86400 && c.maint_duration == 900 &&
 			c.maint_from == 10 && c.maint_to == 17, "floor_maintenance");
@@ -179,6 +189,14 @@ static void test_broken(void) {
 			"floor_maintenance: hours must be [from, to] with 0 <= from < to <= 24");
 	broken("maintenance duration", "\"duration\": 900", "\"duration\": 5",
 			"floor_maintenance: duration must be between 60 and 7200 (s)");
+	broken("phase", "\"phases\": [ \"L2\" ]", "\"phases\": [ \"L4\" ]",
+			"inverters.sb40: a phase is \"L1\", \"L2\" or \"L3\"");
+	broken("phase twice", "\"phases\": [ \"L2\" ]", "\"phases\": [ \"L2\", \"L2\" ]",
+			"inverters.sb40: phase L2 listed twice");
+	broken("no phases", ", \"phases\": [ \"L2\" ]", "",
+			"inverters.sb40");
+	broken("two batteries", "\"mangrid\": \"solar\", \"phases\": [ \"L2\" ]", "\"mangrid\": \"battery\", \"phases\": [ \"L2\" ]",
+			"at most one inverter can be mangrid battery");
 	broken("http port", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 0 }",
 			"http: port must be between 1 and 65535");
 	broken("http typo", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 8088, \"listn\": \"::\" }",
