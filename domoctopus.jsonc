@@ -71,15 +71,32 @@
 
 	// the heat source that everything hangs on
 	//
-	// supply temperature, as in the current code: min_supply_temp is
-	// enough for the floor heating; as soon as a radiator needs heat (its
-	// room is below its setpoint, or its TRV is fully open), the boiler
-	// gets max_supply_temp, the value set in HA (number max_heatingtemp)
+	// supply temperature: min_supply_temp is enough for the floor
+	// heating; radiators (a room below its setpoint, or a fully open TRV)
+	// get more, up to max_supply_temp, the value set in HA (number
+	// max_heatingtemp), see "supply"
 	"boiler": {
 		"data_topic": "ems-esp/boiler_data",		// tapwateractive, heatingpump, heatingtemp
 		"heatingtemp_topic": "ems-esp/boiler/heatingtemp",
 		"min_supply_temp": 45,				// floor heating
 		"max_supply_temp": 70,				// radiators; default, set from HA
+
+		// how the supply temperature is chosen (optional, default onoff):
+		// - "onoff": min_supply_temp, or max_supply_temp as soon as a
+		//   radiator needs heat
+		// - "deficit": from the radiator room (or fully open TRV) that is
+		//   furthest below its setpoint, linearly from min_supply_temp (at
+		//   its setpoint) to max_supply_temp (full_deficit degrees below
+		//   it); the thermostat is still pushed up by nudge, so it asks
+		//   for more and the boiler's cap (heatingtemp) sets the flow;
+		//   heatingtemp is a boiler setting, so it changes only by at least
+		//   min_change degrees (or to min/max), once per min_interval s
+		"supply": {
+			"control": "deficit",
+			"full_deficit": 2.0,
+			"min_change": 2,
+			"min_interval": 300
+		},
 
 		// the boiler only fires if the EMS thermostat asks for heat, domoctopus
 		// pushes its setpoint 2 degrees above/below the room temperature

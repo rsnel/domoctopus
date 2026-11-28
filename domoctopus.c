@@ -509,6 +509,10 @@ typedef struct data_s {
 	/* outcome of the last warmtevraag(), status page */
 	bool demand, hot;
 	double requested_heatingtemp;
+	const char *steering;		/* deficit control: room or TRV, or NULL */
+	double deficit;
+	double supply_target;		/* deficit control: 0 = none yet */
+	time_t supply_changed;		/* monotonic */
 	time_t warmtevraag_when;	/* monotonic, 0 = not yet */
 
 	time_t started;			/* monotonic */
@@ -783,10 +787,46 @@ static void maintenance_start(data_t *d, time_t now) {
 	}
 }
 
+/* deficit control: the supply temperature goes from min (no deficit)
+ * to max (full_deficit or more below the setpoint) linearly with the
+ * largest deficit of a radiator room (or fully open TRV); the
+ * thermostat is still pushed up by nudge, so it asks for more than
+ * this and the boiler's own cap (heatingtemp) decides the flow
+ *
+ * heatingtemp is a setting of the boiler, so it is only changed when
+ * the target moved min_change degrees (or reaches min or max) and at
+ * most once every min_interval seconds */
+static double supply_from_deficit(data_t *d, double deficit, time_t now) {
+	config_t *c = &d->cfg;
+	double lo = d->min_heatingtemp, hi = d->max_heatingtemp, f, t;
+
+	if (hi < lo) hi = lo;
+	f = deficit/c->full_deficit;
+	if (f < 0) f = 0;
+	if (f > 1) f = 1;
+	t = round(lo + f*(hi - lo));
+
+	// the HA value of max_heatingtemp may have moved below the target
+	if (d->supply_target > hi) d->supply_target = hi;
+
+	if (d->supply_target == 0 || (t != d->supply_target &&
+				(fabs(t - d->supply_target) >= c->supply_min_change ||
+				 t == lo || t == hi) &&
+				now - d->supply_changed >= c->supply_min_interval)) {
+		if (t != d->supply_target)
+			VERBOSE("supply %.0f -> %.0f, deficit %.2f", d->supply_target, t, deficit);
+		d->supply_target = t;
+		d->supply_changed = now;
+	}
+
+	return d->supply_target;
+}
+
 void warmtevraag(data_t *d) {
 	config_t *c = &d->cfg;
 	bool vraag = false, hot = false;
-	double requested_heatingtemp;
+	double requested_heatingtemp, deficit = 0;
+	const char *steering = NULL;
 	time_t now = monotonic_s();
 
 	for (int i = 0; i < c->no_rooms; i++) {
@@ -825,7 +865,13 @@ void warmtevraag(data_t *d) {
 				r->open = true;
 				vraag = true;
 				// radiators need the higher supply temperature
-				if (r->no_radiators) hot = true;
+				if (r->no_radiators) {
+					hot = true;
+					if (r->setpoint - r->temp > deficit) {
+						deficit = r->setpoint - r->temp;
+						steering = r->id;
+					}
+				}
 			} else {
 				for (int k = 0; k < r->no_radiators; k++)
 					if (r->radiators[k]->type == RADIATOR_VALVE)
@@ -845,14 +891,22 @@ void warmtevraag(data_t *d) {
 		if (r->valid && r->position == 100) {
 			vraag = true;
 			hot = true;
+			if (r->setpoint - r->temp > deficit) {
+				deficit = r->setpoint - r->temp;
+				steering = r->area;
+			}
 		}
 	}
 
-	requested_heatingtemp = hot ? d->max_heatingtemp : d->min_heatingtemp;
+	if (c->supply_control == SUPPLY_DEFICIT)
+		requested_heatingtemp = supply_from_deficit(d, deficit, now);
+	else requested_heatingtemp = hot ? d->max_heatingtemp : d->min_heatingtemp;
 	if (requested_heatingtemp > d->max_heatingtemp) requested_heatingtemp = d->max_heatingtemp;
 
 	d->demand = vraag;
 	d->hot = hot;
+	d->steering = steering;
+	d->deficit = deficit;
 	d->requested_heatingtemp = requested_heatingtemp;
 	d->warmtevraag_when = now;
 
@@ -5147,7 +5201,9 @@ static json_t *status_json(data_t *d) {
 	s = json_pack("{s: I, s: I}", "time", (json_int_t)time(NULL),
 			"uptime", (json_int_t)(now - d->started));
 
-	json_object_set_new(s, "heating", json_pack("{s: b, s: b, s: o, s: f, s: o, s: b, s: b, s: o}",
+	json_object_set_new(s, "heating", json_pack("{s: s, s: s?, s: f, s: b, s: b, s: o, s: f, s: o, s: b, s: b, s: o}",
+				"control", c->supply_control == SUPPLY_DEFICIT ? "deficit" : "onoff",
+				"steering", d->steering, "deficit", d->deficit,
 				"demand", d->demand, "hot", d->hot,
 				"requested_supply", number_or_null(d->warmtevraag_when, d->requested_heatingtemp),
 				"min_supply", d->min_heatingtemp,

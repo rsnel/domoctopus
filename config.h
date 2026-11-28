@@ -202,6 +202,8 @@ struct room_s {
 	int open;			/* asks for heat */
 };
 
+typedef enum supply_control_e { SUPPLY_ONOFF, SUPPLY_DEFICIT } supply_control_t;
+
 #define PHASE_L1	1
 #define PHASE_L2	2
 #define PHASE_L3	4
@@ -259,6 +261,14 @@ typedef struct config_s {
 	/* boiler and thermostat */
 	const char *boiler_topic, *heatingtemp_topic;
 	double min_supply_temp, max_supply_temp;
+	/* boiler.supply: how the supply temperature (heatingtemp, the
+	 * boiler's own cap on the flow temperature) is chosen; ONOFF:
+	 * min or max, DEFICIT: in between, from the radiator room that is
+	 * furthest below its setpoint */
+	supply_control_t supply_control;
+	double full_deficit;		/* degrees below setpoint for max */
+	double supply_min_change;	/* degrees */
+	int supply_min_interval;	/* s between changes */
 	const char *thermostat_topic, *thermostat_temperature,
 	      *thermostat_setpoint, *thermostat_setpoint_topic;
 	double nudge;

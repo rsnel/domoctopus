@@ -256,7 +256,10 @@ function renderTiles() {
 			h.demand ? (h.hot ? "radiators: high supply temperature" : "floor heating only") : ""),
 		tile("Requested supply", num(h.requested_supply, "°C", 0),
 			"min " + num(h.min_supply, "°C", 0) + ", max " + num(h.max_supply, "°C", 0) +
-			(h.max_supply_from_ha ? " (HA)" : " (config)")),
+			(h.max_supply_from_ha ? " (HA)" : " (config)") +
+			(h.control === "deficit" ? "<br>from deficit: " + (h.steering ?
+				esc(h.steering) + " " + num(h.deficit, "°C", 1) + " below setpoint" :
+				"no radiator room below setpoint") : "")),
 		tile("Boiler supply set", num(b.heatingtemp, "°C", 0), fresh(b.age, 600)),
 		tile("Boiler heats", onoff(h.pump_active_for_heating, "yes", "no", "heat"),
 			"heatingpump on, no tap water"),

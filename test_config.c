@@ -188,6 +188,12 @@ static void test_broken(void) {
 			"radiator radiator_badkamer has no sensor");
 	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
 			"boiler: min_supply_temp is above max_supply_temp");
+	broken("supply control", "\"control\": \"deficit\",", "\"control\": \"pid\",",
+			"boiler.supply: control must be \"onoff\" or \"deficit\"");
+	broken("full_deficit", "\"full_deficit\": 2.0,", "\"full_deficit\": 0,",
+			"boiler.supply: full_deficit must be between 0.1 and 10");
+	broken("supply typo", "\"min_change\": 2,", "\"min_chnage\": 2,",
+			"boiler.supply");
 	broken("default_setpoint", "\"default_setpoint\": 18,", "\"default_setpoint\": 40,",
 			"rooms.douchekamer: default_setpoint must be between 5 and 30");
 	broken("airco twice", "\"aircos\": [ \"airco_kelderhal\" ] } },\n\t\t\"logeerkamer\"",

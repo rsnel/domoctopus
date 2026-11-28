@@ -358,18 +358,52 @@ static int check_zone_ids(config_t *c) {
 	return 0;
 }
 
-static int parse_boiler(config_t *c, json_t *j) {
-	json_t *t;
+/* optional boiler.supply, without it: onoff */
+static int parse_supply(config_t *c, json_t *j) {
+	const char *control = "onoff";
 
-	if (unpack(j, "boiler", "{s: s, s: s, s: F, s: F, s: o}",
+	c->supply_control = SUPPLY_ONOFF;
+	c->full_deficit = 2.0;
+	c->supply_min_change = 2.0;
+	c->supply_min_interval = 300;
+
+	if (!j) return 0;
+
+	if (unpack(j, "boiler.supply", "{s?: s, s?: F, s?: F, s?: i}",
+				"control", &control,
+				"full_deficit", &c->full_deficit,
+				"min_change", &c->supply_min_change,
+				"min_interval", &c->supply_min_interval)) return -1;
+
+	if (!strcmp(control, "onoff")) c->supply_control = SUPPLY_ONOFF;
+	else if (!strcmp(control, "deficit")) c->supply_control = SUPPLY_DEFICIT;
+	else return fail("boiler.supply", "control must be \"onoff\" or \"deficit\"");
+
+	if (c->full_deficit < 0.1 || c->full_deficit > 10)
+		return fail("boiler.supply", "full_deficit must be between 0.1 and 10");
+	if (c->supply_min_change < 1 || c->supply_min_change > 20)
+		return fail("boiler.supply", "min_change must be between 1 and 20");
+	if (c->supply_min_interval < 0 || c->supply_min_interval > 3600)
+		return fail("boiler.supply", "min_interval must be between 0 and 3600");
+
+	return 0;
+}
+
+static int parse_boiler(config_t *c, json_t *j) {
+	json_t *t, *supply = NULL;
+
+	if (unpack(j, "boiler", "{s: s, s: s, s: F, s: F, s?: o, s: o}",
 				"data_topic", &c->boiler_topic,
 				"heatingtemp_topic", &c->heatingtemp_topic,
 				"min_supply_temp", &c->min_supply_temp,
 				"max_supply_temp", &c->max_supply_temp,
+				"supply", &supply,
 				"thermostat", &t)) return -1;
 
 	if (c->min_supply_temp > c->max_supply_temp)
 		return fail("boiler", "min_supply_temp is above max_supply_temp");
+
+	if (parse_supply(c, supply)) return -1;
 
 	return unpack(t, "boiler.thermostat", "{s: s, s: s, s: s, s: s, s: F}",
 			"data_topic", &c->thermostat_topic,

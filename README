@@ -52,6 +52,30 @@ power on its phase, a three phase one (the si60 cluster) reports per
 phase itself. mangrid doesn't control anything yet (battery modes, solar
 limits): this is the data it will work from.
 
+Supply temperature from the largest deficit
+-------------------------------------------
+
+The boiler only fires when the EMS thermostat asks for heat, so domoctopus
+pushes the thermostat setpoint nudge degrees above (or below) its own room
+temperature. What the boiler then supplies is capped by its heatingtemp,
+which domoctopus sets. With "supply": { "control": "onoff" } (the default)
+that is min_supply_temp, or max_supply_temp as soon as one radiator needs
+heat: the boiler hardly modulates.
+
+With "control": "deficit" the cap follows the radiator room (or fully
+open TRV) that is furthest below its setpoint: min_supply_temp at the
+setpoint, max_supply_temp at full_deficit degrees (default 2) below it,
+linear in between. heatingtemp is a setting of the boiler, so it changes
+only by at least min_change degrees (default 2, min and max are always
+reached) and at most once per min_interval seconds (default 300). Floor
+heating rooms don't steer, they have their own mixing valves. The status
+page shows which room steers and its deficit.
+
+This works with every thermostat, a Moduline 300 included (EMS-ESP sees it
+as an RC20, which has no writable min/max flow temperature or remote room
+temperature). The thermostat must ask for more than the cap: if the
+boiler's flow stays below heatingtemp, increase nudge.
+
 Floor heating maintenance
 -------------------------
 
