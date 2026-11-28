@@ -56,7 +56,40 @@ pthread_mutex_t interruptible_sleep_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t interruptible_sleep_cond = PTHREAD_COND_INITIALIZER;
 
 static volatile sig_atomic_t keep_running = 1;
-static volatile sig_atomic_t p1_debug = 0;
+
+/* verbose logging per subsystem, a switch in HA for each; without it
+ * only startup, state changes, warnings and errors are logged */
+typedef enum logsub_e {
+	LOG_HEATING, LOG_TRV, LOG_SENSORS, LOG_BOILER, LOG_MQTT, LOG_INVERTERS,
+	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_N
+} logsub_t;
+
+typedef struct logsub_s {
+	const char *id;			/* domoctopus/<id>_debug/... */
+	const char *name;		/* in HA: "<name> debug" */
+	const char *unique_id;		/* NULL: domoctopus_<id>_debug */
+	volatile sig_atomic_t on;
+	char state_topic[64], command_topic[64];
+} logsub_info_t;
+
+static logsub_info_t logsub[LOG_N] = {
+	[LOG_HEATING] = { "heating", "Heating" },
+	[LOG_TRV] = { "trv", "TRV" },
+	[LOG_SENSORS] = { "sensors", "Sensors" },
+	[LOG_BOILER] = { "boiler", "Boiler" },
+	[LOG_MQTT] = { "mqtt", "MQTT" },
+	[LOG_INVERTERS] = { "inverters", "Inverters" },
+	[LOG_MANGRID] = { "mangrid", "Mangrid" },
+	[LOG_DATABASE] = { "database", "Database" },
+	[LOG_P1] = { "p1", "P1", "p1_debug" },	/* the old switch */
+	[LOG_ARDUINO] = { "arduino", "Arduino" },
+};
+
+/* -v: all on, the switches in HA don't turn them off */
+static int logsub_forced = 0;
+
+#define SUBVERBOSE(sub, a, ...) do { \
+	if (logsub[sub].on) WHINE(a, ## __VA_ARGS__); } while (0)
 
 typedef struct common_value_info_s {
 	uint64_t expiry_ms;
@@ -577,7 +610,7 @@ void on_room_setpoint_state(data_t *d, json_t *j, const char *topic, void *priv)
 
 void on_room_setpoint_command(data_t *d, json_t *j, const char *topic, void *priv) {
 	room_t *r = priv;
-	VERBOSE("received command on %s", r->id);
+	SUBVERBOSE(LOG_HEATING, "received command on %s", r->id);
 	if (!(r->setpoint_valid = mq_unpackj(j, topic, "F", &r->setpoint))) return;
 
 	mq_publishj(d->m, r->setpoint_state, "{ s: f }", "setpoint", r->setpoint);
@@ -663,7 +696,7 @@ void force_radiator(data_t *d, int open, radiator_t *r, time_t now) {
 		if (r->backoff > RADIATOR_BACKOFF_MAX) r->backoff = RADIATOR_BACKOFF_MAX;
 	}
 
-	VERBOSE("radiator %s: preset %s -> %s", r->area, preset_str(r->preset),
+	SUBVERBOSE(LOG_TRV, "radiator %s: preset %s -> %s", r->area, preset_str(r->preset),
 			preset_str(want));
 	mq_publishj(d->m, r->set_topic, "{ s: s }", "preset", preset_str(want));
 	r->preset_sent = want;
@@ -825,7 +858,7 @@ static double supply_from_deficit(data_t *d, double deficit, time_t now) {
 				 t == lo || t == hi) &&
 				now - d->supply_changed >= c->supply_min_interval)) {
 		if (t != d->supply_target)
-			VERBOSE("supply %.0f -> %.0f, deficit %.2f", d->supply_target, t, deficit);
+			SUBVERBOSE(LOG_HEATING, "supply %.0f -> %.0f, deficit %.2f", d->supply_target, t, deficit);
 		d->supply_target = t;
 		d->supply_changed = now;
 	}
@@ -852,7 +885,7 @@ void warmtevraag(data_t *d) {
 		// otherwise HA shows no setpoint and the room is never heated
 		if (!r->setpoint_valid && d->mqtt_connected &&
 				now - d->mqtt_connected >= SETPOINT_GRACE) {
-			VERBOSE("room %s has no setpoint on %s, using %.1f", r->id,
+			SUBVERBOSE(LOG_HEATING, "room %s has no setpoint on %s, using %.1f", r->id,
 					r->setpoint_state, r->default_setpoint);
 			r->setpoint = r->default_setpoint;
 			r->setpoint_valid = 1;
@@ -874,7 +907,7 @@ void warmtevraag(data_t *d) {
 			r->heat_off = heat_off;
 		}
 
-		VERBOSE("room %s set %3.1f (%s) current %4.2f (%s), mode: %s", r->id, r->setpoint, r->setpoint_valid?"valid":"invalid", r->temp, r->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, r->mode));
+		SUBVERBOSE(LOG_HEATING, "room %s set %3.1f (%s) current %4.2f (%s), mode: %s", r->id, r->setpoint, r->setpoint_valid?"valid":"invalid", r->temp, r->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, r->mode));
 		if (r->heat_off) {
 			for (int k = 0; k < r->no_radiators; k++)
 				if (r->radiators[k]->type == RADIATOR_VALVE)
@@ -912,7 +945,7 @@ void warmtevraag(data_t *d) {
 	for (int i = 0; i < c->no_radiators; i++) {
 		radiator_t *r = &c->radiators[i];
 		if (r->type != RADIATOR_TRV) continue;
-		VERBOSE("radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f preset=%s (%s)", r->area, r->position, r->setpoint, r->temp, preset_str(r->preset), r->valid?"valid":"invalid");
+		SUBVERBOSE(LOG_TRV, "radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f preset=%s (%s)", r->area, r->position, r->setpoint, r->temp, preset_str(r->preset), r->valid?"valid":"invalid");
 		// its preset is forced off (below), the valve closes soon
 		if (r->room->heat_off) continue;
 		if (r->valid && r->position == 100) {
@@ -938,7 +971,7 @@ void warmtevraag(data_t *d) {
 	d->warmtevraag_when = now;
 
 	if (vraag) {
-		VERBOSE("warmtevraag on %3.1f d->temp, d->valid %d", d->temp, d->valid);
+		SUBVERBOSE(LOG_HEATING, "warmtevraag on %3.1f d->temp, d->valid %d", d->temp, d->valid);
 		mq_publishf(d->m, "domoctopus/warmtevraag/state", "true");
 		if (d->on && d->setpoint < d->temp + c->nudge/2 && d->valid)
 			mq_publishf(d->m, c->thermostat_setpoint_topic, "%3.1f",
@@ -1035,7 +1068,7 @@ void on_sensors(data_t *d, json_t *j, const char *topic, sensor_t **sensors, int
 					"channel", s->channel, "test", "no", "mod", "ASK",
 					"freq", 2400, "rssi", 0, "snr", s->linkquality, "noise", 0);
 
-		VERBOSE("temperature of %s (%s) is %4.2f", s->id, topic, s->temp);
+		SUBVERBOSE(LOG_SENSORS, "temperature of %s (%s) is %4.2f", s->id, topic, s->temp);
 	}
 }
 
@@ -1118,7 +1151,7 @@ void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
 		return;
 	}
 
-	VERBOSE("thermostat currtemp %3.1f, setpoint %3.1f", d->temp, d->setpoint);
+	SUBVERBOSE(LOG_BOILER, "thermostat currtemp %3.1f, setpoint %3.1f", d->temp, d->setpoint);
 }
 
 void on_room_init(data_t *d, void *priv) {
@@ -1150,14 +1183,23 @@ void on_room_init(data_t *d, void *priv) {
 			"temp_step", r->setpoint_step, "device", d->device);
 }
 
-void on_p1_debug_init(data_t *d, void *priv) {
-	mq_publishj(d->m, "homeassistant/switch/domoctopus_p1_debug/config",
-			"{ s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: i, s: O }",
-			"name", "P1 debug",
+void on_logsub_init(data_t *d, void *priv) {
+	logsub_info_t *l = priv;
+	char config[128], unique_id[64], name[64];
+
+	snprintf(config, sizeof(config), "homeassistant/switch/domoctopus_%s_debug/config", l->id);
+	snprintf(unique_id, sizeof(unique_id), "domoctopus_%s_debug", l->id);
+	snprintf(name, sizeof(name), "%s debug", l->name);
+
+	mq_publishj(d->m, config,
+			"{ s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: i, s: O }",
+			"name", name,
 			"availability_topic", "domoctopus/status",
-			"unique_id", "p1_debug",
-			"command_topic", "domoctopus/p1_debug/command",
-			"state_topic", "domoctopus/p1_debug/state",
+			"unique_id", l->unique_id ? l->unique_id : unique_id,
+			"entity_category", "config",
+			"icon", "mdi:text-box-search-outline",
+			"command_topic", l->command_topic,
+			"state_topic", l->state_topic,
 			"value_template", "{{value_json.state}}",
 			"payload_off", 0,
 			"payload_on", 1, "device", d->device);
@@ -1176,9 +1218,19 @@ void on_auto_init(data_t *d, void *priv) {
 			"payload_on", 1, "device", d->device);
 }
 
-void on_p1_debug_state(data_t *d, json_t *j, const char *topic, void *priv) {
-	mq_unpackj(j, topic, "{s: i}", "state", &p1_debug);
-	VERBOSE("retrieved state %d", p1_debug);
+static void logsub_set(data_t *d, logsub_info_t *l, int on) {
+	if (logsub_forced) on = 1;
+	if (!!on != !!l->on)
+		VERBOSE("verbose logging of %s %s", l->id, on ? "on" : "off");
+	l->on = !!on;
+}
+
+/* retained, once at startup */
+void on_logsub_state(data_t *d, json_t *j, const char *topic, void *priv) {
+	int on = 0;
+
+	if (!mq_unpackj(j, topic, "{s: i}", "state", &on)) return;
+	logsub_set(d, priv, on);
 }
 
 void on_auto_state(data_t *d, json_t *j, const char *topic, void *priv) {
@@ -1186,10 +1238,13 @@ void on_auto_state(data_t *d, json_t *j, const char *topic, void *priv) {
 	VERBOSE("retrieved state %d", d->on);
 }
 
-void on_p1_debug_command(data_t *d, json_t *j, const char *topic, void *priv) {
-	VERBOSE("on p1_debug command");
-	mq_unpackj(j, topic, "i", &p1_debug);
-	mq_publishj(d->m, "domoctopus/p1_debug/state", "{s: i}",  "state", p1_debug);
+void on_logsub_command(data_t *d, json_t *j, const char *topic, void *priv) {
+	logsub_info_t *l = priv;
+	int on;
+
+	if (!mq_unpackj(j, topic, "i", &on)) return;
+	logsub_set(d, l, on);
+	mq_publishj(d->m, l->state_topic, "{s: i}",  "state", (int)l->on);
 }
 
 void on_auto_command(data_t *d, json_t *j, const char *topic, void *priv) {
@@ -1435,7 +1490,7 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 	// setpoints that are still waiting are replaced, the inverter
 	// doesn't need to see values we already know are outdated
 	if ((c = find_modbus_cmd(io, v->regs[0], v->n))) {
-		VERBOSE("%s: replacing pending value(s) %s of register %d by %s",
+		SUBVERBOSE(LOG_INVERTERS, "%s: replacing pending value(s) %s of register %d by %s",
 				name, modbus_values_str(&c->v, old, sizeof(old)),
 				v->regs[0]->addr, modbus_values_str(v, new, sizeof(new)));
 	} else if ((c = calloc(1, sizeof(*c)))) {
@@ -1575,17 +1630,9 @@ data_t data = {
 
 topic_t topics_list[] = {
 	{
-		.elt.key = "domoctopus/p1_debug/state",
-		.handler = on_p1_debug_state,
-		.oneshot = 1
-	}, {
 		.elt.key = "domoctopus/auto/state",
 		.handler = on_auto_state,
 		.oneshot = 1
-	}, {
-		.elt.key = "domoctopus/p1_debug/command",
-		.handler = on_p1_debug_command,
-		.init = on_p1_debug_init
 	}, {
 		.elt.key = "domoctopus/auto/command",
 		.handler = on_auto_command,
@@ -1722,6 +1769,15 @@ typedef struct sensor_topic_s {
 
 static void add_config_topics(data_t *d) {
 	config_t *c = &d->cfg;
+
+	// a switch per subsystem for verbose logging
+	for (int i = 0; i < LOG_N; i++) {
+		logsub_info_t *l = &logsub[i];
+		snprintf(l->state_topic, sizeof(l->state_topic), "domoctopus/%s_debug/state", l->id);
+		snprintf(l->command_topic, sizeof(l->command_topic), "domoctopus/%s_debug/command", l->id);
+		add_topic(d, l->state_topic, l, on_logsub_state, NULL, NULL, 1);
+		add_topic(d, l->command_topic, l, on_logsub_command, NULL, on_logsub_init, 0);
+	}
 
 	// for the status page
 	for (int i = 0; i < c->no_boards; i++)
@@ -1887,7 +1943,7 @@ void on_message(struct mosquitto *m, void *arg, const struct mosquitto_message *
 			shashtbl_del_elt_bykey(&d->topics, msg->topic);
 			mosquitto_call(unsubscribe, d->m, NULL, msg->topic);
 		}
-	} else VERBOSE("got message in topic %s, no handler yet", msg->topic);
+	} else SUBVERBOSE(LOG_MQTT, "got message in topic %s, no handler yet", msg->topic);
 
 	pthread_mutex_unlock(&d->mutex);
 }
@@ -2195,7 +2251,7 @@ void send_packet(arduino_t *a) {
         assert(a->buffer_out_size < 251);
 
 #if 0
-	if (a->buffer_out_size == 0) VERBOSE("arduino > RESET");
+	if (a->buffer_out_size == 0) SUBVERBOSE(LOG_ARDUINO, "arduino > RESET");
 	else {
 		char *title;
 
@@ -2203,7 +2259,7 @@ void send_packet(arduino_t *a) {
 		else if (a->buffer_out[0] == 0x55) title = "arduino (O) >";
 		else BUG("impossible value of the first byte of the buffer");
 
-		if (a->buffer_out_size == 1) VERBOSE("%s PING", title);
+		if (a->buffer_out_size == 1) SUBVERBOSE(LOG_ARDUINO, "%s PING", title);
 		else verbose_buffer(title, a->buffer_out + 1, a->buffer_out_size - 1);
 	}
 #endif
@@ -2482,7 +2538,7 @@ void mysql_loop(data_t *d) {
 			//VERBOSE("do request: %s", c->query);
 			stmt_t *stmt = shashtbl_search_elt_bykey(&m->stmts, c->query);
 			if (!stmt) {
-				VERBOSE("stmt not found, make new: %s", c->query);
+				SUBVERBOSE(LOG_DATABASE, "stmt not found, make new: %s", c->query);
 				stmt = shashtbl_alloc_and_add_elt(&m->stmts, c->query);
 
 				if (!(stmt->stmt = mysql_stmt_init(m->mysql))) {
@@ -2548,7 +2604,7 @@ void mysql_loop(data_t *d) {
 					WARNING("data truncation occured");
 					goto end;
 				} else if (c->ret == MYSQL_NO_DATA) {
-					VERBOSE("query \"%s\" returned no data", c->query);
+					SUBVERBOSE(LOG_DATABASE, "query \"%s\" returned no data", c->query);
 				} else {
 					//VERBOSE("got data, check that there is no more data");
 					if (mysql_stmt_fetch(stmt->stmt) != MYSQL_NO_DATA) {
@@ -3559,7 +3615,7 @@ void mangrid_manage(data_t *d, int reason) {
 	grid_power = d->e.sum_pef.active_power_in.number - d->e.sum_pef.active_power_out.number;
 	pthread_mutex_unlock(&d->e.mutex);
 
-	if (reason & 0x7e) VERBOSE("%d solar=%5.0lf si=%5.0lf grid=%5.0lf home=%5.0lf", reason, sb40_power, si60_power, grid_power, grid_power + si60_power + sb40_power);
+	if (reason & 0x7e) SUBVERBOSE(LOG_MANGRID, "%d solar=%5.0lf si=%5.0lf grid=%5.0lf home=%5.0lf", reason, sb40_power, si60_power, grid_power, grid_power + si60_power + sb40_power);
 
 	mq_publishj(d->m, "domoctopus/mangrid/power", "{ s: f, s: f, s: f, s: f, "
 			"s: [f, f, f], s: [f, f, f] }",
@@ -3576,16 +3632,16 @@ void mangrid_manage(data_t *d, int reason) {
 	MYSQL_RES *res = do_mysql_query(d, "SELECT * FROM btw");
 	if (!res) WARNING("no result from query");
 	if (res) {
-		VERBOSE("fields %u", mysql_num_fields(res));
-		VERBOSE("rows %llu", mysql_num_rows(res));
+		SUBVERBOSE(LOG_MANGRID, "fields %u", mysql_num_fields(res));
+		SUBVERBOSE(LOG_MANGRID, "rows %llu", mysql_num_rows(res));
 		MYSQL_FIELD *fields = mysql_fetch_fields(res);
 		for (int i = 0; i < mysql_num_fields(res); i++) {
-			VERBOSE("name=%s", fields[i].name);
+			SUBVERBOSE(LOG_MANGRID, "name=%s", fields[i].name);
 		}
 		MYSQL_ROW row;
 		while ((row = mysql_fetch_row(res))) {
 			for (int i = 0; i < mysql_num_fields(res); i++) {
-                        	VERBOSE("%s", row[i]);
+                        	SUBVERBOSE(LOG_MANGRID, "%s", row[i]);
 			}
 		}
 
@@ -3683,7 +3739,7 @@ static int modbus_io_write(inverter_t *i, modbus_cmd_t *c) {
 	if (modbus_write_registers(io->mb, reg->addr, n, regs) == n) {
 		for (int j = 0; j < c->v.n; j++) {
 			const mb_reg_t *r = c->v.regs[j];
-			VERBOSE("%s: register %d (%s) := %s %s", i->name, r->addr,
+			SUBVERBOSE(LOG_INVERTERS, "%s: register %d (%s) := %s %s", i->name, r->addr,
 					r->name, c->v.canon[j], r->unit);
 			snprintf(topic, sizeof(topic), MODBUS_STATE_FMT, i->name, r->addr);
 			mq_publishf(data.m, topic, "%s", c->v.canon[j]);
@@ -3888,7 +3944,7 @@ int get_source_id(data_t *d, char *source) {
 
 	do_mysql_query(d, &bind_result, "SELECT source_id FROM sources WHERE source_uid = ?", &bind_param);
 
-	VERBOSE("source_id query done %d %d", source_id, is_null);
+	SUBVERBOSE(LOG_DATABASE, "source_id query done %d %d", source_id, is_null);
 
 	if (source_id != 0) return source_id;
 
@@ -3914,10 +3970,10 @@ int get_unit_id(data_t *d, const char *unit) {
 
 	do_mysql_query(d, &bind_result, "SELECT unit_id FROM units WHERE unit = ?", &bind_param);
 
-	VERBOSE("unit_id query done %d", unit_id);
+	SUBVERBOSE(LOG_DATABASE, "unit_id query done %d", unit_id);
 
 	if (unit_id != 0) {
-		VERBOSE("unit_id of %s is %d", unit, unit_id);
+		SUBVERBOSE(LOG_DATABASE, "unit_id of %s is %d", unit, unit_id);
 		return unit_id;
 	}
 
@@ -3946,10 +4002,10 @@ int get_quantity_id(data_t *d, const char *quantity, int unit_id) {
 
 	do_mysql_query(d, &bind_result, "SELECT quantity_id FROM quantities WHERE quantity = ? AND unit_id = ?", bind_param);
 
-	VERBOSE("quantity_id query done %d", quantity_id);
+	SUBVERBOSE(LOG_DATABASE, "quantity_id query done %d", quantity_id);
 
 	if (quantity_id != 0) {
-		VERBOSE("quantity_id of %s and unit_id %d is %d", quantity, unit_id, quantity_id);
+		SUBVERBOSE(LOG_DATABASE, "quantity_id of %s and unit_id %d is %d", quantity, unit_id, quantity_id);
 		return quantity_id;
 	}
 
@@ -4046,7 +4102,7 @@ int get_aspect_id(data_t *d, int device_id, int source_id, int quantity_id, sign
 	int ret = do_mysql_query(d, bind_result, "SELECT aspect_id, aspect_exponent, aspect_expiry_ms FROM aspects WHERE device_id = ? AND source_id = ? AND quantity_id = ?", bind_param);
 	if (ret != 0) return 0;
 
-	VERBOSE("aspect_id query done %d", aspect_id);
+	SUBVERBOSE(LOG_DATABASE, "aspect_id query done %d", aspect_id);
 
 	if (check_expiry_ms != expiry_ms) WARNING("value of expiry_ms in database %lld differs from value in this program %lld", check_expiry_ms, expiry_ms);
 
@@ -4058,7 +4114,7 @@ int get_aspect_id(data_t *d, int device_id, int source_id, int quantity_id, sign
 
 	if (aspect_id < 0) return 0;
 
-	VERBOSE("inserted new aspect, aspect_id = %d", aspect_id);
+	SUBVERBOSE(LOG_DATABASE, "inserted new aspect, aspect_id = %d", aspect_id);
 
 	return aspect_id;
 }
@@ -4146,7 +4202,7 @@ int get_device_id(data_t *d, char *uid) {
 	int ret = do_mysql_query(d, &bind_result, "SELECT device_id FROM devices WHERE device_uid = ?", &bind_param);
 	if (ret != 0) return 0;
 
-	VERBOSE("device_id query done %d %d", device_id, is_null);
+	SUBVERBOSE(LOG_DATABASE, "device_id query done %d %d", device_id, is_null);
 
 	if (device_id != 0) return device_id;
 
@@ -4154,7 +4210,7 @@ int get_device_id(data_t *d, char *uid) {
 
 	if (device_id < 0) return 0;
 
-	VERBOSE("inserted new meter, device_id = %d", device_id);
+	SUBVERBOSE(LOG_DATABASE, "inserted new meter, device_id = %d", device_id);
 	return device_id;
 }
 
@@ -4171,13 +4227,13 @@ void store_value(data_t *d, value_info_t *v, uint64_t time_ms, int value) {
 		if (!(v->aspect_id = get_aspect_id(d, v->c->device_id, v->c->source_id, v->quantity_id, v->exponent, v->c->expiry_ms))) return;
 
 	if (v->info_ok == 0) {
-		VERBOSE("requesting last value info of %s", v->quantity);
+		SUBVERBOSE(LOG_DATABASE, "requesting last value info of %s", v->quantity);
 		v->info_ok = get_last_value_info(d, &v->info, v->aspect_id);
 
 		// get info about last measurement
-		if (v->info_ok == 1) VERBOSE("last value of %s, prev_value_id=%d, value_lastseen_ms=%ld value=%d %s", v->quantity, v->info.prev_value_id, v->info.value_lastseen_ms, v->info.value, v->unit);
+		if (v->info_ok == 1) SUBVERBOSE(LOG_DATABASE, "last value of %s, prev_value_id=%d, value_lastseen_ms=%ld value=%d %s", v->quantity, v->info.prev_value_id, v->info.value_lastseen_ms, v->info.value, v->unit);
 		else {
-			VERBOSE("failed to get info on last value of %s", v->quantity);
+			SUBVERBOSE(LOG_DATABASE, "failed to get info on last value of %s", v->quantity);
 			return;
 		}
 	}
@@ -4525,7 +4581,7 @@ start:
 	                                buf[buf_len+ret] = '\0';
 					ret = sscanf(&buf[buf_len + 1], "%04X", &crc);
                                 	if (ret == 1 && calc_crc16(buf, buf_len + 1) == crc) {
-						if (p1_debug) VERBOSE("%.*s", buf_len, buf);
+						SUBVERBOSE(LOG_P1, "%.*s", buf_len, buf);
 						buf_len = 0;
 						json_t *out2 = json_object();
 						if (!out2) {
@@ -5679,10 +5735,13 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 }
 
 static void usage(const char *argv0) {
-	fprintf(stderr, "usage: %s [-c config] [-t] [-q] [-h]\n"
+	fprintf(stderr, "usage: %s [-c config] [-t] [-q] [-v] [-h]\n"
 			"  -c  configuration file (default " CONFIG_DEFAULT_PATH ")\n"
 			"  -t  check the configuration file and exit\n"
 			"  -q  quiet, only print warnings and errors\n"
+			"  -v  verbose logging of all subsystems (heating, trv, sensors,\n"
+			"      boiler, mqtt, inverters, mangrid, database, p1, arduino),\n"
+			"      without it each has a switch \"<name> debug\" in HA\n"
 			"  -h  show this help\n", argv0);
 }
 
@@ -5706,7 +5765,7 @@ int main(int argc, char *argv[]) {
 	verbose_init(argv[0]);
 
 	int opt;
-	while ((opt = getopt(argc, argv, "c:tqh")) != -1) {
+	while ((opt = getopt(argc, argv, "c:tqvh")) != -1) {
 		switch (opt) {
 			case 'c':
 				config_path = optarg;
@@ -5717,6 +5776,10 @@ int main(int argc, char *argv[]) {
 			case 'q':
 				verbose = 0;
 				debug = 0;
+				break;
+			case 'v':
+				logsub_forced = 1;
+				for (int i = 0; i < LOG_N; i++) logsub[i].on = 1;
 				break;
 			case 'h':
 				usage(argv[0]);

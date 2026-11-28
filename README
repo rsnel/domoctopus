@@ -188,4 +188,28 @@ explained in the log. The connection status is on
 domoctopus/<inverter>/modbus_status.
 
 Options: -c <file> (configuration file), -t (check the configuration
-and exit), -q (quiet, only warnings and errors), -h (help)
+and exit), -q (quiet, only warnings and errors), -v (verbose logging of
+all subsystems, the switches below can't turn it off), -h (help)
+
+Logging
+-------
+
+By default the log only has startup and shutdown, state changes (a
+window opens, a TRV goes offline, an inverter connects, maintenance of
+the floor heating), warnings and errors; nothing periodic. Each
+subsystem has a switch in HA (in the configuration section of the
+domoctopus device) for its periodic lines:
+
+  Heating debug     rooms, setpoints, the supply temperature (warmtevraag)
+  TRV debug         radiator valve positions, presets sent
+  Sensors debug     every temperature reading
+  Boiler debug      thermostat temperature and setpoint
+  MQTT debug        messages on topics without a handler
+  Inverters debug   modbus writes and replaced pending writes
+  Mangrid debug     power balance and decisions
+  Database debug    prepared statements, id lookups, stored values
+  P1 debug          the raw P1 telegrams (the old switch, same entity)
+  Arduino debug     PING/RESET packets
+
+Topics: domoctopus/<name>_debug/command (0 or 1) and .../state
+(retained, {"state": 0|1}, read at startup).
