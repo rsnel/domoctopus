@@ -120,6 +120,14 @@ static void test_good(const char *path) {
 	CHECK(ph[0] == PHASE_L2 && ph[1] == (PHASE_L1|PHASE_L2|PHASE_L3) && ph[2] == PHASE_L1 &&
 			ph[3] == PHASE_L3, "phases sb40 L2, si60 all, sb15left L1, sb15right L3");
 
+	// heat price: outdoor sensors, boiler efficiency, FTXP25
+	CHECK(c.no_outdoor == 4 && !strcmp(c.outdoor[0]->id, "outside_kelderhal") &&
+			!strcmp(c.outdoor[3]->id, "outside_boiler"), "outdoor sensors");
+	CHECK(c.boiler_efficiency == 0.94, "boiler efficiency %.2f", c.boiler_efficiency);
+	int f25 = 0;
+	for (int i = 0; i < c.no_aircos; i++) if (c.aircos[i].ftxp25) f25++;
+	CHECK(f25 == 1 && c.aircos[4].ftxp25, "airco_omvormers is the only FTXP25");
+
 	// floor heating maintenance, defaults and the configured values
 	CHECK(c.maint_enabled && c.maint_interval == 7*86400 && c.maint_duration == 900 &&
 			c.maint_from == 10 && c.maint_to == 17, "floor_maintenance");
@@ -197,6 +205,12 @@ static void test_broken(void) {
 			"inverters.sb40");
 	broken("two batteries", "\"mangrid\": \"solar\", \"phases\": [ \"L2\" ]", "\"mangrid\": \"battery\", \"phases\": [ \"L2\" ]",
 			"at most one inverter can be mangrid battery");
+	broken("indoor", "\"indoor\": \"ftxp25\"", "\"indoor\": \"ftxp35\"",
+			"aircos.airco_omvormers: indoor must be \"ftxp20\" or \"ftxp25\"");
+	broken("outdoor sensor", "\"outside_boiler\" ]", "\"outside_garden\" ]",
+			"heat_price.outdoor_temperature: unknown sensor outside_garden");
+	broken("efficiency", "\"boiler_efficiency\": 0.94", "\"boiler_efficiency\": 9.4",
+			"heat_price.gas: boiler_efficiency must be a number between 0.5 and 1.1");
 	broken("http port", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 0 }",
 			"http: port must be between 1 and 65535");
 	broken("http typo", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 8088, \"listn\": \"::\" }",

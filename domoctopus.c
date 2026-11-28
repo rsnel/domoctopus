@@ -43,6 +43,7 @@
 #include "mq.h"
 #include "sma.h"
 #include "http.h"
+#include "cop.h"
 #include "codec.h"
 #include "modbus_regs.h"
 #include "config.h"
@@ -5452,6 +5453,54 @@ static json_t *get_prices(data_t *d) {
 	return json_incref(prices.json);
 }
 
+/* what turns the gas and electricity prices into prices of heat, now:
+ * the boiler efficiency and the COP of the aircos, for as many units as
+ * are heating now (at least one), each at HEAT_LOAD of its output, at the
+ * median of the fresh outdoor temperatures; the same COP for the whole
+ * chart, there is no weather forecast */
+#define HEAT_LOAD		0.5	/* maintaining the temperature */
+#define OUTDOOR_MAX_AGE		3600	/* s */
+
+static int cmp_double(const void *a, const void *b) {
+	double x = *(const double*)a, y = *(const double*)b;
+	return x < y ? -1 : x > y;
+}
+
+static json_t *heat_json(data_t *d) {
+	config_t *c = &d->cfg;
+	double t[16], t_out = 0, cop = 0;
+	int n = 0, n20 = 0, n25 = 0;
+	time_t now = monotonic_s();
+
+	pthread_mutex_lock(&d->mutex);
+	for (int i = 0; i < c->no_outdoor && n < 16; i++)
+		if (c->outdoor[i]->valid && now - c->outdoor[i]->when <= OUTDOOR_MAX_AGE)
+			t[n++] = c->outdoor[i]->temp;
+	for (int i = 0; i < c->no_aircos; i++) {
+		json_t *s = c->aircos[i].state;
+		const char *mode = json_string_value(json_object_get(s, "mode"));
+		if (!s || !json_is_true(json_object_get(s, "power")) || !mode ||
+				(strcasecmp(mode, "heat") && strcasecmp(mode, "H"))) continue;
+		if (c->aircos[i].ftxp25) n25++;
+		else n20++;
+	}
+	pthread_mutex_unlock(&d->mutex);
+
+	if (n) {
+		qsort(t, n, sizeof(*t), cmp_double);
+		t_out = n%2 ? t[n/2] : (t[n/2 - 1] + t[n/2])/2;
+		// nothing heats now: what one FTXP20 would do
+		cop = cop_5mxm90n(n20 + n25 ? n20 + n25 : 1, t_out, HEAT_LOAD, n25 > 0, NULL, NULL);
+	}
+
+	return json_pack("{s: f, s: o, s: o, s: i, s: i, s: f}",
+			"gas_efficiency", c->boiler_efficiency,
+			"cop", n ? json_real(round(1000*cop)/1000) : json_null(),
+			"t_out", n ? json_real(round(10*t_out)/10) : json_null(),
+			"heating_ftxp20", n20, "heating_ftxp25", n25,
+			"load", HEAT_LOAD);
+}
+
 static void http_handler(const char *path, http_response_t *r, void *priv) {
 	data_t *d = priv;
 
@@ -5467,6 +5516,7 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		// now: the clock of domoctopus, for the marker (the cached
 		// object is only used by this thread, so it may be changed)
 		json_object_set_new(p, "now", json_integer(time(NULL)));
+		json_object_set_new(p, "heat", heat_json(d));
 		text = json_dumps(p, JSON_COMPACT);
 		json_decref(p);
 

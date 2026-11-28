@@ -106,6 +106,15 @@ kWh/m3), dashed; the electricity prices set the time axis, the gas line
 is cut off there or stops where its prices end. /prices.json is that
 data, cached for 5 minutes.
 
+Below it "Price of heat": a kWh of heat from the gas boiler (gas price /
+boiler_efficiency, 0.94: the seasonal efficiency of the Nefit TrendLine
+II, upper calorific value) and from the aircos (buy price / COP), from
+0:00 until one of the two prices is not known. The COP comes from cop.c
+(a port of daikin_5mxm90n_cop.py, test_cop checks it against the Python
+values): the units that heat now (FTXP20/FTXP25 per airco: "indoor"), at
+50% of their output, at the median of heat_price.outdoor_temperature now;
+the same COP for the whole chart, there is no weather forecast.
+
 /status.json is the same as JSON. There is no login: let it listen on
 the LAN only ("listen": "192.168.1.1" for one address). Without the http
 section there is no web server; if the port is taken domoctopus warns

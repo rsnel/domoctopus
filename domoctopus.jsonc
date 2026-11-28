@@ -182,11 +182,14 @@
 	// "temp" in the state is then our own env, the unit's own sensor is
 	// "achome", that is what the airco sensors below read.
 	"aircos": {
+		// indoor: ftxp20 (default) or ftxp25, for the COP estimate of the
+		// 5MXM90N (cop.c); the four rooms have an FTXP20, the one near the
+		// inverters an FTXP25
 		"airco_kelderhal":      { "type": "faikin", "host": "kelder.daikin.iot.example.org", "mqtt_name": "kelder.daikin.iot" },
 		"airco_salon":          { "type": "faikin", "host": "salon.daikin.iot.example.org", "mqtt_name": "salon.daikin.iot" },
 		"airco_voorslaapkamer": { "type": "faikin", "host": "voorslaapkamer.daikin.iot.example.org", "mqtt_name": "voorslaapkamer.daikin.iot" },
 		"airco_sportkamer":     { "type": "faikin", "host": "sportkamer.daikin.iot.example.org", "mqtt_name": "sportkamer.daikin.iot" },
-		"airco_omvormers":      { "type": "faikin", "host": "omvormers.daikin.iot.example.org", "mqtt_name": "omvormers.daikin.iot" }
+		"airco_omvormers":      { "type": "faikin", "host": "omvormers.daikin.iot.example.org", "mqtt_name": "omvormers.daikin.iot", "indoor": "ftxp25" }
 	},
 
 	// defaults for every airco, overridable per airco
@@ -386,7 +389,10 @@
 			"align": 900, "offset": 5,
 			"fallback_price": 1.40,				// TODO EUR/m3
 			"kwh_per_m3": 9.77,				// upper calorific value, NL gas
-			"boiler_efficiency": 0.95
+							// Nefit TrendLine II HRC30 CW5: seasonal space heating
+				// efficiency (product fiche, upper calorific value); at
+				// 37/30 °C it is 99%, with radiators (70 °C) less
+				"boiler_efficiency": 0.94
 		},
 		"electricity": {
 			"source": "mysql",				// changes every quarter

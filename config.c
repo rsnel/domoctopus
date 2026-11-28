@@ -248,6 +248,39 @@ static airco_t *find_airco(config_t *c, const char *id) {
 
 /* only what the status page and the sensors need, the rest of an
  * airco (control, band, cop, ...) is checked in a later version */
+/* the parts of heat_price that are used already (the rest is checked
+ * in a later version): outdoor_temperature (sensors) and
+ * gas.boiler_efficiency */
+static int parse_heat_price(config_t *c, json_t *j) {
+	json_t *outdoor, *gas, *e;
+	size_t k;
+
+	c->boiler_efficiency = 0.94;	// Nefit TrendLine II, seasonal, upper value
+	if (!j) return 0;
+	if (!json_is_object(j)) return fail("heat_price", "must be an object");
+
+	if ((gas = json_object_get(j, "gas")) && json_object_get(gas, "boiler_efficiency")) {
+		e = json_object_get(gas, "boiler_efficiency");
+		if (!json_is_number(e) || json_number_value(e) < 0.5 || json_number_value(e) > 1.1)
+			return fail("heat_price.gas", "boiler_efficiency must be a number between 0.5 and 1.1");
+		c->boiler_efficiency = json_number_value(e);
+	}
+
+	if (!(outdoor = json_object_get(j, "outdoor_temperature"))) return 0;
+	if (!json_is_array(outdoor)) return fail("heat_price", "outdoor_temperature must be a list of sensors");
+	c->no_outdoor = json_array_size(outdoor);
+	c->outdoor = xcalloc(c->no_outdoor ? c->no_outdoor : 1, sizeof(*c->outdoor));
+	json_array_foreach(outdoor, k, e) {
+		const char *id = json_string_value(e);
+		for (int i = 0; id && i < c->no_sensors; i++)
+			if (!strcmp(c->sensors[i].id, id)) c->outdoor[k] = &c->sensors[i];
+		if (!c->outdoor[k]) return fail("heat_price.outdoor_temperature", "unknown sensor %s",
+				id ? id : "(not a string)");
+	}
+
+	return 0;
+}
+
 /* airco -> the rooms that list it */
 static void link_aircos(config_t *c) {
 	for (int i = 0; i < c->no_aircos; i++) {
@@ -278,9 +311,14 @@ static int parse_aircos(config_t *c, json_t *j) {
 		snprintf(where, sizeof(where), "aircos.%s", id);
 		if (check_id(where, id)) return -1;
 		airco->id = id;
-		if (json_unpack(a, "{s: s, s?: s, s: s}", "type", &airco->type,
-					"host", &airco->host, "mqtt_name", &airco->mqtt_name))
-			return fail(where, "needs type and mqtt_name (strings), and maybe host");
+		const char *indoor = "ftxp20";
+		if (json_unpack(a, "{s: s, s?: s, s: s, s?: s}", "type", &airco->type,
+					"host", &airco->host, "mqtt_name", &airco->mqtt_name,
+					"indoor", &indoor))
+			return fail(where, "needs type and mqtt_name (strings), and maybe host and indoor");
+		if (!strcmp(indoor, "ftxp25")) airco->ftxp25 = 1;
+		else if (strcmp(indoor, "ftxp20"))
+			return fail(where, "indoor must be \"ftxp20\" or \"ftxp25\"");
 		if (strcmp(airco->type, "faikin"))
 			return fail(where, "unknown type \"%s\", only faikin is supported", airco->type);
 		// Faikin publishes its state on state/<name>
@@ -708,7 +746,7 @@ int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
-	       *http = NULL, *maint = NULL;
+	       *http = NULL, *maint = NULL, *heat_price = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -765,7 +803,7 @@ int config_load(config_t *c, const char *path) {
 				"pumps", &pumps, "radiators", &radiators,
 				"sensors", &sensors, "rooms", &rooms,
 				"aircos", &aircos, "airco_defaults", &dummy,
-				"fans", &dummy, "heat_price", &dummy,
+				"fans", &dummy, "heat_price", &heat_price,
 				"http", &http, "floor_maintenance", &maint)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
@@ -817,6 +855,8 @@ int config_load(config_t *c, const char *path) {
 			parse_inverters(c, inverters, login)) return -1;
 
 	link_aircos(c);
+
+	if (parse_heat_price(c, heat_price)) return -1;
 
 	return 0;
 }

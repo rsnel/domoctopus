@@ -73,6 +73,7 @@ typedef struct airco_s {
 	const char *host;		/* its web interface */
 	const char *mqtt_name;
 	char *state_topic;		/* state/<mqtt_name> */
+	int ftxp25;			/* indoor unit FTXP25 (else FTXP20), for the COP */
 
 	/* the rooms it heats (or cools): every room that lists it in its
 	 * heat_sources; more than one if they are open to each other,
@@ -243,6 +244,13 @@ typedef struct config_s {
 	int maint_enabled;
 	int maint_interval, maint_duration;
 	int maint_from, maint_to;
+
+	/* heat price: the median of the fresh outdoor sensors goes into
+	 * the COP of the aircos; the boiler efficiency (upper calorific
+	 * value) turns the gas price into a price of heat */
+	sensor_t **outdoor;
+	int no_outdoor;
+	double boiler_efficiency;
 
 	/* status page, port 0: no web server */
 	const char *http_listen;	/* NULL: every address */
