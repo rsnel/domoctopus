@@ -15,6 +15,10 @@ status_html.c: status.html
 
 strenum_helper: strenum_helper.c strenum.c strenum.h verbose.c verbose.h
 
+# CAN frames from MQTT (canbus/<id>), not built by 'make all'
+cansniff: cansniff.c verbose.c verbose.h
+	$(CC) $(CFLAGS) -o $@ cansniff.c verbose.c -lmosquitto -ljansson -lpthread
+
 # unit tests for codec.c, needs none of the libraries of domoctopus
 test_codec: test_codec.c codec.c codec.h verbose.c verbose.h
 	$(CC) $(CFLAGS) -o $@ test_codec.c codec.c verbose.c -lpthread
@@ -48,7 +52,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper test_codec test_mbcmd test_config test_cop status_html.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop status_html.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep

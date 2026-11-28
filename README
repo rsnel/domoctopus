@@ -224,3 +224,31 @@ domoctopus device) for its periodic lines:
 
 Topics: domoctopus/<name>_debug/command (0 or 1) and .../state
 (retained, {"state": 0|1}, read at startup).
+
+cansniff
+--------
+
+A separate tool to look at CAN frames on MQTT, as published by the PC
+with the CANable on the cluster bus of the Sunny Islands:
+
+  canbus/031 {"data":"04241FEAC102E301","dlc":8,"extended":false,"rtr":false}
+
+  make cansniff
+  ./cansniff                      new ids and frames whose data changed,
+                                  changed bytes between [ ]
+  ./cansniff -w                   also as little endian 16 bit signed words
+  ./cansniff -f 1234 -f -77       where these values appear (8/16/32 bit,
+                                  little/big endian), e.g. after writing
+                                  40149 = 1234 and 40151 = Act
+  ./cansniff -q -s 10             only a table per id every 10 s: count,
+                                  rate, last data, which bytes change
+  ./cansniff -i 031,032 -x 070    only/not these ids
+
+Record and replay (the times make the rates right):
+
+  mosquitto_sub -F '%U %t %p' -t 'canbus/#' > can.log
+  ./cansniff -r can.log -f 1234
+
+-h, -p and -t select the broker and topic (default localhost, 1883,
+canbus/#). Ctrl-C prints the summary.
+
