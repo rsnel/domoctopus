@@ -478,11 +478,15 @@ function renderPrices() {
 		box.innerHTML = '<p class="muted">' + esc(P.error || "no prices in the database from today on") + '</p>';
 		return;
 	}
-	const rows = P.prices, now = P.now;
-	// a row lasts until the next one; the last one a quarter (or as long as the one before)
+	const rows = P.prices.slice(), now = P.now;
+	// a row lasts until the next one; the last row in the database is a
+	// sentinel without prices that only marks the end of the one before
+	let end = null;
+	if (rows.length > 1 && rows[rows.length-1][1] === null && rows[rows.length-1][2] === null)
+		end = rows.pop()[0];
 	const len = rows.length > 1 ? rows[rows.length-1][0] - rows[rows.length-2][0] : 900;
-	const t0 = P.day_start, t1 = rows[rows.length-1][0] + len;
-	const rowEnd = r => { const i = rows.indexOf(r); return i + 1 < rows.length ? rows[i+1][0] : r[0] + len; };
+	const t0 = P.day_start, t1 = end !== null ? end : rows[rows.length-1][0] + len;
+	const rowEnd = r => { const i = rows.indexOf(r); return i + 1 < rows.length ? rows[i+1][0] : t1; };
 	const vals = rows.flatMap(r => [r[1], r[2]]).filter(v => v !== null).map(v => v/1000);
 	let lo = Math.min(0, ...vals), hi = Math.max(...vals);
 	const step = niceStep(hi - lo || 1, 5);
@@ -518,7 +522,7 @@ function renderPrices() {
 	for (const [k, cls] of [[2, "sell"], [1, "buy"]]) {
 		let d = "", pen = false;
 		rows.forEach((r, i) => {
-			const end = i + 1 < rows.length ? rows[i+1][0] : r[0] + len;
+			const end = i + 1 < rows.length ? rows[i+1][0] : t1;
 			if (r[k] === null) { pen = false; return; }
 			const yy = y(r[k]/1000);
 			d += (pen ? "L" : "M") + x(r[0]) + " " + yy + "H" + x(end);
