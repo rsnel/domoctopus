@@ -16,8 +16,8 @@ status_html.c: status.html
 strenum_helper: strenum_helper.c strenum.c strenum.h verbose.c verbose.h
 
 # CAN frames from MQTT (canbus/<id>), not built by 'make all'
-cansniff: cansniff.c verbose.c verbose.h
-	$(CC) $(CFLAGS) -o $@ cansniff.c verbose.c -lmosquitto -ljansson -lpthread
+cansniff: cansniff.c candecode.c candecode.h verbose.c verbose.h
+	$(CC) $(CFLAGS) -o $@ cansniff.c candecode.c verbose.c -lmosquitto -ljansson -lpthread
 
 # unit tests for codec.c, needs none of the libraries of domoctopus
 test_codec: test_codec.c codec.c codec.h verbose.c verbose.h

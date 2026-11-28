@@ -243,6 +243,14 @@ with the CANable on the cluster bus of the Sunny Islands:
   ./cansniff -q -s 10             only a table per id every 10 s: count,
                                   rate, last data, which bytes change
   ./cansniff -i 031,032 -x 070    only/not these ids
+  ./cansniff -n                   no decoding
+
+What is known about the ids is in candecode.c (sender, name, decoder;
+a ? marks a guess): slaves have the node (1, 2) in the low digit, 0x300-
+0x30A is the Sunny Island to the battery and 0x351-0x381 the BMS (SMA
+battery protocol), 0x561 is the debug text (printed as whole lines),
+0x580+n/0x600+n are CANopen SDO transfers (always printed, decoded as
+read/write <index>:<sub> := value).
 
 Record and replay (the times make the rates right):
 

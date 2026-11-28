@@ -26,7 +26,9 @@
  *   mosquitto_sub -F '%U %t %p' -t 'canbus/#'            (with time)
  *
  * by default a frame is printed when its data differs from the previous
- * frame with the same id, with the bytes that changed between [ ] */
+ * frame with the same id, with the bytes that changed between [ ] and
+ * what candecode.c knows about it; SDO frames are always printed, the
+ * text on 0x561 as whole lines */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,18 +42,13 @@
 #include <mosquitto.h>
 #include <jansson.h>
 #include "verbose.h"
+#include "candecode.h"
 
 #define MAX_IDS		4096	/* standard ids and extended ids together */
 #define MAX_DISTINCT	256	/* distinct data values counted per id */
 #define MAX_FIND	16
 #define MAX_FILTER	64
 
-typedef struct frame_s {
-	uint32_t id;
-	int extended, rtr;
-	int dlc;
-	uint8_t data[8];
-} frame_t;
 
 /* everything we know about one id */
 typedef struct canid_s {
@@ -65,6 +62,10 @@ typedef struct canid_s {
 	int no_distinct;	/* MAX_DISTINCT + 1: more */
 	uint64_t distinct[MAX_DISTINCT];
 	uint8_t found;		/* bit per -f value found in the last frame */
+	can_info_t info;
+	char text[512];		/* CAN_TEXT: the line so far */
+	size_t text_len;
+	char last_line[512];
 } canid_t;
 
 static struct {
@@ -72,7 +73,7 @@ static struct {
 	int no_ids;
 
 	/* options */
-	int all, quiet, words, summary_interval;
+	int all, quiet, words, raw, summary_interval;
 	long long find[MAX_FIND];
 	int no_find;
 	uint32_t include[MAX_FILTER], exclude[MAX_FILTER];
@@ -184,7 +185,8 @@ static void find_values(canid_t *c, const frame_t *f, double t) {
 		found |= 1<<k;
 		if (c->found & 1<<k) continue;	// already reported
 
-		printf("%10.3f %-8s found %lld at%s:", t, id_str(f->id, f->extended), v, where);
+		printf("%10.3f %-5s %-8s found %lld at%s:", t, c->info.sender,
+				id_str(f->id, f->extended), v, where);
 		print_data(f->data, f->dlc, 0);
 		printf("\n");
 	}
@@ -203,29 +205,58 @@ static void add_distinct(canid_t *c, const frame_t *f) {
 }
 
 static void summary(void) {
-	printf("\n%-8s %8s %8s %3s  %-32s %-16s %s\n", "id", "frames", "Hz", "dlc",
-			"last data", "changing bytes", "distinct");
+	char dec[256];
+
+	printf("\n%-5s %-8s %8s %8s %3s  %-32s %-16s %8s  %s\n", "who", "id", "frames", "Hz",
+			"dlc", "last data", "changing bytes", "distinct", "decoded");
 	for (int i = 0; i < s.no_ids; i++) {
 		canid_t *c = &s.ids[i];
 		double span = c->last - c->first;
 		char mask[17] = "";
+		frame_t f = { .id = c->id, .extended = c->extended, .dlc = c->dlc };
 
 		for (int b = 0; b < 8; b++)
 			strcat(mask, b >= c->dlc ? "  " : c->changed & 1<<b ? "XX" : "..");
+		memcpy(f.data, c->data, sizeof(f.data));
 
-		printf("%-8s %8ld ", id_str(c->id, c->extended), c->count);
+		printf("%-5s %-8s %8ld ", c->info.sender, id_str(c->id, c->extended), c->count);
 		if (c->count > 1 && span > 0 && !s.untimed) printf("%8.2f ", (c->count - 1)/span);
 		else printf("%8s ", "-");
 		printf("%3d  ", c->dlc);
 		print_data(c->data, c->dlc, 0);
 		printf(" %-16s ", mask);
-		if (c->no_distinct > MAX_DISTINCT) printf(">%d\n", MAX_DISTINCT);
-		else printf("%d\n", c->no_distinct);
+		if (c->no_distinct > MAX_DISTINCT) printf("%8s", ">256");
+		else printf("%8d", c->no_distinct);
+		if (*c->info.name) printf("  %s", c->info.name);
+		if (s.raw);
+		else if (c->info.flags & CAN_TEXT) printf(", last line: %s", c->last_line);
+		else if (*can_decode(&f, dec, sizeof(dec)))
+			printf("%s%s", *c->info.name ? ": " : "  ", dec);
+		printf("\n");
 	}
 	printf("%ld frames, %d ids%s\n\n", s.frames, s.no_ids,
 			s.untimed ? " (no times in the input, no rates)" : "");
 	if (s.bad) printf("%ld messages not understood\n\n", s.bad);
 	fflush(stdout);
+}
+
+/* CAN_TEXT: collect the characters, print whole lines */
+static void text(canid_t *c, const frame_t *f, double t) {
+	for (int i = 0; i < f->dlc && f->data[i]; i++) {
+		int ch = f->data[i];
+
+		if (ch == '\r') continue;
+		if (ch != '\n' && c->text_len + 1 < sizeof(c->text)) {
+			c->text[c->text_len++] = isprint(ch) ? ch : '.';
+			continue;
+		}
+		c->text[c->text_len] = '\0';
+		strcpy(c->last_line, c->text);
+		if (!s.quiet) printf("%10.3f %-5s %-8s text: %s\n", t, c->info.sender,
+				id_str(f->id, f->extended), c->text);
+		c->text_len = 0;
+		if (ch != '\n') c->text[c->text_len++] = ch;	// line too long
+	}
 }
 
 static void frame(const frame_t *f, double when) {
@@ -250,16 +281,31 @@ static void frame(const frame_t *f, double when) {
 			if (i < f->dlc && (i >= c->dlc || c->data[i] != f->data[i]))
 				mask |= 1<<i;
 		c->changed |= mask;
-	} else c->first = t;
+	} else {
+		c->first = t;
+		can_info(f, &c->info);
+	}
 
-	// print new ids and changes (-a: everything)
-	if (!s.quiet && (s.all || !c->count || mask || f->dlc != c->dlc)) {
-		printf("%10.3f %-8s ", t, id_str(f->id, f->extended));
+	if (!s.raw && c->info.flags & CAN_TEXT && !f->rtr) text(c, f, t);
+
+	// print new ids and changes (-a: everything), events always, text
+	// frames only with -a or -n
+	if (!s.quiet && (s.all || ((!c->count || mask || f->dlc != c->dlc ||
+				c->info.flags & CAN_EVENT) &&
+				(s.raw || !(c->info.flags & CAN_TEXT))))) {
+		char dec[256];
+
+		printf("%10.3f %-5s %-8s ", t, c->info.sender, id_str(f->id, f->extended));
 		if (c->count) printf("%+8.3f ", t - c->last);
 		else printf("%8s ", "new");
 		if (f->rtr) printf("RTR dlc %d", f->dlc);
 		else print_data(f->data, f->dlc, mask);
 		if (s.words && !f->rtr) print_words(f->data, f->dlc);
+		if (!s.raw) {
+			if (*c->info.name) printf("  %s", c->info.name);
+			if (*can_decode(f, dec, sizeof(dec)))
+				printf("%s%s", *c->info.name ? ": " : "  ", dec);
+		}
 		printf("\n");
 	}
 
@@ -433,6 +479,7 @@ static void usage(const char *argv0) {
 			"  -a         print every frame (default: new ids and changed data)\n"
 			"  -q         don't print frames, only the summary\n"
 			"  -w         also show the data as little endian 16 bit signed words\n"
+			"  -n         no decoding (and the text frames as frames)\n"
 			"  -f value   report where value appears (8/16/32 bit, le/be), more -f allowed\n"
 			"  -i ids     only these ids (hex, comma separated)\n"
 			"  -x ids     not these ids (hex, comma separated)\n"
@@ -449,7 +496,7 @@ int main(int argc, char *argv[]) {
 	verbose_init(argv[0]);
 	verbose = 0;
 
-	while ((opt = getopt(argc, argv, "h:p:t:r:aqwf:i:x:s:v")) != -1) {
+	while ((opt = getopt(argc, argv, "h:p:t:r:aqwnf:i:x:s:v")) != -1) {
 		switch (opt) {
 			case 'h': host = optarg; break;
 			case 'p': port = atoi(optarg); break;
@@ -458,6 +505,7 @@ int main(int argc, char *argv[]) {
 			case 'a': s.all = 1; break;
 			case 'q': s.quiet = 1; break;
 			case 'w': s.words = 1; break;
+			case 'n': s.raw = 1; break;
 			case 'f':
 				if (s.no_find == MAX_FIND) FATAL("at most %d values with -f", MAX_FIND);
 				s.find[s.no_find++] = strtoll(optarg, &end, 0);
