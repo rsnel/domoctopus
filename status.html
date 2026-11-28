@@ -55,6 +55,9 @@ h2 { font-size: 15px; margin: 26px 0 10px; text-transform: uppercase; letter-spa
 .pill.heat { background: var(--heat-bg); color: var(--heat); }
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
+.inhibit { color: var(--warn); font-size: 12px; margin: 3px 0; }
+.inhibit.soon { color: var(--muted); }
+tr.inhibited td:first-child { box-shadow: inset 3px 0 var(--warn); }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 600; font-size: 12px; }
@@ -300,9 +303,23 @@ function renderRooms() {
 		}).join(" · ");
 		let state;
 		if (!r.controlled) state = '<span class="muted">not controlled</span>';
-		else if (r.heat_off) state = pill("window open", "warn");
+		else if (r.heat_off) state = pill("inhibited", "warn");
 		else if (r.mode === "off") state = pill("off");
 		else state = onoff(r.open, "heating", "idle", "heat");
+		// why: the openings with heat_off that are open (long enough),
+		// and those that will inhibit the heating after open_delay
+		const name = o => o.type + " " + o.id.replace(/^(raam|deur|window|door)_/, "");
+		const stopping = (r.openings || []).filter(o => o.heat_off && o.open);
+		const now = stopping.filter(o => o["for"] >= r.open_delay), soon = stopping.filter(o => o["for"] < r.open_delay);
+		let why = "";
+		if (r.heat_off && now.length)
+			why = '<div class="inhibit">⚠ heating inhibited because ' + now.map(o => esc(name(o)) +
+				' is open (' + ago(o["for"]).replace(/ ago$/, "") + ')').join(" and ") + '</div>';
+		else if (r.heat_off)
+			why = '<div class="inhibit">⚠ heating inhibited because a window or door is open</div>';
+		if (r.controlled && soon.length)
+			why += '<div class="inhibit soon">' + soon.map(o => esc(name(o)) + ' is open, heating stops in ' +
+				Math.max(1, r.open_delay - o["for"]) + ' s').join("; ") + '</div>';
 		// door and window contacts; open but not yet open_delay: muted note
 		const openings = (r.openings || []).map(o => {
 			const t = o.type + " " + o.id.replace(/^(raam|deur|window|door)_/, "");
@@ -311,8 +328,9 @@ function renderRooms() {
 			return '<span class="pill ' + (o.open ? (o.heat_off ? "warn" : "on") : "") + '"' + title + '>' +
 				esc(t) + (o.open ? " open " + ago(o["for"]).replace(/ ago$/, "") : " closed") + '</span>';
 		});
-		if (openings.length) state += '<br>' + openings.join(" ");
-		return '<tr><td><b>' + esc(r.name || r.id) + '</b><br><span class="muted mono">' + esc(r.id) + '</span></td>' +
+		state += why;
+		if (openings.length) state += '<div>' + openings.join(" ") + '</div>';
+		return '<tr' + (r.heat_off ? ' class="inhibited"' : '') + '><td><b>' + esc(r.name || r.id) + '</b><br><span class="muted mono">' + esc(r.id) + '</span></td>' +
 			'<td class="num">' + num(r.temperature, "°C", 2) + '</td>' +
 			'<td class="num">' + num(r.setpoint, "°C") + '</td>' +
 			'<td>' + esc(r.mode) + '</td><td>' + state + '</td>' +
