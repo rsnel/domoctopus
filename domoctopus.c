@@ -5115,10 +5115,8 @@ static json_t *status_json(data_t *d) {
 		airco_t *ac = &c->aircos[i];
 		json_t *rooms = json_array();
 
-		for (int k = 0; k < c->no_rooms; k++)
-			for (int l = 0; l < c->rooms[k].no_aircos; l++)
-				if (c->rooms[k].aircos[l] == ac)
-					json_array_append_new(rooms, json_string(c->rooms[k].id));
+		for (int k = 0; k < ac->no_rooms; k++)
+			json_array_append_new(rooms, json_string(ac->rooms[k]->id));
 
 		json_array_append_new(a, json_pack("{s: s, s: s, s: s?, s: s, s: o, s: o, s: O?}",
 					"id", ac->id, "type", ac->type, "host", ac->host,

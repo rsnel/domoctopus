@@ -248,6 +248,18 @@ static airco_t *find_airco(config_t *c, const char *id) {
 
 /* only what the status page and the sensors need, the rest of an
  * airco (control, band, cop, ...) is checked in a later version */
+/* airco -> the rooms that list it */
+static void link_aircos(config_t *c) {
+	for (int i = 0; i < c->no_aircos; i++) {
+		airco_t *a = &c->aircos[i];
+
+		a->rooms = xcalloc(c->no_rooms ? c->no_rooms : 1, sizeof(*a->rooms));
+		for (int r = 0; r < c->no_rooms; r++)
+			for (int k = 0; k < c->rooms[r].no_aircos; k++)
+				if (c->rooms[r].aircos[k] == a) a->rooms[a->no_rooms++] = &c->rooms[r];
+	}
+}
+
 static int parse_aircos(config_t *c, json_t *j) {
 	const char *id;
 	json_t *a;
@@ -594,6 +606,9 @@ static int parse_rooms(config_t *c, json_t *j) {
 			json_array_foreach(raircos, k, e) {
 				airco_t *a = json_is_string(e) ? find_airco(c, json_string_value(e)) : NULL;
 				if (!a) return fail(hwhere, "unknown airco");
+				for (size_t l = 0; l < k; l++)
+					if (room->aircos[l] == a)
+						return fail(hwhere, "airco %s listed twice", a->id);
 				room->aircos[k] = a;
 			}
 		}
@@ -763,6 +778,8 @@ int config_load(config_t *c, const char *path) {
 			parse_sensors(c, sensors) ||
 			parse_rooms(c, rooms) ||
 			parse_inverters(c, inverters, login)) return -1;
+
+	link_aircos(c);
 
 	return 0;
 }

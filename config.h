@@ -74,6 +74,12 @@ typedef struct airco_s {
 	const char *mqtt_name;
 	char *state_topic;		/* state/<mqtt_name> */
 
+	/* the rooms it heats (or cools): every room that lists it in its
+	 * heat_sources; more than one if they are open to each other,
+	 * like the basement, it is then one heat source for all of them */
+	room_t **rooms;
+	int no_rooms;
+
 	/* state */
 	json_t *state;			/* last payload, NULL = none yet */
 	time_t heard;			/* monotonic */

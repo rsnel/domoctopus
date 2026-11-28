@@ -40,6 +40,17 @@ Per room, domoctopus publishes the temperature it uses (from the sensors
 of the room) on domoctopus/radiator_<room>/current_temperature, the HA
 climate entity reads it from there.
 
+Aircos serving more than one room
+---------------------------------
+
+An airco is a heat source of every room that lists it in its
+heat_sources; rooms that are open to each other can share one (the
+basement: airco_kelderhal heats kelderhal, recreatiekamer, logeerkamer and
+opslaghok). A room can have zones, radiators and aircos at the same
+time. The model keeps both directions (room->aircos and airco->rooms);
+the status page shows which rooms an airco serves. Aircos are not
+controlled yet.
+
 Status page
 -----------
 

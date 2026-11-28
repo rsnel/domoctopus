@@ -318,6 +318,9 @@
 			"sensors": [ { "sensor": "sensor_dakterraskeuken" } ],
 			"heat_sources": { "zones": [ "zone_dakterraskeuken" ] }
 		},
+		// the doors in the basement are usually open: airco_kelderhal
+		// heats kelderhal, recreatiekamer, logeerkamer and opslaghok (an
+		// airco can be a heat source of more than one room)
 		"kelderhal": {
 			"name": "Kelderhal",
 			"sensors": [ { "sensor": "airco_kelderhal_temp" } ],
@@ -338,9 +341,9 @@
 				"setpoint": 25
 			}
 		},
-		"recreatiekamer": { "name": "Recreatiekamer", "sensors": [ { "sensor": "sensor_recreatiekamer" } ], "heat_sources": { "zones": [ "zone_recreatiekamer" ] } },
-		"logeerkamer":     { "name": "Logeerkamer", "sensors": [ { "sensor": "sensor_logeerkamer" } ], "heat_sources": { "zones": [ "zone_logeerkamer" ] } },
-		"opslaghok":      { "name": "Opslaghok", "sensors": [ { "sensor": "sensor_opslaghok" } ], "heat_sources": { "zones": [ "zone_opslaghok" ] } },
+		"recreatiekamer": { "name": "Recreatiekamer", "sensors": [ { "sensor": "sensor_recreatiekamer" } ], "heat_sources": { "zones": [ "zone_recreatiekamer" ], "aircos": [ "airco_kelderhal" ] } },
+		"logeerkamer":     { "name": "Logeerkamer", "sensors": [ { "sensor": "sensor_logeerkamer" } ], "heat_sources": { "zones": [ "zone_logeerkamer" ], "aircos": [ "airco_kelderhal" ] } },
+		"opslaghok":      { "name": "Opslaghok", "sensors": [ { "sensor": "sensor_opslaghok" } ], "heat_sources": { "zones": [ "zone_opslaghok" ], "aircos": [ "airco_kelderhal" ] } },
 		"nerdkamer":      { "name": "Nerdkamer", "sensors": [ { "sensor": "sensor_nerdkamer" } ], "heat_sources": { "radiators": [ "radiator_nerdkamer" ] } },
 		"keuken":         { "name": "Keuken", "sensors": [ { "sensor": "sensor_keuken" } ], "heat_sources": { "radiators": [ "radiator_keuken" ] } }
 	},

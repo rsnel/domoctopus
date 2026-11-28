@@ -120,6 +120,19 @@ static void test_good(const char *path) {
 	for (int i = 0; i < c.no_rooms; i++) if (!strcmp(c.rooms[i].id, "salon")) r = &c.rooms[i];
 	CHECK(r && r->no_aircos == 1 && r->aircos[0] == &c.aircos[1], "airco of the salon");
 	CHECK(r && r->sensors[3].sensor->topic == c.aircos[1].state_topic, "airco sensor shares the topic");
+
+	// one airco for the basement rooms
+	airco_t *kh = NULL;
+	for (int i = 0; i < c.no_aircos; i++) if (!strcmp(c.aircos[i].id, "airco_kelderhal")) kh = &c.aircos[i];
+	int found = 0;
+	for (int i = 0; kh && i < kh->no_rooms; i++)
+		for (const char **n = (const char*[]){ "kelderhal", "recreatiekamer", "logeerkamer", "opslaghok", NULL }; *n; n++)
+			if (!strcmp(kh->rooms[i]->id, *n)) found++;
+	CHECK(kh && kh->no_rooms == 4 && found == 4, "airco_kelderhal serves 4 rooms (%d)", kh ? kh->no_rooms : -1);
+	CHECK(c.aircos[1].no_rooms == 1 && !strcmp(c.aircos[1].rooms[0]->id, "salon"), "airco_salon serves the salon");
+	r = NULL;
+	for (int i = 0; i < c.no_rooms; i++) if (!strcmp(c.rooms[i].id, "logeerkamer")) r = &c.rooms[i];
+	CHECK(r && r->no_zones == 1 && r->no_aircos == 1 && r->aircos[0] == kh, "logeerkamer: zone and airco");
 }
 
 static void test_broken(void) {
@@ -154,6 +167,9 @@ static void test_broken(void) {
 			"boiler: min_supply_temp is above max_supply_temp");
 	broken("default_setpoint", "\"default_setpoint\": 18,", "\"default_setpoint\": 40,",
 			"rooms.douchekamer: default_setpoint must be between 5 and 30");
+	broken("airco twice", "\"aircos\": [ \"airco_kelderhal\" ] } },\n\t\t\"logeerkamer\"",
+			"\"aircos\": [ \"airco_kelderhal\", \"airco_kelderhal\" ] } },\n\t\t\"logeerkamer\"",
+			"airco airco_kelderhal listed twice");
 	broken("http port", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 0 }",
 			"http: port must be between 1 and 65535");
 	broken("http typo", "\"http\": { \"port\": 8088 }", "\"http\": { \"port\": 8088, \"listn\": \"::\" }",
