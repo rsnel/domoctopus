@@ -98,7 +98,9 @@ static int dec_010(const frame_t *f, char *buf, size_t size) {
 /* 0x070: bytes 6-7 follow the effective setpoint (33120, after 40151 =
  * Act), with a ramp of a few seconds, half the total: 1203 W ->
  * 598..600, 903 W -> 448 (test2, test3), 13800 W -> 6828, charging
- * -6939 (October); it stays in idle; byte 4 alternates 0x14/0x15 */
+ * -6939 (October), -9000 W -> -4489 (test4); it stays in idle; in
+ * ZERO (40151 = Ina) the master's own controller sends its output here,
+ * e.g. +190 for the house load; byte 4 alternates 0x14/0x15 */
 static int dec_070(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "%d, %d W total? (+: discharging), byte 4 0x%02X",
 			s16(f, 6), 2*s16(f, 6), f->data[4]);
@@ -111,11 +113,12 @@ static int dec_03n(const frame_t *f, char *buf, size_t size) {
 			s16(f, 2), s16(f, 4), s16(f, 6));
 }
 
-/* 0x1Dn: -380 W while the cluster delivered 1203 W, 22 W idle; the second
+/* 0x1Dn: -380 W while the cluster delivered 1203 W, +2983 W charging at
+ * 9000 W (test4), 22 W idle; the second
  * value went from about -213 to 0 at the same time (not Q in VAr: at
  * 0.14 A idle S is only about 30 VA) */
 static int dec_pq(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "P=%d W?, %d", s32(f, 0), s32(f, 4));
+	return snprintf(buf, size, "P=%d W? (+: charging), %d", s32(f, 0), s32(f, 4));
 }
 
 /* 0x20n: the first value is V*I of 0x18n/0x1Bn (459 at 230 V, 2.0 A;
@@ -129,7 +132,7 @@ static int dec_20n(const frame_t *f, char *buf, size_t size) {
  * 279 W, about 4840 at 4600 W (October, ~95 %), -5 idle: DC power,
  * positive discharging */
 static int dec_04n(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "P_dc=%d W?, %d %d %d", s16(f, 0), s16(f, 2),
+	return snprintf(buf, size, "P_dc=%d W? (+: discharging), %d %d %d", s16(f, 0), s16(f, 2),
 			s16(f, 4), s16(f, 6));
 }
 
