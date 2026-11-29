@@ -22,8 +22,9 @@
  * - 0x0n0..0x110, low digit 0: master (guessed)
  * - 0x031..0x201, low digit 1 or 2: slave 1 or 2, the same layout each
  * - 0x300..0x30a: Sunny Island to the battery (SMA battery protocol)
- * - 0x351..0x381: BMS (SMA battery protocol, 0x37x/0x38x as Victron/
- *   Pylontech extensions)
+ * - 0x351..0x381: BMS, the Victron CAN-bus BMS protocol (verified against
+ *   a public checker that decodes "according to the Victron Energy
+ *   specifications" and the BYD reverse engineering, see below)
  * - 0x561: text (the debug output), 0x580+n/0x600+n: CANopen SDO, the
  *   master sets the date (2D67) and time (2D68) of the slaves with it
  *
@@ -164,7 +165,21 @@ static int dec_si_state(const frame_t *f, char *buf, size_t size) {
 			f->data[3], u16(f, 4), u16(f, 6)/10.0);
 }
 
-/* --- BMS --------------------------------------------------------------- */
+/* --- BMS: Victron CAN-bus BMS protocol --------------------------------- *
+ *
+ * verified (2026-11-29) against
+ * - gist.github.com/dirkjanfaber/4fdecc859b1dab1377cb096ad5bf06f5: 0x351,
+ *   0x355, 0x356 field layouts, mandatory 0x351/0x355/0x356/0x35A/0x35E/
+ *   0x35F, optional 0x370-0x381
+ * - github.com/dfch/BydCanProtocol: 0x35A bits, 0x35F, 0x360, 0x372-0x379
+ * and against the data:
+ * - 0x355 high res SOC is 0.01 % (2640 with SOC 26 %; the checker uses 1)
+ * - 0x356 current: negative is discharging (-24.3 A while the Sunny
+ *   Islands delivered 1203 W), the opposite of the Sunny Island's 0x305
+ * - 0x35F bytes 4-5 is the available capacity: 826 Ah at SOC 26.3 % of
+ *   3140 Ah (826), 653 at 21 % in October (659)
+ * - 0x35A: 2 bits per item, 10 ok (AA per byte), 01 active; bytes 0-3
+ *   alarms, 4-7 warnings */
 
 static int dec_limits(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "charge V=%.1f V, charge I=%.1f A, discharge I=%.1f A, "
@@ -178,7 +193,7 @@ static int dec_soc(const frame_t *f, char *buf, size_t size) {
 }
 
 static int dec_bms_bat(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "V=%.2f V, I=%.1f A, T=%.1f °C",
+	return snprintf(buf, size, "V=%.2f V, I=%.1f A (+: charging), T=%.1f °C",
 			s16(f, 0)/100.0, s16(f, 2)/10.0, s16(f, 4)/10.0);
 }
 
@@ -198,12 +213,12 @@ static int dec_alarms(const frame_t *f, char *buf, size_t size) {
 }
 
 static int dec_bat_info(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "type 0x%04x?, version 0x%04x?, capacity %u Ah?",
-			u16(f, 0), u16(f, 2), u16(f, 4));
+	return snprintf(buf, size, "product 0x%04X, firmware %u.%u, available %u Ah",
+			u16(f, 0), f->data[2], f->data[3], u16(f, 4));
 }
 
 static int dec_modules(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "modules ok %u, blocking charge %u, blocking discharge %u, offline %u",
+	return snprintf(buf, size, "online %u, %u %u, offline %u",
 			u16(f, 0), u16(f, 2), u16(f, 4), u16(f, 6));
 }
 
@@ -318,10 +333,10 @@ static const known_t known[] = {
 	{ 0x35A, 0x7FF, "BMS", "alarms", 0, dec_alarms },
 	{ 0x35E, 0x7FF, "BMS", "manufacturer", 0, ascii },
 	{ 0x35F, 0x7FF, "BMS", "battery info", 0, dec_bat_info },
-	{ 0x360, 0x7FF, "BMS?", NULL, 0, dec_4s16 },
+	{ 0x360, 0x7FF, "BMS", "always 0", 0, dec_4s16 },
 	{ 0x370, 0x7FF, "BMS", "name", 0, ascii },
-	{ 0x371, 0x7FF, "BMS", NULL, 0, dec_4s16 },
-	{ 0x372, 0x7FF, "BMS", "modules", 0, dec_modules },
+	{ 0x371, 0x7FF, "BMS", "name, part 2", 0, ascii },
+	{ 0x372, 0x7FF, "BMS", "batteries", 0, dec_modules },
 	{ 0x373, 0x7FF, "BMS", "cell extremes", 0, dec_cells },
 	{ 0x374, 0x7FF, "BMS", "lowest cell V", 0, ascii },
 	{ 0x375, 0x7FF, "BMS", "highest cell V", 0, ascii },
