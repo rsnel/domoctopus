@@ -54,10 +54,14 @@
 	// (domoctopus/mangrid/power) as solar (any number, added up) and which
 	// one as battery; phases: the grid phases it is connected to, one for
 	// a single phase inverter, all three for the si60 cluster (3 Sunny
-	// Islands that behave as one), for the per phase power and limits
+	// Islands that behave as one), for the per phase power and limits;
+	// canbus (si60 only): the MQTT prefix of a CAN bridge on the cluster
+	// bus (frames on <canbus>/<id>, JSON with "data" in hex), domoctopus
+	// then publishes the state of the cluster and its effective power
+	// reference on domoctopus/<name>/cluster (see README)
 	"inverters": {
 		"sb40":      { "model": "sb40", "url": "https://sb40.sma.example.org", "modbus_host": "sb40.sma.example.org", "mangrid": "solar", "phases": [ "L2" ] },
-		"si60":      { "model": "si60", "url": "http://si60.sma.example.org", "modbus_host": "si60.sma.example.org", "mangrid": "battery", "phases": [ "L1", "L2", "L3" ] },
+		"si60":      { "model": "si60", "url": "http://si60.sma.example.org", "modbus_host": "si60.sma.example.org", "mangrid": "battery", "phases": [ "L1", "L2", "L3" ], "canbus": "canbus" },
 		"sb15left":  { "model": "sb15", "url": "http://sb15links.sma.example.org", "modbus_host": "sb15links.sma.example.org", "mangrid": "solar", "phases": [ "L1" ] },
 		"sb15right": { "model": "sb15", "url": "http://sb15rechts.sma.example.org", "modbus_host": "sb15rechts.sma.example.org", "mangrid": "solar", "phases": [ "L3" ] }
 	},

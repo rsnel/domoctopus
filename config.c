@@ -790,16 +790,28 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 		inv->right = right;
 		inv->password = password;
 
-		if (unpack(v, where, "{s: s, s: s, s: o, s?: s, s?: i, s?: s, s?: s}",
+		if (unpack(v, where, "{s: s, s: s, s: o, s?: s, s?: i, s?: s, s?: s, s?: s}",
 					"model", &inv->model, "url", &inv->url, "phases", &phases,
 					"modbus_host", &inv->modbus_host,
 					"unit_id", &inv->unit_id,
 					"mangrid", &inv->mangrid,
-					"password", &inv->password)) return -1;
+					"password", &inv->password,
+					"canbus", &inv->canbus)) return -1;
 
 		if (strcmp(inv->model, "sb15") && strcmp(inv->model, "sb40") &&
 				strcmp(inv->model, "si60"))
 			return fail(where, "model must be sb15, sb40 or si60");
+
+		// the CAN bus of a Sunny Island cluster, through an MQTT bridge
+		// that publishes every frame on <canbus>/<id>
+		if (inv->canbus) {
+			size_t len = strlen(inv->canbus);
+			if (strcmp(inv->model, "si60"))
+				return fail(where, "canbus is only for the si60 (the cluster)");
+			if (!len || inv->canbus[len - 1] == '/' || strpbrk(inv->canbus, "+#"))
+				return fail(where, "canbus is a topic prefix like \"canbus\", "
+						"without a trailing / or wildcards");
+		}
 
 		// the grid phases it feeds: one for a single phase inverter,
 		// all three for a three phase one (or a cluster)

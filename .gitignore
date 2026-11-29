@@ -8,3 +8,4 @@ credentials.h
 cansniff
 test_cop
 *.new
+test_cluster

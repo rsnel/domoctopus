@@ -5,7 +5,7 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h status_html.c
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h status_html.c
 
 # the status page, compiled in
 status_html.c: status.html
@@ -26,6 +26,10 @@ test_codec: test_codec.c codec.c codec.h verbose.c verbose.h
 test_mbcmd: test_mbcmd.c mbcmd.c modbus_regs.c modbus_regs.h sma.c sma.h codec.h verbose.c verbose.h
 	$(CC) $(CFLAGS) -o $@ test_mbcmd.c mbcmd.c modbus_regs.c sma.c verbose.c -lpthread
 
+# cluster.c against frames from the CAN captures
+test_cluster: test_cluster.c cluster.c cluster.h
+	$(CC) $(CFLAGS) -o $@ test_cluster.c cluster.c
+
 # the COP estimate against the values of the Python model it was ported from
 test_cop: test_cop.c cop.c cop.h test_cop.ref
 	$(CC) $(CFLAGS) -o $@ test_cop.c cop.c -lm
@@ -34,11 +38,12 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 test_config: test_config.c config.c config.h verbose.c verbose.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c -ljansson -lpthread
 
-check: test_codec test_mbcmd test_config test_cop
+check: test_codec test_mbcmd test_config test_cop test_cluster
 	./test_cop
 	./test_codec
 	./test_mbcmd
 	./test_config domoctopus.jsonc
+	./test_cluster
 
 # check the installed configuration file
 checkconfig: domoctopus
@@ -52,7 +57,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop status_html.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster status_html.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep

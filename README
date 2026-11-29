@@ -206,6 +206,35 @@ Options: -c <file> (configuration file), -t (check the configuration
 and exit), -q (quiet, only warnings and errors), -v (verbose logging of
 all subsystems, the switches below can't turn it off), -h (help)
 
+State of the Sunny Island cluster from its CAN bus
+--------------------------------------------------
+
+The setpoint registers (40149, 40151, ...) are write only, and their
+readable companions (44425, 44427) answer NaN. The master of the
+cluster does tell its slaves what it does, on the CAN bus between them,
+100 times a second. With a CAN bridge that publishes every frame on
+MQTT (canbus/<id>, JSON {"data": "<hex>", ...}, as for cansniff) and
+"canbus": "canbus" at the si60 in the configuration, domoctopus
+publishes (retained) on domoctopus/si60/cluster:
+
+  {"state": "active", "phase": "on the grid", "energy_saving": false,
+   "power": 1236, "power_valid": true,
+   "frequency_setpoint": 49.840, "voltage_setpoint": 241.30}
+
+state: starting, standby or active (frame 0x010 byte 0); phase: inverters
+off, inverters on, voltage up (soft start done, relays open),
+synchronising, on the grid; power: the power reference of the cluster in
+W, + discharging (0x070, twice bytes 6-7): the effective setpoint after
+40151 = Act, ramping to a new 40149 in a few seconds, the master's own
+control otherwise; power_valid: active, on the grid and no energy
+saving, otherwise power is a leftover (energy saving keeps the last
+value); the frequency and voltage setpoints are what the master commands
+(see candecode.c). It is published when something changes (at most once
+a second, the frequency and voltage setpoints don't count) and once a
+minute; HA gets sensors for power and phase and a binary sensor for
+power_valid, unavailable after 3 minutes without an update. Changes of
+state, phase and energy saving are logged with Inverters debug.
+
 Logging
 -------
 
@@ -220,7 +249,8 @@ domoctopus device) for its periodic lines:
   Sensors debug     every temperature reading
   Boiler debug      thermostat temperature and setpoint
   MQTT debug        messages on topics without a handler
-  Inverters debug   modbus writes and replaced pending writes
+  Inverters debug   modbus writes and replaced pending writes, cluster
+                    state changes (CAN bus)
   Mangrid debug     power balance and decisions
   Database debug    prepared statements, id lookups, stored values
   P1 debug          the raw P1 telegrams (the old switch, same entity)

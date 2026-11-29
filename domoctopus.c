@@ -47,6 +47,7 @@
 #include "codec.h"
 #include "modbus_regs.h"
 #include "config.h"
+#include "cluster.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -482,6 +483,17 @@ typedef struct inverter_s {
 	sma_tag_t digital_input;
 
 	modbus_io_t io;
+
+	/* si60 with canbus: the state of the cluster from its CAN bus
+	 * (frames 0x010 and 0x070 on <canbus>/010 and <canbus>/070),
+	 * published on domoctopus/<name>/cluster; protected by data.mutex
+	 * (the MQTT handlers) */
+	char *can_cmd_topic, *can_ref_topic, *cluster_topic;
+	cluster_t cluster;
+	char cluster_last[256];		/* last published, without setpoints */
+	time_t cluster_published;	/* monotonic */
+	uint8_t cluster_logged[3];	/* state, bits, energy saving, logged */
+	int cluster_have_logged;
 } inverter_t;
 
 typedef struct p1_data_s {
@@ -1530,6 +1542,96 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 	pthread_mutex_unlock(&io->mutex);
 }
 
+/* Home Assistant entities for the cluster state, on every (re)connect */
+static void on_cluster_init(data_t *d, void *priv) {
+	inverter_t *inv = priv;
+	char config[128];
+
+	snprintf(config, sizeof(config), "homeassistant/sensor/%s_cluster_power/config", inv->name);
+	mq_publishj(d->m, config, "{ s: s+, s: s, s: s, s: s+, s: s, s: s, s: s, s: s, s: i, s: O }",
+			"name", inv->name, " cluster power reference",
+			"state_topic", inv->cluster_topic,
+			"availability_topic", "domoctopus/status",
+			"unique_id", inv->name, "_cluster_power",
+			"device_class", "power",
+			"state_class", "measurement",
+			"unit_of_measurement", "W",
+			"value_template", "{{ value_json.power }}",
+			"expire_after", 180,
+			"device", d->device);
+
+	snprintf(config, sizeof(config), "homeassistant/sensor/%s_cluster_phase/config", inv->name);
+	mq_publishj(d->m, config, "{ s: s+, s: s, s: s, s: s+, s: s, s: i, s: O }",
+			"name", inv->name, " cluster phase",
+			"state_topic", inv->cluster_topic,
+			"availability_topic", "domoctopus/status",
+			"unique_id", inv->name, "_cluster_phase",
+			"value_template", "{{ value_json.phase }}",
+			"expire_after", 180,
+			"device", d->device);
+
+	snprintf(config, sizeof(config), "homeassistant/binary_sensor/%s_cluster_power_valid/config",
+			inv->name);
+	mq_publishj(d->m, config, "{ s: s+, s: s, s: s, s: s+, s: s, s: i, s: O }",
+			"name", inv->name, " cluster power reference valid",
+			"state_topic", inv->cluster_topic,
+			"availability_topic", "domoctopus/status",
+			"unique_id", inv->name, "_cluster_power_valid",
+			"value_template", "{{ 'ON' if value_json.power_valid else 'OFF' }}",
+			"expire_after", 180,
+			"device", d->device);
+}
+
+/* a frame from the CAN bridge: <canbus>/<id> {"data": "<hex>", "dlc": 8,
+ * "extended": false, "rtr": false}; 0x010 and 0x070 come at 100 Hz,
+ * domoctopus/<name>/cluster is published when something changes (at
+ * most once a second, the power ramps in steps) and once a minute */
+static void on_canbus(data_t *d, json_t *j, const char *topic, void *priv) {
+	inverter_t *inv = priv;
+	const char *hex, *slash = strrchr(topic, '/');
+	int ext = 0, rtr = 0, len;
+	uint8_t data[8];
+	char now_state[256], full[320];
+	time_t now;
+
+	if (!mq_unpackj(j, topic, "{s: s, s?: b, s?: b}", "data", &hex,
+				"extended", &ext, "rtr", &rtr)) return;
+	if (ext || rtr) return;
+	if ((len = cluster_hex(hex, data, sizeof(data))) < 0) {
+		WARNING("%s: data \"%s\" is not hex (at most 8 bytes)", topic, hex);
+		return;
+	}
+	if (cluster_frame(&inv->cluster, strtoul(slash + 1, NULL, 16), data, len) < 0) {
+		WARNING("%s: frame of %d bytes, expected 8", topic, len);
+		return;
+	}
+
+	// state changes in the log (Inverters debug)
+	const uint8_t *cmd = inv->cluster.cmd;
+	if (inv->cluster.have_cmd && (!inv->cluster_have_logged ||
+				inv->cluster_logged[0] != cmd[0] ||
+				inv->cluster_logged[1] != (cmd[1]&0x03) ||
+				inv->cluster_logged[2] != cmd[6])) {
+		inv->cluster_logged[0] = cmd[0];
+		inv->cluster_logged[1] = cmd[1]&0x03;
+		inv->cluster_logged[2] = cmd[6];
+		inv->cluster_have_logged = 1;
+		if (cluster_json(&inv->cluster, 0, now_state, sizeof(now_state)) > 0)
+			SUBVERBOSE(LOG_INVERTERS, "%s: cluster %s", inv->name, now_state);
+	}
+
+	if (cluster_json(&inv->cluster, 0, now_state, sizeof(now_state)) <= 0 ||
+			cluster_json(&inv->cluster, 1, full, sizeof(full)) >= (int)sizeof(full))
+		return;
+	now = monotonic_s();
+	if ((strcmp(now_state, inv->cluster_last) && now - inv->cluster_published >= 1) ||
+			now - inv->cluster_published >= 60) {
+		mq_publishf(d->m, inv->cluster_topic, "%s", full);
+		snprintf(inv->cluster_last, sizeof(inv->cluster_last), "%s", now_state);
+		inv->cluster_published = now;
+	}
+}
+
 /* domoctopus/<name>/modbus/<register>, payload is the value in the
  * units of the SMA documentation (13800 for 13800 W) or a tag
  * (Act, 802 or Active); several values separated by spaces or ';' go
@@ -1874,6 +1976,14 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, key, inv, NULL, on_modbus_command, NULL, 0);
 	}
 
+	// the CAN bus of a Sunny Island cluster
+	for (int i = 0; i < d->no_inverters; i++) {
+		inverter_t *inv = &d->inverters[i];
+		if (!inv->cluster_topic) continue;
+		add_topic(d, inv->can_cmd_topic, inv, on_canbus, NULL, on_cluster_init, 0);
+		add_topic(d, inv->can_ref_topic, inv, on_canbus, NULL, NULL, 0);
+	}
+
 	// sensors, grouped by topic
 	shashtbl_init_simple(&d->sensor_topics, 5, 1);
 	for (int i = 0; i < c->no_sensors; i++) {
@@ -1919,6 +2029,11 @@ static void setup_inverters(data_t *d) {
 				asprintf((char**)&inv->status_topic, "domoctopus/%s/status", ic->name) == -1)
 			FATAL("out of memory");
 		pthread_mutex_init(&inv->mutex, NULL);
+
+		if (ic->canbus && (asprintf(&inv->can_cmd_topic, "%s/010", ic->canbus) == -1 ||
+				asprintf(&inv->can_ref_topic, "%s/070", ic->canbus) == -1 ||
+				asprintf(&inv->cluster_topic, "domoctopus/%s/cluster", ic->name) == -1))
+			FATAL("out of memory");
 
 		pthread_mutex_init(&inv->io.mutex, NULL);
 		pthread_cond_init(&inv->io.cond, NULL);

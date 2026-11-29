@@ -96,6 +96,8 @@ static void test_good(const char *path) {
 	CHECK(c.pumps[2].zones[1].disconnected && !c.pumps[2].zones[1].room, "loop8 disconnected");
 	CHECK(!strcmp(c.inverters[0].url, "https://sb40.sma.example.org"), "// in a string is not a comment");
 	CHECK(!strcmp(c.inverters[0].right, "istl"), "sma_login");
+	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
+			!strcmp(c.inverters[1].canbus, "canbus"), "canbus of the si60 only");
 
 	r = room(&c, "salon");
 	CHECK(r && r->no_sensors == 4 && r->no_radiators == 1 && r->max_age == 3600, "salon");
@@ -188,6 +190,13 @@ static void test_broken(void) {
 			"radiator radiator_badkamer has no sensor");
 	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
 			"boiler: min_supply_temp is above max_supply_temp");
+	broken("canbus on a single inverter", "\"mangrid\": \"solar\", \"phases\": [ \"L2\" ] }",
+			"\"mangrid\": \"solar\", \"phases\": [ \"L2\" ], \"canbus\": \"canbus\" }",
+			"inverters.sb40: canbus is only for the si60 (the cluster)");
+	broken("canbus with a slash", "\"canbus\": \"canbus\"", "\"canbus\": \"canbus/\"",
+			"inverters.si60: canbus is a topic prefix like \"canbus\", without a trailing / or wildcards");
+	broken("canbus wildcard", "\"canbus\": \"canbus\"", "\"canbus\": \"canbus/#\"",
+			"inverters.si60: canbus is a topic prefix like \"canbus\", without a trailing / or wildcards");
 	broken("opening type", "\"raam_links\": { \"type\": \"window\",", "\"raam_links\": { \"type\": \"skylight\",",
 			"rooms.voorslaapkamer.openings.raam_links: type must be window or door");
 	broken("opening topic twice", "\"zigbee2mqtt/voorslaapkamerraam rechts\"", "\"zigbee2mqtt/voorslaapkamerraam links\"",

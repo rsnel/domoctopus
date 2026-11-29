@@ -240,6 +240,7 @@ typedef struct inverter_config_s {
 	const char *mangrid;		/* "solar", "battery" or NULL */
 	int phases;			/* PHASE_L1|PHASE_L2|PHASE_L3 it is connected to */
 	const char *right, *password;	/* login of the web interface */
+	const char *canbus;		/* si60: MQTT prefix of the CAN bridge, or NULL */
 } inverter_config_t;
 
 typedef struct config_s {
