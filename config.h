@@ -241,7 +241,10 @@ typedef struct inverter_config_s {
 	int phases;			/* PHASE_L1|PHASE_L2|PHASE_L3 it is connected to */
 	const char *right, *password;	/* login of the web interface */
 	const char *canbus;		/* si60: MQTT prefix of the CAN bridge, or NULL */
+	double rated_power;		/* W at 100 % (sb40 4000, sb15 1500) */
 } inverter_config_t;
+
+typedef enum { SOLAR_MODE_OFF, SOLAR_MODE_DRY_RUN, SOLAR_MODE_ON } solar_mode_t;
 
 typedef struct config_s {
 	json_t *root;			/* all strings point into this */
@@ -311,6 +314,18 @@ typedef struct config_s {
 	int no_rooms;
 	inverter_config_t *inverters;
 	int no_inverters;
+
+	/* the main circuit breakers (fuse.c), the same on every phase */
+	double fuse_rated, fuse_ambient;
+
+	/* solar_control: the limits of the mangrid solar inverters from
+	 * the prices and the fuses (solar.c); dry_run: decide and publish,
+	 * don't write */
+	solar_mode_t solar_mode;
+	double solar_target;		/* W import to aim at without export */
+	double solar_margin;		/* fraction of the trip heat */
+	double solar_horizon;		/* s ahead for the fuse */
+	int solar_write_interval;	/* s, rewrite an unchanged limit */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

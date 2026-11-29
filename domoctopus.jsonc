@@ -66,6 +66,24 @@
 		"sb15right": { "model": "sb15", "url": "http://sb15rechts.sma.example.org", "modbus_host": "sb15rechts.sma.example.org", "mangrid": "solar", "phases": [ "L3" ] }
 	},
 
+	// the main circuit breakers, one per phase (C characteristic): a
+	// model of them (fuse.c) tells how much current may flow
+	"fuses": { "rated": 25, "ambient": 30 },	// A, °C in the meter cabinet
+
+	// what the inverters with "mangrid": "solar" may produce (register
+	// 41255, % of rated_power, default 4000 W for an sb40, 1500 W for an
+	// sb15), from the electricity price of the quarter (v_electricity_price):
+	// - buy >= 0, sell >= 0: never limited
+	// - buy >= 0, sell < 0: no export, the grid power summed over the
+	//   phases is kept at about 'target' W import
+	// - buy < 0, sell < 0: off, except on a phase that imports more than
+	//   its fuse allows (margin of the trip heat over 'horizon' s)
+	// - no price, or no fresh data of the energy meter: never limited
+	// mode: off (nothing), dry_run (decide and publish on
+	// domoctopus/mangrid/solar, don't write), on; an unchanged limit is
+	// written again every write_interval s
+	"solar_control": { "mode": "dry_run", "target": 50, "margin": 0.8, "horizon": 300, "write_interval": 20 },
+
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {

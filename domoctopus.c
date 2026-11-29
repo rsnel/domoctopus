@@ -48,6 +48,8 @@
 #include "modbus_regs.h"
 #include "config.h"
 #include "cluster.h"
+#include "fuse.h"
+#include "solar.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -315,6 +317,7 @@ typedef struct obis_phase_s {
 #define MANGRID_P1_OVERCURRENT_L1	0x10
 #define MANGRID_P1_OVERCURRENT_L2	0x20
 #define MANGRID_P1_OVERCURRENT_L3	0x40
+#define MANGRID_EMETER			0x80	/* new grid data (solar control) */
 
 typedef struct mangrid_s {
 	pthread_mutex_t mutex;
@@ -495,6 +498,13 @@ typedef struct inverter_s {
 	time_t cluster_heard;		/* monotonic, last frame */
 	uint8_t cluster_logged[3];	/* state, bits, energy saving, logged */
 	int cluster_have_logged;
+
+	/* solar control (mangrid thread only) */
+	double rated_power;		/* W at 100 % */
+	double solar_limit;		/* 0..1, decided */
+	double solar_written;		/* 0..1, last written, -1: never */
+	time_t solar_written_when;	/* monotonic */
+	int solar_warned;		/* no register 41255 */
 } inverter_t;
 
 typedef struct p1_data_s {
@@ -591,6 +601,16 @@ typedef struct data_s {
 	int no_solar;
 	inverter_t *battery;		/* for mangrid, may be NULL */
 
+	/* the main circuit breakers per phase, stepped by the emeter
+	 * thread with every datagram; protected by e.mutex */
+	fuse_t fuse[3];
+	double fuse_heard;		/* monotonic s (fraction), 0: never */
+
+	/* solar control: the last state as JSON, for the status page
+	 * (mangrid thread writes, http thread reads) */
+	pthread_mutex_t solar_mutex;
+	char *solar_json;
+
 	p1_data_t p1;
 } data_t;
 
@@ -657,6 +677,14 @@ static const char *preset_str(radiator_preset_t p) {
 		case PRESET_OTHER: return "other";
 		default: return "unknown";
 	}
+}
+
+static double monotonic_d(void) {
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+
+	return ts.tv_sec + ts.tv_nsec/1e9;
 }
 
 static time_t monotonic_s(void) {
@@ -1769,6 +1797,7 @@ data_t data = {
 	.max_heatingtemp_state = "domoctopus/max_heatingtemp/state",
 	.max_heatingtemp_valid = false,
 	.e.mutex = PTHREAD_MUTEX_INITIALIZER,
+	.solar_mutex = PTHREAD_MUTEX_INITIALIZER,
 	.e.timestamp = { 0, 0 },
 	.g = {
 		.mutex = PTHREAD_MUTEX_INITIALIZER,
@@ -2047,6 +2076,9 @@ static void setup_inverters(data_t *d) {
 		inv->io.down_since = monotonic_s();
 
 		inv->phases = ic->phases;
+		inv->rated_power = ic->rated_power;
+		inv->solar_limit = 1;
+		inv->solar_written = -1;
 		if (ic->mangrid && !strcmp(ic->mangrid, "solar")) {
 			if (!(d->solar = realloc(d->solar, (d->no_solar + 1)*sizeof(*d->solar))))
 				FATAL("out of memory");
@@ -3754,6 +3786,225 @@ static double add_per_phase(double per_phase[3], inverter_t *i) {
 	return i->total_power;
 }
 
+/* the fuses: after a restart we don't know what flowed, so as if the
+ * rated current flowed for a long time (pessimistic) */
+static void setup_fuses(data_t *d) {
+	for (int k = 0; k < 3; k++) {
+		fuse_params_t fp;
+		fuse_params_default(&fp, d->cfg.fuse_rated);
+		fp.ambient = d->cfg.fuse_ambient;
+		fuse_init(&d->fuse[k], &fp, d->cfg.fuse_rated);
+	}
+}
+
+/* the electricity prices of the coming hours, for the solar control;
+ * mangrid thread only */
+#define SOLAR_PRICES_MAX	200
+#define SOLAR_PRICES_REFRESH	300	/* s */
+#define SOLAR_PRICES_RETRY	60	/* s */
+
+static struct {
+	int n;
+	long long start[SOLAR_PRICES_MAX], buy[SOLAR_PRICES_MAX], sell[SOLAR_PRICES_MAX];
+	char valid[SOLAR_PRICES_MAX];
+	time_t fetched;			/* monotonic, 0: never */
+	int failed;
+} solar_prices;
+
+typedef struct solar_price_row_s {
+	long long start, buy, sell;
+	my_bool buy_null, sell_null;
+} solar_price_row_t;
+
+static void solar_price_row(void *priv) {
+	solar_price_row_t *r = priv;
+	int n = solar_prices.n;
+
+	if (n == SOLAR_PRICES_MAX) return;
+	solar_prices.start[n] = r->start;
+	solar_prices.buy[n] = r->buy;
+	solar_prices.sell[n] = r->sell;
+	solar_prices.valid[n] = !r->buy_null && !r->sell_null;
+	solar_prices.n++;
+}
+
+/* the prices (millicent/kWh) of the quarter that covers t; 0 if known */
+static int solar_price(data_t *d, time_t t, long long *buy, long long *sell) {
+	time_t now = monotonic_s();
+	int covered = 0;
+
+	for (int i = 0; i < solar_prices.n; i++)
+		if (solar_prices.start[i] <= t && t < solar_prices.start[i] + 900) covered = 1;
+
+	if (!solar_prices.fetched || now - solar_prices.fetched >=
+			(solar_prices.failed ? SOLAR_PRICES_RETRY : SOLAR_PRICES_REFRESH) ||
+			(!covered && now - solar_prices.fetched >= SOLAR_PRICES_RETRY)) {
+		long long from = t - 900;
+		solar_price_row_t r;
+		MYSQL_BIND param[1] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		};
+		MYSQL_BIND result[3] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.buy, .is_null = &r.buy_null },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.sell, .is_null = &r.sell_null },
+		};
+		int old_n = solar_prices.n;
+
+		solar_prices.n = 0;
+		if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
+					"CAST(sell AS SIGNED) FROM v_electricity_price "
+					"WHERE epex_start >= ? ORDER BY epex_start LIMIT 200",
+					param, solar_price_row, &r)) {
+			// keep what we had, it may still cover now
+			if (!solar_prices.failed) WARNING("solar control: unable to get the "
+					"electricity prices from the database");
+			solar_prices.n = old_n;
+			solar_prices.failed = 1;
+		} else solar_prices.failed = 0;
+		solar_prices.fetched = now;
+	}
+
+	for (int i = 0; i < solar_prices.n; i++)
+		if (solar_prices.start[i] <= t && t < solar_prices.start[i] + 900) {
+			if (!solar_prices.valid[i]) return -1;
+			*buy = solar_prices.buy[i];
+			*sell = solar_prices.sell[i];
+			return 0;
+		}
+
+	return -1;
+}
+
+/* write the limit of a solar inverter (41255, % FIX2); dry run: only
+ * remember it as written */
+static void solar_write(data_t *d, inverter_t *inv, double limit, time_t now) {
+	const mb_reg_t *reg = mb_find_reg(inv->io.model, 41255);
+	char payload[32], err[160];
+	mb_values_t v;
+
+	if (d->cfg.solar_mode == SOLAR_MODE_ON && !inv->io.connected) {
+		// an SB sleeps at night (no modbus): write as soon as it is
+		// back, without a warning every write_interval
+		inv->solar_written = -1;
+		return;
+	}
+	inv->solar_written = limit;
+	inv->solar_written_when = now;
+	if (d->cfg.solar_mode != SOLAR_MODE_ON) return;
+
+	if (!reg || reg->flags&MB_RO || !inv->io.host) {
+		if (!inv->solar_warned) WARNING("solar control: can't write the limit of %s "
+				"(no register 41255 or no modbus_host)", inv->name);
+		inv->solar_warned = 1;
+		return;
+	}
+	snprintf(payload, sizeof(payload), "%.2f", 100*limit);
+	if (mb_parse_values(inv->io.model, reg, payload, &v, err, sizeof(err))) {
+		WARNING("solar control: limit %s of %s refused: %s", payload, inv->name, err);
+		return;
+	}
+	queue_modbus_command(inv->name, &inv->io, &v, 0);
+}
+
+/* the limits of the solar inverters from the prices and the fuses; on
+ * every datagram of the energy meter (about once a second) */
+static void solar_manage(data_t *d) {
+	static solar_control_t sc;
+	static int sc_init;
+	static double last;
+	static solar_regime_t logged_regime = -1;
+	static time_t published;
+	static solar_regime_t published_regime = -1;
+	config_t *c = &d->cfg;
+	solar_input_t in = { .target = c->solar_target };
+	solar_inverter_t inv[d->no_solar > 0 ? d->no_solar : 1];
+	double now_d = monotonic_d(), load[3];
+	time_t now = monotonic_s(), t = time(NULL);
+	long long buy = 0, sell = 0;
+	int have_price;
+	char reason[384];
+
+	if (!sc_init) {
+		solar_control_init(&sc);
+		sc_init = 1;
+	}
+	in.dt = last ? now_d - last : 1;
+	if (in.dt > 5) in.dt = 5;
+	last = now_d;
+
+	have_price = !solar_price(d, t, &buy, &sell);
+	in.regime = solar_regime(have_price, buy, sell);
+
+	pthread_mutex_lock(&d->e.mutex);
+	in.meter_valid = d->fuse_heard && now_d - d->fuse_heard < 5;
+	const obis_phase_t *ph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
+	for (int k = 0; k < 3; k++) {
+		in.grid[k] = ph[k]->pef.active_power_in.number - ph[k]->pef.active_power_out.number;
+		in.current[k] = ph[k]->va.current.number;
+		in.voltage[k] = ph[k]->va.voltage.number;
+		in.allowed[k] = fuse_max_current(&d->fuse[k], c->solar_horizon, c->solar_margin);
+		load[k] = fuse_load(&d->fuse[k]);
+	}
+	pthread_mutex_unlock(&d->e.mutex);
+
+	for (int i = 0; i < d->no_solar; i++) {
+		inverter_t *v = d->solar[i];
+		pthread_mutex_lock(&v->mutex);
+		inv[i] = (solar_inverter_t){ .phases = v->phases, .rated = v->rated_power,
+			.power = v->total_power > 0 ? v->total_power : 0, .limit = v->solar_limit };
+		pthread_mutex_unlock(&v->mutex);
+	}
+
+	solar_control(&sc, &in, inv, d->no_solar, reason, sizeof(reason));
+
+	if (in.regime != logged_regime) {
+		VERBOSE("solar control (%s): %s", c->solar_mode == SOLAR_MODE_ON ? "on" : "dry run", reason);
+		logged_regime = in.regime;
+	} else SUBVERBOSE(LOG_MANGRID, "solar control: %s", reason);
+
+	json_t *limits = json_object();
+	for (int i = 0; i < d->no_solar; i++) {
+		inverter_t *v = d->solar[i];
+		v->solar_limit = inv[i].limit;
+		if (v->solar_written < 0 || fabs(inv[i].limit - v->solar_written) >= 0.005 ||
+				now - v->solar_written_when >= c->solar_write_interval)
+			solar_write(d, v, inv[i].limit, now);
+		json_object_set_new(limits, v->name, json_pack("{s: f, s: f, s: f}",
+					"limit", round(1000*inv[i].limit)/10,
+					"power", round(inv[i].power), "rated", v->rated_power));
+	}
+
+	for (int k = 0; k < 3; k++) if (!isfinite(load[k])) load[k] = 999.9;
+	json_t *j = json_pack("{s: s, s: s, s: o, s: o, s: s, s: [f, f, f], s: [f, f, f], s: [f, f, f], s: b, s: o}",
+			"mode", c->solar_mode == SOLAR_MODE_ON ? "on" : "dry_run",
+			"regime", solar_regime_name(in.regime),
+			"buy", have_price ? json_integer(buy) : json_null(),
+			"sell", have_price ? json_integer(sell) : json_null(),
+			"reason", reason,
+			"grid", round(in.grid[0]), round(in.grid[1]), round(in.grid[2]),
+			"fuse_load", round(1000*load[0])/10, round(1000*load[1])/10, round(1000*load[2])/10,
+			"fuse_allowed", round(10*in.allowed[0])/10, round(10*in.allowed[1])/10,
+			round(10*in.allowed[2])/10,
+			"meter_valid", in.meter_valid,
+			"inverters", limits);
+	char *text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
+	json_decref(j);
+	if (!text) return;
+
+	// MQTT at most every 5 s (and on a change of regime), the status
+	// page always has the latest
+	if (now - published >= 5 || in.regime != published_regime) {
+		mq_publishf(d->m, "domoctopus/mangrid/solar", "%s", text);
+		published = now;
+		published_regime = in.regime;
+	}
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->solar_json);
+	d->solar_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
 void mangrid_manage(data_t *d, int reason) {
 	//time_t now = time(NULL);
 	double sb40_power = 0; // all mangrid solar inverters together
@@ -3778,6 +4029,12 @@ void mangrid_manage(data_t *d, int reason) {
 	pthread_mutex_unlock(&d->e.mutex);
 
 	if (reason & 0x7e) SUBVERBOSE(LOG_MANGRID, "%d solar=%5.0lf si=%5.0lf grid=%5.0lf home=%5.0lf", reason, sb40_power, si60_power, grid_power, grid_power + si60_power + sb40_power);
+
+	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
+
+	// the power summary as before: on the interval and on overcurrent,
+	// not on every datagram of the energy meter
+	if (reason && !(reason & ~MANGRID_EMETER)) return;
 
 	mq_publishj(d->m, "domoctopus/mangrid/power", "{ s: f, s: f, s: f, s: f, "
 			"s: [f, f, f], s: [f, f, f] }",
@@ -4581,6 +4838,30 @@ start:
 			data.e.valid = 0;
 
 			analyze_buffer(buf, buf_len);
+
+			// the fuses heat with the currents of the phases
+			if (data.e.valid == 1) {
+				double now = monotonic_d(), dt = d->fuse_heard ? now - d->fuse_heard : 0;
+				if (dt > 5) dt = 5;	/* a gap: hold the last current, not longer */
+				const double cur[3] = { data.e.l1.va.current.number,
+					data.e.l2.va.current.number, data.e.l3.va.current.number };
+				for (int k = 0; k < 3; k++) if (fuse_step(&d->fuse[k], cur[k], dt)) {
+					// the model trips earlier than the real breaker, which
+					// obviously held: carry on from just below the trip
+					WARNING("fuse model of L%d says it trips (%.1f A), the real "
+							"breaker trips later; continuing as nearly tripped",
+							k + 1, cur[k]);
+					fuse_init(&d->fuse[k], &d->fuse[k].p,
+							0.95*d->fuse[k].p.k_trip*d->fuse[k].p.in);
+				}
+				d->fuse_heard = now;
+				if (d->cfg.solar_mode != SOLAR_MODE_OFF) {
+					pthread_mutex_lock(&d->g.mutex);
+					d->g.reason |= MANGRID_EMETER;
+					pthread_cond_signal(&d->g.cond);
+					pthread_mutex_unlock(&d->g.mutex);
+				}
+			}
 
 			check_overcurrent(d, (double[]){ data.e.l1.va.current.number,
 					data.e.l2.va.current.number,
@@ -5700,6 +5981,26 @@ static json_t *status_json(data_t *d) {
 	}
 	json_object_set_new(s, "clusters", a);
 
+	// the main fuses (model) and the solar control
+	a = json_array();
+	pthread_mutex_lock(&d->e.mutex);
+	for (int k = 0; k < 3; k++)
+	{
+		double load = fuse_load(&d->fuse[k]);
+		json_array_append_new(a, json_pack("{s: o, s: f, s: f, s: f}",
+					"load", number_or_null(isfinite(load), round(1000*load)/10),
+					"allowed_5min", round(10*fuse_max_current(&d->fuse[k], 300, 0.8))/10,
+					"allowed_1h", round(10*fuse_max_current(&d->fuse[k], 3600, 0.8))/10,
+					"rated", d->fuse[k].p.in));
+	}
+	pthread_mutex_unlock(&d->e.mutex);
+	json_object_set_new(s, "fuses", a);
+	pthread_mutex_lock(&d->solar_mutex);
+	json_object_set_new(s, "solar_control", d->solar_json ? json_loads(d->solar_json, 0, NULL) :
+			json_pack("{s: s}", "mode", d->cfg.solar_mode == SOLAR_MODE_OFF ? "off" :
+				d->cfg.solar_mode == SOLAR_MODE_ON ? "on" : "dry_run"));
+	pthread_mutex_unlock(&d->solar_mutex);
+
 	a = json_array();
 	for (int i = 0; i < c->no_boards; i++) {
 		board_t *b = &c->boards[i];
@@ -6037,6 +6338,8 @@ int main(int argc, char *argv[]) {
 	data.max_heatingtemp = data.cfg.max_supply_temp; // until HA tells us
 
 	setup_inverters(&data);
+
+	setup_fuses(&data);
 	if (!(inverter_threads = calloc(data.no_inverters + 1, sizeof(pthread_t))) ||
 			!(modbus_io = calloc(data.no_inverters + 1, sizeof(pthread_t))))
 		FATAL("out of memory");

@@ -133,6 +133,9 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   link quality, age, the rooms that use it
 - the aircos: everything the Faikin publishes on state/<name>, with a
   link to its own web interface
+- solar control: mode, regime, prices, why, the limit of each solar
+  inverter; the main fuses: load of the model, allowed current for 5
+  minutes and 1 hour
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
   state, phase, the frequency and voltage setpoints of the master, and
@@ -239,6 +242,54 @@ minute; HA gets sensors for power and phase and a binary sensor for
 power_valid, unavailable after 3 minutes without an update. Changes of
 state, phase and energy saving are logged with Inverters debug.
 
+Solar control from the prices and the fuses (solar.c)
+-----------------------------------------------------
+
+With "solar_control" in the configuration domoctopus decides, on every
+datagram of the SMA energy meter (about once a second), how far the
+inverters with "mangrid": "solar" may produce, and writes it to 41255
+(% of rated_power: 4000 W for an sb40, 1500 W for an sb15), by the price
+of the current quarter (v_electricity_price, cached, refreshed every 5
+minutes):
+
+  buy >= 0, sell >= 0   free: never limited (100 %)
+  buy >= 0, sell < 0    no export: one common limit for all inverters,
+                        integral control of the grid power summed over
+                        the three phases (the meter nets them) to about
+                        "target" W import (50); an inverter in the shade
+                        doesn't hold the others back
+  buy < 0, sell < 0     off (0 %), except peak shaving: on a phase whose
+                        load current (import plus what its solar makes
+                        now) is above what its fuse allows, the inverter
+                        of that phase makes the difference plus 100 W;
+                        the limit rises at once and falls by at most
+                        5 %/s
+  no price, no fresh    not limited (what the inverters do without
+  meter data (5 s)      domoctopus)
+
+"Allowed" is fuse_max_current() of the model of that phase's fuse
+("fuses": rated, ambient), stepped with every datagram of the meter:
+"margin" (0.8) of the trip heat over the next "horizon" (300) s. After a
+restart the models start hot (as after the rated current for a long
+time). Export overcurrent is not handled here: solar alone can't make
+enough current, the battery will have to be limited (later).
+
+mode: off (default, nothing), dry_run (decide, log on a change of
+regime, publish on domoctopus/mangrid/solar every 5 s and on the status
+page, write nothing), on (write). A changed limit (0.5 %) is written at
+once, an unchanged one every write_interval (20) s; an inverter without
+a modbus connection (an SB sleeps at night) is written as soon as it is
+back. Set 41193/41195 on the SBs (fallback values, timeout) so that
+they go back to 100 % if domoctopus stops writing.
+
+  domoctopus/mangrid/solar: {"mode": "dry_run", "regime": "off",
+    "buy": -500, "sell": -9000, "reason": "off, L2 32.0 A > 29.5 A
+    allowed: shave 675 W", "grid": [300, 7360, 300],
+    "fuse_load": [64, 92.1, 80], "fuse_allowed": [29.5, 12, 25],
+    "meter_valid": true, "inverters": {"sb40": {"limit": 16.9,
+    "power": 0, "rated": 4000}, ...}}
+
+Model of the main circuit breakers (fuse.c, fuse_sim)
 Model of the main circuit breakers (fuse.c, fuse_sim)
 ----------------------------------------------------
 

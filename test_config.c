@@ -96,6 +96,11 @@ static void test_good(const char *path) {
 	CHECK(c.pumps[2].zones[1].disconnected && !c.pumps[2].zones[1].room, "loop8 disconnected");
 	CHECK(!strcmp(c.inverters[0].url, "https://sb40.sma.example.org"), "// in a string is not a comment");
 	CHECK(!strcmp(c.inverters[0].right, "istl"), "sma_login");
+	CHECK(c.fuse_rated == 25 && c.fuse_ambient == 30, "fuses");
+	CHECK(c.solar_mode == SOLAR_MODE_DRY_RUN && c.solar_target == 50 && c.solar_margin == 0.8 &&
+			c.solar_horizon == 300 && c.solar_write_interval == 20, "solar_control");
+	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
+			c.inverters[1].rated_power == 6000, "rated_power by model");
 	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
 			!strcmp(c.inverters[1].canbus, "canbus"), "canbus of the si60 only");
 
@@ -190,6 +195,14 @@ static void test_broken(void) {
 			"radiator radiator_badkamer has no sensor");
 	broken("min above max", "\"min_supply_temp\": 45,", "\"min_supply_temp\": 75,",
 			"boiler: min_supply_temp is above max_supply_temp");
+	broken("solar mode", "\"mode\": \"dry_run\"", "\"mode\": \"maybe\"",
+			"solar_control: mode must be \"off\", \"dry_run\" or \"on\"");
+	broken("solar margin", "\"margin\": 0.8", "\"margin\": 1.5",
+			"solar_control: margin must be above 0 and at most 1");
+	broken("fuse rated", "\"rated\": 25", "\"rated\": 0",
+			"fuses: rated must be between 1 and 200 (A)");
+	broken("rated_power", "\"canbus\": \"canbus\" }", "\"canbus\": \"canbus\", \"rated_power\": 5 }",
+			"inverters.si60: rated_power must be between 100 and 100000 (W)");
 	broken("canbus on a single inverter", "\"mangrid\": \"solar\", \"phases\": [ \"L2\" ] }",
 			"\"mangrid\": \"solar\", \"phases\": [ \"L2\" ], \"canbus\": \"canbus\" }",
 			"inverters.sb40: canbus is only for the si60 (the cluster)");

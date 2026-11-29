@@ -763,6 +763,62 @@ static int parse_rooms(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* the main circuit breakers, one per phase (fuse.c) */
+static int parse_fuses(config_t *c, json_t *j) {
+	c->fuse_rated = 25;
+	c->fuse_ambient = 30;
+	if (!j) return 0;
+	if (unpack(j, "fuses", "{s?: F, s?: F}", "rated", &c->fuse_rated,
+				"ambient", &c->fuse_ambient)) return -1;
+	if (c->fuse_rated < 1 || c->fuse_rated > 200)
+		return fail("fuses", "rated must be between 1 and 200 (A)");
+	if (c->fuse_ambient < -20 || c->fuse_ambient > 80)
+		return fail("fuses", "ambient must be between -20 and 80 (°C)");
+	return 0;
+}
+
+/* what the solar inverters (mangrid "solar") may produce, from the
+ * prices and the fuses (solar.c) */
+static int parse_solar_control(config_t *c, json_t *j) {
+	const char *mode = "off";
+
+	c->solar_mode = SOLAR_MODE_OFF;
+	c->solar_target = 50;
+	c->solar_margin = 0.8;
+	c->solar_horizon = 300;
+	c->solar_write_interval = 20;
+	if (!j) return 0;
+	if (unpack(j, "solar_control", "{s?: s, s?: F, s?: F, s?: F, s?: i}", "mode", &mode,
+				"target", &c->solar_target, "margin", &c->solar_margin,
+				"horizon", &c->solar_horizon,
+				"write_interval", &c->solar_write_interval)) return -1;
+	if (!strcmp(mode, "off")) c->solar_mode = SOLAR_MODE_OFF;
+	else if (!strcmp(mode, "dry_run")) c->solar_mode = SOLAR_MODE_DRY_RUN;
+	else if (!strcmp(mode, "on")) c->solar_mode = SOLAR_MODE_ON;
+	else return fail("solar_control", "mode must be \"off\", \"dry_run\" or \"on\"");
+	if (c->solar_target < 0 || c->solar_target > 2000)
+		return fail("solar_control", "target must be between 0 and 2000 (W)");
+	if (c->solar_margin <= 0 || c->solar_margin > 1)
+		return fail("solar_control", "margin must be above 0 and at most 1");
+	if (c->solar_horizon < 10 || c->solar_horizon > 3600)
+		return fail("solar_control", "horizon must be between 10 and 3600 (s)");
+	if (c->solar_write_interval < 1 || c->solar_write_interval > 300)
+		return fail("solar_control", "write_interval must be between 1 and 300 (s)");
+	if (c->solar_mode != SOLAR_MODE_OFF) {
+		int n = 0;
+		for (int i = 0; i < c->no_inverters; i++) {
+			inverter_config_t *inv = &c->inverters[i];
+			if (!inv->mangrid || strcmp(inv->mangrid, "solar")) continue;
+			n++;
+			if (c->solar_mode == SOLAR_MODE_ON && !inv->modbus_host)
+				return fail("solar_control", "inverter %s has no modbus_host, "
+						"its limit can't be written", inv->name);
+		}
+		if (!n) return fail("solar_control", "no inverter with \"mangrid\": \"solar\"");
+	}
+	return 0;
+}
+
 static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 	const char *id, *right, *password;
 	json_t *v;
@@ -790,17 +846,26 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 		inv->right = right;
 		inv->password = password;
 
-		if (unpack(v, where, "{s: s, s: s, s: o, s?: s, s?: i, s?: s, s?: s, s?: s}",
+		inv->rated_power = -1;
+		if (unpack(v, where, "{s: s, s: s, s: o, s?: s, s?: i, s?: s, s?: s, s?: s, s?: F}",
 					"model", &inv->model, "url", &inv->url, "phases", &phases,
 					"modbus_host", &inv->modbus_host,
 					"unit_id", &inv->unit_id,
 					"mangrid", &inv->mangrid,
 					"password", &inv->password,
-					"canbus", &inv->canbus)) return -1;
+					"canbus", &inv->canbus,
+					"rated_power", &inv->rated_power)) return -1;
 
 		if (strcmp(inv->model, "sb15") && strcmp(inv->model, "sb40") &&
 				strcmp(inv->model, "si60"))
 			return fail(where, "model must be sb15, sb40 or si60");
+
+		// W at a limit of 100 % (41255)
+		if (inv->rated_power < 0)
+			inv->rated_power = !strcmp(inv->model, "sb40") ? 4000 :
+				!strcmp(inv->model, "sb15") ? 1500 : 6000;
+		else if (inv->rated_power < 100 || inv->rated_power > 100000)
+			return fail(where, "rated_power must be between 100 and 100000 (W)");
 
 		// the CAN bus of a Sunny Island cluster, through an MQTT bridge
 		// that publishes every frame on <canbus>/<id>
@@ -845,7 +910,7 @@ int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
-	       *http = NULL, *maint = NULL, *heat_price = NULL;
+	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -893,7 +958,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -903,7 +968,8 @@ int config_load(config_t *c, const char *path) {
 				"sensors", &sensors, "rooms", &rooms,
 				"aircos", &aircos, "airco_defaults", &dummy,
 				"fans", &dummy, "heat_price", &heat_price,
-				"http", &http, "floor_maintenance", &maint)) return -1;
+				"http", &http, "floor_maintenance", &maint,
+				"fuses", &fuses, "solar_control", &solar)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -956,6 +1022,8 @@ int config_load(config_t *c, const char *path) {
 	link_aircos(c);
 
 	if (parse_heat_price(c, heat_price)) return -1;
+
+	if (parse_fuses(c, fuses) || parse_solar_control(c, solar)) return -1;
 
 	return 0;
 }
