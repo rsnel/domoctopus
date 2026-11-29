@@ -160,7 +160,9 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
  * - bytes 4-5: voltage setpoint, about 0.01 V but ~3 % above the
  *   measured voltage (23712 at 230.0 V); raised to the grid voltage
  *   before closing
- * - byte 6: 0x00 normal, 0x0F energy saving (changes with 40805)
+ * - byte 6: 0x00 normal, 0x0F energy saving (changes with 40805, but only
+ *   while 40151 = Act: with Ina (the cluster's own self-consumption
+ *   control) 40805 = On is ignored, it decides on energy saving itself)
  * - byte 7: 0x02 standby, 0x04 voltage built up (island at the nominal
  *   230 V / 50 Hz, relays open), 0x0A synchronising and on the grid */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
