@@ -133,6 +133,10 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   link quality, age, the rooms that use it
 - the aircos: everything the Faikin publishes on state/<name>, with a
   link to its own web interface
+- the battery inverter cluster (with "canbus" at the si60): power
+  reference (marked as a leftover in energy saving or off the grid),
+  state, phase, the frequency and voltage setpoints of the master, and
+  how long ago a CAN frame came (more than 10 s: the bridge is gone)
 
 It also shows a chart of the electricity price (buy and sell per quarter,
 from the start of today until the last known price, with a "now" line),

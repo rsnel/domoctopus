@@ -118,7 +118,7 @@ a.ext { color: var(--accent); }
 	<nav>
 		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
-		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="status.json">json</a>
+		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#cluster">battery</a><a href="status.json">json</a>
 	</nav>
 </header>
 <main>
@@ -143,6 +143,8 @@ a.ext { color: var(--accent); }
 	<div class="card tablecard" id="sensors_t"></div>
 	<h2 id="aircos">Aircos</h2>
 	<div class="grid" id="aircos_g"></div>
+	<h2 id="cluster">Battery inverter cluster (CAN bus)</h2>
+	<div class="grid" id="cluster_g" style="grid-template-columns: 1fr;"></div>
 </main>
 <script>
 "use strict";
@@ -468,6 +470,36 @@ function renderAircos() {
 	}).join("");
 }
 
+// the Sunny Island cluster as its master tells the slaves on the CAN bus;
+// the frames come at 100 Hz, so more than 10 s without one: the bridge
+// is gone
+function renderCluster() {
+	const list = S.clusters || [];
+	if (!list.length) { $("cluster_g").innerHTML = '<p class="muted">no "canbus" at an inverter in the configuration</p>'; return; }
+	$("cluster_g").innerHTML = list.map(c => {
+		const s = c.state, tile = (label, value, note) => '<div class="tile"><div class="label">' + label +
+			'</div><div class="value">' + value + '</div><div class="note">' + (note || "") + '</div></div>';
+		let body;
+		if (!s) body = '<p class="muted">no frames received yet on <span class="mono">' + esc(c.can_topic) + '</span></p>';
+		else {
+			const phaseCls = s.phase === "on the grid" ? "on" : s.phase === "inverters off" ? "" : "warn";
+			const power = "power" in s ? num(s.power, "W", 0) : '<span class="muted">–</span>';
+			const dir = !("power" in s) ? "" : s.power > 0 ? "discharging" : s.power < 0 ? "charging" : "";
+			body = '<div class="tiles">' +
+				tile("Power reference", power, s.power_valid ? dir : pill(s.energy_saving ?
+					"energy saving: last value" : "not on the grid: last value", "warn")) +
+				tile("State", pill(s.state, s.state === "active" ? "on" : s.state === "standby" ? "" : "warn"),
+					s.energy_saving ? pill("energy saving", "warn") : "") +
+				tile("Phase", pill(s.phase, phaseCls), "") +
+				tile("Frequency setpoint", num(s.frequency_setpoint, "Hz", 3), "") +
+				tile("Voltage setpoint", num(s.voltage_setpoint, "V", 2), "about 3 % above the measured voltage") +
+				'</div>';
+		}
+		return '<div class="card"><h3>' + esc(c.inverter) + ' <span class="sub mono">' + esc(c.can_topic) +
+			' → ' + esc(c.topic) + '</span> ' + fresh(c.age, 10) + '</h3>' + body + '</div>';
+	}).join("");
+}
+
 // re-rendering would close the <details> that are open, so remember them
 function openDetails() {
 	return new Set([...document.querySelectorAll("details[open]")].map(d =>
@@ -492,7 +524,7 @@ async function refresh() {
 		for (const p of S.pumps) for (const z of p.zones) byId[z.id] = z;
 		const open = openDetails();
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
-		renderBoiler(); renderSensors(); renderAircos();
+		renderBoiler(); renderSensors(); renderAircos(); renderCluster();
 		restoreDetails(open);
 		$("meta").textContent = "updated " + new Date(S.time*1000).toLocaleTimeString([], { hourCycle: "h23" }) +
 			" · running " + duration(S.uptime);

@@ -492,6 +492,7 @@ typedef struct inverter_s {
 	cluster_t cluster;
 	char cluster_last[256];		/* last published, without setpoints */
 	time_t cluster_published;	/* monotonic */
+	time_t cluster_heard;		/* monotonic, last frame */
 	uint8_t cluster_logged[3];	/* state, bits, energy saving, logged */
 	int cluster_have_logged;
 } inverter_t;
@@ -1605,6 +1606,8 @@ static void on_canbus(data_t *d, json_t *j, const char *topic, void *priv) {
 		WARNING("%s: frame of %d bytes, expected 8", topic, len);
 		return;
 	}
+
+	inv->cluster_heard = monotonic_s();
 
 	// state changes in the log (Inverters debug)
 	const uint8_t *cmd = inv->cluster.cmd;
@@ -5678,6 +5681,24 @@ static json_t *status_json(data_t *d) {
 					"rooms", rooms, "data", ac->state));
 	}
 	json_object_set_new(s, "aircos", a);
+
+	// Sunny Island clusters seen on their CAN bus
+	a = json_array();
+	for (int i = 0; i < d->no_inverters; i++) {
+		inverter_t *inv = &d->inverters[i];
+		char buf[320];
+		json_t *state = NULL;
+
+		if (!inv->cluster_topic) continue;
+		if (cluster_json(&inv->cluster, 1, buf, sizeof(buf)) > 0)
+			state = json_loads(buf, 0, NULL);
+		json_array_append_new(a, json_pack("{s: s, s: s, s: s, s: o, s: o}",
+					"inverter", inv->name, "can_topic", inv->can_cmd_topic,
+					"topic", inv->cluster_topic,
+					"age", age_json(now, inv->cluster_heard),
+					"state", state ? state : json_null()));
+	}
+	json_object_set_new(s, "clusters", a);
 
 	a = json_array();
 	for (int i = 0; i < c->no_boards; i++) {
