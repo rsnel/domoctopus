@@ -50,6 +50,7 @@
 #include "cluster.h"
 #include "fuse.h"
 #include "solar.h"
+#include "batplan.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -479,6 +480,7 @@ typedef struct inverter_s {
         double battery_current;
 	double battery_chrg_in;
 	double battery_chrg_out;
+	double data_when;		/* monotonic_d(), last complete data, 0: never */
         sma_tag_t battery_opstt;
         sma_tag_t grid_pfext;
         phase_t l1, l2, l3;
@@ -611,6 +613,13 @@ typedef struct data_s {
 	 * (mangrid thread writes, http thread reads) */
 	pthread_mutex_t solar_mutex;
 	char *solar_json;
+
+	/* battery_plan: the last plan as JSON (mangrid thread writes, http
+	 * thread reads) and what the script published on compare_topic;
+	 * protected by solar_mutex */
+	char *plan_json;
+	char plan_script[64];
+	time_t plan_script_when;	/* monotonic, 0: never */
 
 	/* battery_control: the mode and setpoint of the cluster from the
 	 * select and the slider in HA; protected by bc_mutex (the MQTT
@@ -2358,6 +2367,8 @@ typedef struct sensor_topic_s {
 	int no_sensors;
 } sensor_topic_t;
 
+static void on_plan_compare(data_t *d, const struct mosquitto_message *msg, void *priv);
+
 static void add_config_topics(data_t *d) {
 	config_t *c = &d->cfg;
 
@@ -2428,6 +2439,10 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, BC_MODE_COMMAND, NULL, NULL, on_battery_mode_command, on_battery_init, 0);
 		add_topic(d, BC_SETPOINT_COMMAND, NULL, on_battery_setpoint_command, NULL, NULL, 0);
 	}
+
+	// what command_from_db decided, next to the battery plan
+	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->cfg.plan_compare_topic)
+		add_topic(d, d->cfg.plan_compare_topic, NULL, NULL, on_plan_compare, NULL, 0);
 
 	// the CAN bus of a Sunny Island cluster
 	for (int i = 0; i < d->no_inverters; i++) {
@@ -4430,6 +4445,225 @@ static void solar_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* the commands of the battery from the database (table commands, each
+ * row runs until the start of the row that points to it with
+ * prev_command_id), for the battery plan; mangrid thread only */
+#define PLAN_CMDS_MAX		50
+#define PLAN_CMDS_RETRY		60	/* s */
+#define PLAN_PUBLISH		5	/* s, the plan on MQTT at least this often */
+#define PLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
+
+static struct {
+	int n;
+	long long start[PLAN_CMDS_MAX], end[PLAN_CMDS_MAX];
+	char command[PLAN_CMDS_MAX][32];
+	time_t fetched;			/* monotonic, 0: never */
+	int failed;
+} plan_cmds;
+
+typedef struct plan_cmd_row_s {
+	long long start, end;
+	char command[64];
+	unsigned long length;
+	my_bool null;
+} plan_cmd_row_t;
+
+static void plan_cmd_row(void *priv) {
+	plan_cmd_row_t *r = priv;
+	int n = plan_cmds.n;
+	size_t len = r->null ? 0 : r->length;
+
+	if (n == PLAN_CMDS_MAX) return;
+	if (len >= sizeof(plan_cmds.command[n])) len = sizeof(plan_cmds.command[n]) - 1;
+	plan_cmds.start[n] = r->start;
+	plan_cmds.end[n] = r->end;
+	memcpy(plan_cmds.command[n], r->command, len);
+	plan_cmds.command[n][len] = '\0';
+	plan_cmds.n++;
+}
+
+/* the command at t, as readcommand.sh: no row: IDLE, more than one
+ * row: the rows joined with a comma (which is not a command); with
+ * the database unreachable the last rows are used, as long as they
+ * cover t; returns -1 if nothing is known, the name in name */
+static int plan_command(data_t *d, time_t t, char *name, size_t size) {
+	time_t now = monotonic_s();
+	int found = 0;
+
+	if (!plan_cmds.fetched || now - plan_cmds.fetched >=
+			(plan_cmds.failed ? PLAN_CMDS_RETRY : d->cfg.plan_refresh)) {
+		long long from = t;
+		plan_cmd_row_t r;
+		MYSQL_BIND param[1] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		};
+		MYSQL_BIND result[3] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.end },
+			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.command,
+				.buffer_length = sizeof(r.command), .length = &r.length,
+				.is_null = &r.null },
+		};
+		int old_n = plan_cmds.n;
+
+		plan_cmds.n = 0;
+		if (do_mysql_query_rows(d, result, "SELECT commands.command_start, "
+					"next_commands.command_start, commands.command "
+					"FROM commands AS next_commands JOIN commands "
+					"ON next_commands.prev_command_id = commands.command_id "
+					"WHERE next_commands.command_start > ? "
+					"ORDER BY commands.command_start LIMIT 50",
+					param, plan_cmd_row, &r)) {
+			if (!plan_cmds.failed) WARNING("battery plan: unable to get the "
+					"commands from the database");
+			plan_cmds.n = old_n;
+			plan_cmds.failed = 1;
+		} else plan_cmds.failed = 0;
+		plan_cmds.fetched = now;
+	}
+
+	if (plan_cmds.failed) {
+		// only trust old rows that are still running
+		int covered = 0;
+		for (int i = 0; i < plan_cmds.n; i++)
+			if (plan_cmds.start[i] <= t && t < plan_cmds.end[i]) covered = 1;
+		if (!covered) {
+			snprintf(name, size, "(no database)");
+			return -1;
+		}
+	}
+
+	name[0] = '\0';
+	for (int i = 0; i < plan_cmds.n; i++) {
+		size_t len = strlen(name);
+		if (plan_cmds.start[i] > t || t >= plan_cmds.end[i]) continue;
+		snprintf(name + len, size - len, "%s%s", found++ ? "," : "", plan_cmds.command[i]);
+	}
+	if (!found) snprintf(name, size, "IDLE");
+
+	return bp_command(name);
+}
+
+/* what the script published on compare_topic, as text */
+static void on_plan_compare(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	int len = msg->payloadlen;
+
+	pthread_mutex_lock(&d->solar_mutex);
+	if (len < 0) len = 0;
+	if (len >= (int)sizeof(d->plan_script)) len = sizeof(d->plan_script) - 1;
+	memcpy(d->plan_script, msg->payload, len);
+	d->plan_script[len] = '\0';
+	d->plan_script_when = monotonic_s();
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
+static json_t *age_json(time_t now, time_t when);
+
+static json_t *plan_limit_json(double w) {
+	return isfinite(w) ? json_real(round(w)) : json_null();
+}
+
+/* the battery plan: the command from the database, the rules of
+ * command_from_db and the fuses (batplan.c); on every datagram of the
+ * energy meter; dry run: published, not written */
+static void plan_manage(data_t *d) {
+	static bp_plan_t logged;
+	static int logged_valid;
+	static time_t published;
+	static char published_label[32];
+	static bp_mode_t published_mode;
+	config_t *c = &d->cfg;
+	inverter_t *bat = d->battery;
+	bp_params_t p = { .max_power = c->plan_max_power, .limit = c->battery_limit,
+		.soc_min = c->plan_soc_min, .vbat_min = c->plan_vbat_min, .bias = c->plan_bias };
+	bp_input_t in = { 0 };
+	bp_plan_t o;
+	double now_d = monotonic_d();
+	time_t now = monotonic_s();
+	char name[128], reason[512], script[64] = "";
+	time_t script_when;
+
+	in.command = plan_command(d, time(NULL), name, sizeof(name));
+
+	pthread_mutex_lock(&d->e.mutex);
+	in.meter_valid = d->fuse_heard && now_d - d->fuse_heard < 5;
+	const obis_phase_t *ph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
+	for (int k = 0; k < 3; k++) {
+		in.grid[k] = ph[k]->pef.active_power_in.number - ph[k]->pef.active_power_out.number;
+		in.reactive[k] = ph[k]->pef.reactive_power_in.number - ph[k]->pef.reactive_power_out.number;
+		in.voltage[k] = ph[k]->va.voltage.number;
+		in.allowed[k] = fuse_max_current(&d->fuse[k], c->plan_horizon, c->plan_margin);
+	}
+	pthread_mutex_unlock(&d->e.mutex);
+
+	pthread_mutex_lock(&bat->mutex);
+	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
+	in.battery[0] = bat->l1.power;
+	in.battery[1] = bat->l2.power;
+	in.battery[2] = bat->l3.power;
+	in.soc = bat->battery_soc;
+	in.vbat = bat->battery_voltage;
+	pthread_mutex_unlock(&bat->mutex);
+
+	bp_plan(&in, &p, &o, reason, sizeof(reason));
+
+	if (!logged_valid || o.mode != logged.mode || strcmp(o.label, logged.label) ||
+			o.fuse != logged.fuse || o.conflict != logged.conflict) {
+		char ts[40];
+		VERBOSE("battery plan (dry run): %s, %s %.0f W: %s", o.label, bp_mode_name(o.mode),
+				o.setpoint, reason);
+		SUBVERBOSE(LOG_BATTERY, "%s plan: %s %s %.0f W", bc_timestamp(ts, sizeof(ts)),
+				o.label, bp_mode_name(o.mode), o.setpoint);
+		logged = o;
+		logged_valid = 1;
+	}
+
+	pthread_mutex_lock(&d->solar_mutex);
+	if (d->plan_script_when) snprintf(script, sizeof(script), "%s", d->plan_script);
+	script_when = d->plan_script_when;
+	pthread_mutex_unlock(&d->solar_mutex);
+
+	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
+			"s: o, s: o, s: s, s: b, s: b, s: f, s: f}",
+			"mode", "dry_run",
+			"command", name,
+			"command_valid", in.command >= 0 ? json_true() : json_false(),
+			"plan", bp_mode_name(o.mode),
+			"setpoint", round(o.setpoint),
+			"effective", bp_command_name(o.effective),
+			"label", o.label,
+			"fuse", o.fuse,
+			"conflict", o.conflict,
+			"lo", plan_limit_json(o.lo),
+			"hi", plan_limit_json(o.hi),
+			"reason", reason,
+			"meter_valid", in.meter_valid,
+			"battery_valid", in.battery_valid,
+			"soc", in.soc,
+			"vbat", in.vbat);
+	if (c->plan_compare_topic) {
+		json_object_set_new(j, "script", script_when ? json_string(script) : json_null());
+		json_object_set_new(j, "script_age", age_json(now, script_when));
+		json_object_set_new(j, "agree", !script_when ? json_null() :
+				!strcmp(script, o.label) ? json_true() : json_false());
+	}
+	char *text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
+	json_decref(j);
+	if (!text) return;
+
+	if (now - published >= PLAN_PUBLISH || o.mode != published_mode ||
+			strcmp(o.label, published_label)) {
+		mq_publishf(d->m, "domoctopus/battery/plan", "%s", text);
+		published = now;
+		published_mode = o.mode;
+		snprintf(published_label, sizeof(published_label), "%s", o.label);
+	}
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->plan_json);
+	d->plan_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
 void mangrid_manage(data_t *d, int reason) {
 	//time_t now = time(NULL);
 	double sb40_power = 0; // all mangrid solar inverters together
@@ -4468,6 +4702,7 @@ void mangrid_manage(data_t *d, int reason) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
+	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery && (reason & MANGRID_EMETER)) plan_manage(d);
 	if (d->cfg.battery_control && d->battery) bc_keepalive(d);
 
 	// the power summary as before: on the interval and on overcurrent,
@@ -6049,6 +6284,7 @@ start:
 			pthread_mutex_unlock(&i->mutex);
 			return;
 		}
+		i->data_when = monotonic_d();
 		pthread_mutex_unlock(&i->mutex);
 
 		*backoff = 1;
@@ -6462,6 +6698,13 @@ static json_t *status_json(data_t *d) {
 			json_pack("{s: s}", "mode", d->cfg.solar_mode == SOLAR_MODE_OFF ? "off" :
 				d->cfg.solar_mode == SOLAR_MODE_ON ? "on" : "dry_run"));
 	pthread_mutex_unlock(&d->solar_mutex);
+
+	if (c->plan_mode != PLAN_MODE_OFF) {
+		pthread_mutex_lock(&d->solar_mutex);
+		json_object_set_new(s, "battery_plan", d->plan_json ? json_loads(d->plan_json, 0, NULL) :
+				json_pack("{s: s}", "mode", "dry_run"));
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
 
 	if (c->battery_control && d->battery) {
 		pthread_mutex_lock(&d->bc_mutex);

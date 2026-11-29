@@ -96,6 +96,18 @@
 	// debug" logs every change with a timestamp in ms
 	"battery_control": { "keepalive": 60, "limit": 13800, "step": 100 },
 
+	// what the battery should do from the table commands in the database
+	// (IDLE, CHARGE, DISCHARGE, ZERO, NODISC, NOCHRG), with the rules of
+	// command_from_db, and with protection of the main fuses (the fuse
+	// model with margin and horizon as in solar_control); only "dry_run"
+	// for now: the plan is published on domoctopus/battery/plan and shown
+	// on the status page, nothing is written; the commands are read
+	// again every refresh s; compare_topic: where the script publishes
+	// its decision, shown next to ours
+	"battery_plan": { "mode": "dry_run", "max_power": 9000, "soc_min": 11, "vbat_min": 44.8,
+		"bias": 20, "margin": 0.8, "horizon": 300, "refresh": 30,
+		"compare_topic": "si60h/command" },
+
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {

@@ -1,0 +1,189 @@
+/* batplan.c - what the battery should do, from the command in the
+ * database (like command_from_db) and the main fuses
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <math.h>
+#include "batplan.h"
+
+static const char *const bp_names[BP_COMMANDS] = {
+	"IDLE", "CHARGE", "DISCHARGE", "ZERO", "NODISC", "NOCHRG"
+};
+
+int bp_command(const char *name) {
+	if (!name) return -1;
+	for (int i = 0; i < BP_COMMANDS; i++)
+		if (!strcmp(name, bp_names[i])) return i;
+	return -1;
+}
+
+const char *bp_command_name(int cmd) {
+	if (cmd < 0 || cmd >= BP_COMMANDS) return "unknown";
+	return bp_names[cmd];
+}
+
+const char *bp_mode_name(bp_mode_t m) {
+	switch (m) {
+		case BP_MODE_IDLE: return "Idle";
+		case BP_MODE_ZERO: return "Zero Export";
+		case BP_MODE_SETPOINT: return "Setpoint";
+	}
+	return "unknown";
+}
+
+static void add(char *reason, size_t size, const char *fmt, ...) {
+	size_t n = strlen(reason);
+	va_list ap;
+
+	if (n + 1 >= size) return;
+	va_start(ap, fmt);
+	vsnprintf(reason + n, size - n, fmt, ap);
+	va_end(ap);
+}
+
+void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
+		char *reason, size_t size) {
+	int cmd = in->command, eff;
+	double est = p->bias, req = 0, s;
+	int low = in->soc <= p->soc_min || in->vbat <= p->vbat_min;
+
+	memset(out, 0, sizeof(*out));
+	if (size) reason[0] = '\0';
+	out->lo = -INFINITY;
+	out->hi = INFINITY;
+
+	for (int k = 0; k < 3; k++) est += in->grid[k] + in->battery[k];
+
+	if (cmd < 0) {
+		add(reason, size, "command not recognized: IDLE");
+		cmd = BP_IDLE;
+	} else add(reason, size, "%s", bp_names[cmd]);
+	eff = cmd;
+	if (!in->meter_valid && eff != BP_IDLE) {
+		add(reason, size, ", no energy meter: IDLE");
+		eff = BP_IDLE;
+	}
+	if (!in->battery_valid && eff != BP_IDLE) {
+		add(reason, size, ", no data of the battery: IDLE");
+		eff = BP_IDLE;
+	}
+
+	switch (eff) {
+		case BP_CHARGE:
+			req = -p->max_power;
+			break;
+		case BP_DISCHARGE:
+			req = p->max_power;
+			break;
+		case BP_ZERO:
+			req = est;
+			break;
+		case BP_NOCHRG:
+			req = est;
+			if (req <= 0) {
+				add(reason, size, ", loads and solar %.0f W would charge: IDLE", est);
+				eff = BP_IDLE;
+			} else eff = BP_ZERO;
+			break;
+		case BP_NODISC:
+			req = est;
+			if (req >= 0) {
+				add(reason, size, ", loads and solar %.0f W would discharge: IDLE", est);
+				eff = BP_IDLE;
+			} else eff = BP_ZERO;
+			break;
+		default:
+			eff = BP_IDLE;
+	}
+
+	if (eff != BP_IDLE && req >= 0 && low) {
+		add(reason, size, ", battery low (%.0f %%, %.2f V): IDLE", in->soc, in->vbat);
+		eff = BP_IDLE;
+	}
+
+	out->effective = eff;
+	if (eff == BP_ZERO) {
+		out->mode = BP_MODE_ZERO;
+		add(reason, size, ", zero export (loads and solar %.0f W)", est);
+	} else if (eff == BP_IDLE) {
+		out->mode = BP_MODE_IDLE;
+		req = 0;
+	} else {
+		out->mode = BP_MODE_SETPOINT;
+		add(reason, size, ", %.0f W", req);
+	}
+	out->setpoint = req;
+
+	if (eff == BP_ZERO) {
+		if (in->command == BP_NODISC || in->command == BP_NOCHRG)
+			snprintf(out->label, sizeof(out->label), "%s (ZERO)", bp_names[in->command]);
+		else snprintf(out->label, sizeof(out->label), "ZERO");
+	} else if (in->command == BP_NODISC || in->command == BP_NOCHRG)
+		snprintf(out->label, sizeof(out->label), "%s (IDLE)", bp_names[in->command]);
+	else snprintf(out->label, sizeof(out->label), "%s", bp_names[eff]);
+
+	// nothing known about the fuses, or about what the cluster does now
+	if (!in->meter_valid || !in->battery_valid) return;
+
+	for (int k = 0; k < 3; k++) {
+		double other = in->grid[k] + in->battery[k];
+		double sa = in->voltage[k]*in->allowed[k], q = in->reactive[k];
+		double pk = sa*sa > q*q ? sqrt(sa*sa - q*q) : 0;
+		double lo = 3*(other - pk), hi = 3*(other + pk);
+
+		if (lo > out->lo) out->lo = lo;
+		if (hi < out->hi) out->hi = hi;
+	}
+
+	// what the cluster would do (ZERO: the cluster can't go beyond its limit)
+	s = req;
+	if (s > p->limit) s = p->limit;
+	if (s < -p->limit) s = -p->limit;
+
+	if (out->lo > out->hi) {
+		out->conflict = 1;
+		s = (out->lo + out->hi)/2; // the overload spread evenly
+		add(reason, size, "; fuses: no setpoint protects all phases (%.0f > %.0f W), %.0f W",
+				out->lo, out->hi, s);
+	} else if (s < out->lo) {
+		s = out->lo;
+		add(reason, size, "; fuses: at least %.0f W", s);
+	} else if (s > out->hi) {
+		s = out->hi;
+		add(reason, size, "; fuses: at most %.0f W", s);
+	} else return; // the plan is fine
+
+	out->fuse = 1;
+	if (s > p->limit) {
+		s = p->limit;
+		out->conflict = 1;
+		add(reason, size, ", beyond the cluster: %.0f W", s);
+	} else if (s < -p->limit) {
+		s = -p->limit;
+		out->conflict = 1;
+		add(reason, size, ", beyond the cluster: %.0f W", s);
+	}
+	if (s > 0 && low) {
+		s = 0;
+		out->conflict = 1;
+		add(reason, size, ", but the battery is low: 0 W");
+	}
+	out->setpoint = round(s);
+	out->mode = out->setpoint == 0 && eff == BP_IDLE ? BP_MODE_IDLE : BP_MODE_SETPOINT;
+}

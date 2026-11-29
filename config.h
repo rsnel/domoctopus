@@ -245,6 +245,7 @@ typedef struct inverter_config_s {
 } inverter_config_t;
 
 typedef enum { SOLAR_MODE_OFF, SOLAR_MODE_DRY_RUN, SOLAR_MODE_ON } solar_mode_t;
+typedef enum { PLAN_MODE_OFF, PLAN_MODE_DRY_RUN } plan_mode_t;
 
 typedef struct config_s {
 	json_t *root;			/* all strings point into this */
@@ -333,6 +334,19 @@ typedef struct config_s {
 	int battery_keepalive;		/* s, rewrite the registers */
 	int battery_limit;		/* W, the slider goes from -limit to limit */
 	int battery_step;		/* W, step of the slider */
+
+	/* battery_plan: what the battery should do from the commands in
+	 * the database (like command_from_db) and the fuses (batplan.c);
+	 * dry_run: decide and publish, don't write */
+	plan_mode_t plan_mode;
+	double plan_max_power;		/* W, CHARGE and DISCHARGE */
+	double plan_soc_min;		/* %, at or below no discharge */
+	double plan_vbat_min;		/* V, at or below no discharge */
+	double plan_bias;		/* W, added to the zero export estimate */
+	double plan_margin;		/* fraction of the trip heat */
+	double plan_horizon;		/* s ahead for the fuse */
+	int plan_refresh;		/* s, read the commands again */
+	const char *plan_compare_topic;	/* the script's si60h/command, or NULL */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

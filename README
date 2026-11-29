@@ -142,6 +142,9 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   inverter
 - battery control: mode, setpoint, when it was last written and
   interference (someone else steering the cluster)
+- battery plan (dry run): the command in the database, the plan, the
+  range the fuses allow, the state of the battery, why, and what
+  command_from_db published (agrees or differs)
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
   state, phase, the frequency and voltage setpoints of the master, the
@@ -379,6 +382,83 @@ sign is logged with a timestamp:
     (mode Setpoint)
   2026-11-29 14:07:50.511 interference: no interference -> controlled
     through modbus: power reference 1262 W, we wrote 500 W, now
+
+Battery plan from the database ("battery_plan", batplan.c)
+-----------------------------------------------------------
+
+The start of a replacement of the script command_from_db, for now only
+as a dry run: domoctopus decides what the cluster should do, publishes
+it and shows it on the status page, and writes nothing. It runs on
+every datagram of the energy meter (about once a second); the commands
+are read from the database every refresh (30) s, with the query of
+readcommand.sh (each row of the table commands runs until the start of
+the row that has it as prev_command_id; no row: IDLE; more than one
+row: not a command, so IDLE). When the database can't be reached the
+rows already read are used as long as they cover the present time.
+
+First the rules of the script:
+
+  IDLE       Idle (40805 On)
+  CHARGE     Setpoint -max_power (9000) W
+  DISCHARGE  Setpoint +max_power W
+  ZERO       Zero Export (40151 Ina); the estimate of what the cluster
+             will do is loads and solar = grid + battery + bias (20) W
+  NOCHRG     ZERO, but IDLE when the estimate is <= 0 (would charge)
+  NODISC     ZERO, but IDLE when the estimate is >= 0 (would discharge)
+
+an unknown command, no energy meter (5 s), or no data of the battery
+inverter (60 s) give IDLE; IDLE also when the plan would discharge with
+the state of charge <= soc_min (11 %) or the battery voltage <= vbat_min
+(44.8 V). The label is the one the script publishes on si60h/command
+("CHARGE", "NODISC (ZERO)", "NOCHRG (IDLE)", ...). Two differences: the
+script writes 40149 := the estimate (or 9000) when the battery protection
+makes it IDLE (harmless, 40805 On), the plan says 0; and the script uses
+P1, domoctopus the SMA energy meter (faster, the fuse model uses it too).
+
+Then the fuses (the overcurrent protection). The cluster spreads its
+power evenly over the phases, so with S the total AC power of the
+cluster (+ delivering) phase k carries
+
+  g_k = other_k - S/3,  other_k = grid_k + battery_k (loads - solar)
+
+and that must stay within +/- the active power the fuse allows,
+
+  P_k = sqrt((V_k allowed_k)^2 - Q_k^2)
+
+with allowed_k from the fuse model (fuse_max_current, margin 0.8 of the
+trip heat, horizon 300 s, as solar_control: a cold fuse allows more than
+25 A for 5 minutes, a warm one less) and Q_k the reactive power of the
+phase from the energy meter (the same formula as the old commented-out
+part of the script, there with a fixed 25 A). That gives a range
+lo <= S <= hi; a plan outside it (IDLE counts as 0, ZERO as its
+estimate) becomes Setpoint at the nearest end. So CHARGE with a big
+load on one phase charges less (or even discharges), DISCHARGE with
+much solar on one phase discharges less, IDLE or ZERO with an
+unbalanced house become a setpoint that keeps the worst phase within
+its fuse. When no setpoint protects all phases (one phase imports and
+another exports more than the fuse allows), the plan takes the middle
+of the range (the overload spread evenly) and says "conflict"; a
+discharge is never planned with an empty battery, nor beyond the limit
+of battery_control (13800 W).
+
+The plan, every 5 s and on every change, on domoctopus/battery/plan:
+
+  {"mode": "dry_run", "command": "IDLE", "command_valid": true,
+   "plan": "Setpoint", "setpoint": 3750, "effective": "IDLE",
+   "label": "IDLE", "fuse": true, "conflict": false, "lo": 3750,
+   "hi": 8250, "reason": "IDLE; fuses: at least 3750 W",
+   "meter_valid": true, "battery_valid": true, "soc": 60, "vbat": 52.1,
+   "script": "IDLE", "script_age": 3, "agree": true}
+
+(plan: Idle, Zero Export or Setpoint, the modes of battery_control;
+setpoint: W AC, for Zero Export the estimate; effective: what the script
+would do; script, script_age and agree: what was last heard on
+compare_topic, compared with label, so a difference by the fuses alone
+still agrees). A change of label, plan, fuse or conflict is logged
+(VERBOSE, and with "Battery debug" with a timestamp in ms). Not yet:
+writing (mode "on" is refused), the row in batstats and
+batstat_program.php, the limits of the solar inverters at negative
+prices (solar_control does that).
 
 Model of the main circuit breakers (fuse.c, fuse_sim)
 ----------------------------------------------------

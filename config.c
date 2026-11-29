@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <strings.h>
 #include <stdarg.h>
 #include <errno.h>
@@ -848,6 +849,56 @@ static int parse_battery_control(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* what the battery should do from the commands in the database (like
+ * command_from_db), with the fuses; only dry_run for now: decide and
+ * publish, don't write */
+static int parse_battery_plan(config_t *c, json_t *j) {
+	const char *mode = "off";
+	int bat = 0;
+
+	c->plan_mode = PLAN_MODE_OFF;
+	c->plan_max_power = 9000;
+	c->plan_soc_min = 11;
+	c->plan_vbat_min = 44.8;
+	c->plan_bias = 20;
+	c->plan_margin = 0.8;
+	c->plan_horizon = 300;
+	c->plan_refresh = 30;
+	c->plan_compare_topic = NULL;
+	if (!j) return 0;
+	if (unpack(j, "battery_plan", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: i, s?: s}",
+				"mode", &mode, "max_power", &c->plan_max_power,
+				"soc_min", &c->plan_soc_min, "vbat_min", &c->plan_vbat_min,
+				"bias", &c->plan_bias, "margin", &c->plan_margin,
+				"horizon", &c->plan_horizon, "refresh", &c->plan_refresh,
+				"compare_topic", &c->plan_compare_topic)) return -1;
+	if (!strcmp(mode, "off")) c->plan_mode = PLAN_MODE_OFF;
+	else if (!strcmp(mode, "dry_run")) c->plan_mode = PLAN_MODE_DRY_RUN;
+	else if (!strcmp(mode, "on"))
+		return fail("battery_plan", "mode \"on\" is not there yet, use \"dry_run\"");
+	else return fail("battery_plan", "mode must be \"off\" or \"dry_run\"");
+	if (c->plan_max_power < 0 || c->plan_max_power > c->battery_limit)
+		return fail("battery_plan", "max_power must be between 0 and the limit of "
+				"battery_control (%d W)", c->battery_limit);
+	if (c->plan_soc_min < 0 || c->plan_soc_min > 100)
+		return fail("battery_plan", "soc_min must be between 0 and 100 (%%)");
+	if (c->plan_vbat_min < 0 || c->plan_vbat_min > 1000)
+		return fail("battery_plan", "vbat_min must be between 0 and 1000 (V)");
+	if (fabs(c->plan_bias) > 1000)
+		return fail("battery_plan", "bias must be between -1000 and 1000 (W)");
+	if (c->plan_margin <= 0 || c->plan_margin > 1)
+		return fail("battery_plan", "margin must be above 0 and at most 1");
+	if (c->plan_horizon < 10 || c->plan_horizon > 3600)
+		return fail("battery_plan", "horizon must be between 10 and 3600 (s)");
+	if (c->plan_refresh < 5 || c->plan_refresh > 900)
+		return fail("battery_plan", "refresh must be between 5 and 900 (s)");
+	if (c->plan_mode == PLAN_MODE_OFF) return 0;
+	for (int i = 0; i < c->no_inverters; i++)
+		if (c->inverters[i].mangrid && !strcmp(c->inverters[i].mangrid, "battery")) bat = 1;
+	if (!bat) return fail("battery_plan", "no inverter with \"mangrid\": \"battery\"");
+	return 0;
+}
+
 static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 	const char *id, *right, *password;
 	json_t *v;
@@ -939,7 +990,8 @@ int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
-	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL;
+	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
+	       *plan = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -987,7 +1039,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -999,7 +1051,7 @@ int config_load(config_t *c, const char *path) {
 				"fans", &dummy, "heat_price", &heat_price,
 				"http", &http, "floor_maintenance", &maint,
 				"fuses", &fuses, "solar_control", &solar,
-				"battery_control", &battery)) return -1;
+				"battery_control", &battery, "battery_plan", &plan)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -1054,7 +1106,7 @@ int config_load(config_t *c, const char *path) {
 	if (parse_heat_price(c, heat_price)) return -1;
 
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
-			parse_battery_control(c, battery)) return -1;
+			parse_battery_control(c, battery) || parse_battery_plan(c, plan)) return -1;
 
 	return 0;
 }

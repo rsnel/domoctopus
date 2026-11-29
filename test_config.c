@@ -101,6 +101,10 @@ static void test_good(const char *path) {
 			c.solar_horizon == 300 && c.solar_write_interval == 20, "solar_control");
 	CHECK(c.battery_control && c.battery_keepalive == 60 && c.battery_limit == 13800 &&
 			c.battery_step == 100, "battery_control");
+	CHECK(c.plan_mode == PLAN_MODE_DRY_RUN && c.plan_max_power == 9000 && c.plan_soc_min == 11 &&
+			c.plan_vbat_min == 44.8 && c.plan_bias == 20 && c.plan_margin == 0.8 &&
+			c.plan_horizon == 300 && c.plan_refresh == 30 && c.plan_compare_topic &&
+			!strcmp(c.plan_compare_topic, "si60h/command"), "battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
 	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
@@ -207,6 +211,12 @@ static void test_broken(void) {
 			"battery_control: step must be between 1 W and the limit");
 	broken("battery without battery", "\"mangrid\": \"battery\", ", "",
 			"battery_control: no inverter with \"mangrid\": \"battery\"");
+	broken("plan on", "\"mode\": \"dry_run\", \"max_power\"", "\"mode\": \"on\", \"max_power\"",
+			"battery_plan: mode \"on\" is not there yet");
+	broken("plan max_power", "\"max_power\": 9000", "\"max_power\": 20000",
+			"battery_plan: max_power must be between 0 and the limit");
+	broken("plan refresh", "\"refresh\": 30", "\"refresh\": 1",
+			"battery_plan: refresh must be between 5 and 900 (s)");
 	broken("fuse rated", "\"rated\": 25", "\"rated\": 0",
 			"fuses: rated must be between 1 and 200 (A)");
 	broken("rated_power", "\"canbus\": \"canbus\" }", "\"canbus\": \"canbus\", \"rated_power\": 5 }",

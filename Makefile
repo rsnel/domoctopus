@@ -5,7 +5,7 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h status_html.c
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h status_html.c
 
 # the status page, compiled in
 status_html.c: status.html
@@ -38,6 +38,10 @@ test_fuse: test_fuse.c fuse.c fuse.h
 test_solar: test_solar.c solar.c solar.h
 	$(CC) $(CFLAGS) -o $@ test_solar.c solar.c -lm
 
+# the rules of command_from_db and the fuse protection of the battery
+test_batplan: test_batplan.c batplan.c batplan.h
+	$(CC) $(CFLAGS) -o $@ test_batplan.c batplan.c -lm
+
 # try that model: trip curve (-c) or a scenario, not built by 'make all'
 fuse_sim: fuse_sim.c fuse.c fuse.h
 	$(CC) $(CFLAGS) -o $@ fuse_sim.c fuse.c -lm
@@ -48,9 +52,9 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 
 # loads domoctopus.jsonc (and broken variants of it) with config.c
 test_config: test_config.c config.c config.h verbose.c verbose.h domoctopus.jsonc
-	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c -ljansson -lpthread
+	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c -ljansson -lpthread -lm
 
-check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar
+check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan
 	./test_cop
 	./test_codec
 	./test_mbcmd
@@ -58,6 +62,7 @@ check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_so
 	./test_cluster
 	./test_fuse
 	./test_solar
+	./test_batplan
 
 # check the installed configuration file
 checkconfig: domoctopus
@@ -71,7 +76,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar fuse_sim status_html.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan fuse_sim status_html.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep
