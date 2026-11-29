@@ -66,7 +66,7 @@ JK-BMS ── CAN ── master (L1) ── slave 1 (L2) ── slave 2 (L3) ─
 | 0x1Bn | slave n | 2 Hz | frequency, AC current | sure |
 | 0x1Cn | slave n | 4 Hz | 0/1/2, changes at transitions | – |
 | 0x1Dn | slave n | 4 Hz | AC power (+ charging) | likely |
-| 0x1En | slave n | 1 Hz | current-like value, lifetime counter | guess |
+| 0x1En | slave n | 1 Hz | grid-side AC current, lifetime counter | sure (current) |
 | 0x1Fn | slave n | 1 Hz | AC P and Q of the slave's phase | sure |
 | 0x20n | slave n | 2 Hz | apparent power, inverter state | likely |
 | 0x300-0x30A | master | 1 Hz | SMA battery protocol: AC per phase, battery, state | partly sure |
@@ -201,12 +201,13 @@ Signed 32-bit power in W with **+ charging** (1035 while charging
 3100 W, −821 discharging, −380 at 1203 W in October), then a second
 value near 0 (−213 to 0 when it changed, not Q).
 
-### 0x1En (1 Hz) — guess
+### 0x1En (1 Hz) — sure for the first value
 
-First value: follows the current, perhaps the active current in mA
-(4499 charging at 4.59 A, 141 while synchronising), slow. Second value:
-steps of 100, survives a power cycle: a lifetime counter (operating time
-in s?).
+First value: signed 32-bit **grid-side AC current** in mA
+(ExtGridMs.A.phsB/C in the master's 1 s log; 4499 charging, 141 while
+synchronising, when only the measuring circuit on the grid side carries
+current). Second value: steps of 100, survives a power cycle: a lifetime
+counter (operating time in s?).
 
 ### 0x1Fn: P and Q (1 Hz) — sure
 
@@ -225,7 +226,11 @@ the relays close), then `0100`.
 
 | id | meaning | conf. |
 |---|---|---|
-| 0x300-0x303, 0x308, 0x30A | three signed 16-bit values per phase, small (−10..10); 0x30A byte 2 changes (24/25/54/55) | – |
+| 0x301 | active power per phase L1, L2, L3 in 100 W (+ discharging), = GridMs.W.phsA/B/C of the 1 s log within the rounding | sure |
+| 0x300 | the same with the opposite sign | sure |
+| 0x303 | reactive power per phase in 100 var (= GridMs.VAr.phsA/B/C) | sure |
+| 0x302, 0x308 | per phase, mostly 0 | – |
+| 0x30A | bytes 2-3 grid import, bytes 4-5 grid export in 100 W: the SMA energy meter (= Metering.GridMs.TotWIn/TotWOut) | sure |
 | 0x304 | **AC inverter side**: V L1, L2, L3 in 0.1 V, f in 0.01 Hz (the slaves' voltages included) | sure |
 | 0x305 | battery: V 0.1 V, I 0.1 A (+ discharging), T 0.1 °C, SOC 0.1 % (`0E020300B5008A02`: 52.6 V, 0.3 A, 18.1 °C, 65.0 %); the first frame after a boot has T = 66.7 °C (the bogus 67 °C maximum on restart days) | sure |
 | 0x306 | SOH %, charge procedure, state, error (847 for 5 s at the start), charge voltage setpoint 0.1 V | likely |
@@ -351,6 +356,32 @@ Two parameters in the export explain behaviour seen on the bus:
 - *External active power setting, timeout 5 min, fallback value of
   maximum active power 6,000 W*: what happens when nobody writes
   40149/40151 for 5 minutes (a power limit, not a setpoint).
+
+## The master's 1 s log (DA files) and the bus
+
+The DA log of the master has every per-phase value of the slaves, and
+they are all on the bus. Matched on 2026-11-29 (1200 rows against the
+CAN capture; in steady periods the difference phase B − phase C of the
+log equals slave 1 − slave 2 on the bus, and the swapped pairing is 10-30
+times worse):
+
+| DA column (phsB / phsC) | from | phsA (master) |
+|---|---|---|
+| GridMs.PhV | 0x181 / 0x182 inverter side (mV) | 0x304 L1 |
+| ExtGridMs.PhV | 0x181 / 0x182 grid side (mV) | 0x309 L1 |
+| GridMs.A | 0x1B1 / 0x1B2 current (mA) | not on the bus |
+| ExtGridMs.A | 0x1E1 / 0x1E2 first value (mA) | not on the bus |
+| GridMs.W | 0x1F1 / 0x1F2 P (W); 0x301 has all three phases in 100 W | 0x301 L1 |
+| GridMs.VAr | 0x1F1 / 0x1F2 Q (var); 0x303 all three in 100 var | 0x303 L1 |
+
+Also on the bus: GridMs.Hz (0x304 / 0x1Bn), ExtGridMs.Hz (0x309),
+Metering.GridMs.TotWIn/TotWOut (0x30A, 100 W steps; the log has the
+energy meter's 1 W values), Bat.Vol/Amp/TmpVal and Bat.ChaStt (0x305),
+Cha.ActlChaVolSpt (0x060, 0x306). Slave 1 is phsB (L2), slave 2 phsC
+(L3). The log runs 1-2 s behind the bus, and most of its values change
+only every ~3 s. Only the master's own current, P and Q of L1 come from
+inside the master (and are on the bus only as the 100 W / 100 var steps
+of 0x301/0x303).
 
 ## Behaviour
 

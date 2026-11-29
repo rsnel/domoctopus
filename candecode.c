@@ -279,6 +279,11 @@ static int dec_phases(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "L1 %d, L2 %d, L3 %d", s16(f, 0), s16(f, 2), s16(f, 4));
 }
 
+static int dec_meter(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "grid import %d W, export %d W (100 W steps)",
+			100*s16(f, 2), 100*s16(f, 4));
+}
+
 /* the first 0x305 after a boot has T=66.7 °C: the 67 °C maximum in the
  * daily data on restart days */
 static int dec_si_bat(const frame_t *f, char *buf, size_t size) {
@@ -676,9 +681,10 @@ static const known_t known[] = {
 	{ 0x1B0, 0x7F0, "SLV%d", "frequency, current", 0, dec_freq_cur },
 	{ 0x1C0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1D0, 0x7F0, "SLV%d", "AC power?", 0, dec_pq },
-	// second value: steps of 100, survives a power cycle (29046500 and
-	// 27404000): a lifetime counter, operating time in s?
-	{ 0x1E0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
+	// first value: grid-side current in mA (ExtGridMs.A.phsB/C of the
+	// master's 1 s log); second value: steps of 100, survives a power
+	// cycle (29046500 and 27404000): a lifetime counter, operating time?
+	{ 0x1E0, 0x7F0, "SLV%d", "grid current mA, counter", 0, dec_2s32 },
 	// P and Q of the slave's phase, the same as GridMs.W/VAr.phsB/C in
 	// the 1 s log of the master (-1031 W, -222 var while charging 3100 W)
 	{ 0x1F0, 0x7F0, "SLV%d", "AC P, Q", 0, dec_pq_1f },
@@ -692,17 +698,20 @@ static const known_t known[] = {
 	{ 0x110, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 
 	/* Sunny Island to the battery */
-	{ 0x300, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
-	{ 0x301, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
+	// 0x301: P per phase in 100 W (+ discharging), 0x300 the same
+	// negative, 0x303 Q per phase in 100 var (the master's 1 s log)
+	{ 0x300, 0x7FF, "MSTR", "-P per phase, 100 W", 0, dec_phases },
+	{ 0x301, 0x7FF, "MSTR", "P per phase, 100 W", 0, dec_phases },
 	{ 0x302, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
-	{ 0x303, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
+	{ 0x303, 0x7FF, "MSTR", "Q per phase, 100 var", 0, dec_phases },
 	{ 0x304, 0x7FF, "MSTR", "AC inverter side", 0, dec_ac },
 	{ 0x305, 0x7FF, "MSTR", "battery", 0, dec_si_bat },
 	{ 0x306, 0x7FF, "MSTR", "state", 0, dec_si_state },
 	{ 0x307, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 	{ 0x308, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
 	{ 0x309, 0x7FF, "MSTR", "AC grid side", 0, dec_ac },
-	{ 0x30A, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
+	// bytes 2-3 grid import, 4-5 grid export (energy meter), 100 W
+	{ 0x30A, 0x7FF, "MSTR", "energy meter", 0, dec_meter },
 
 	/* BMS */
 	{ 0x351, 0x7FF, "BMS", "limits", 0, dec_limits },
