@@ -254,10 +254,14 @@ minutes):
 
   buy >= 0, sell >= 0   free: never limited (100 %)
   buy >= 0, sell < 0    no export: one common limit for all inverters,
-                        integral control of the grid power summed over
-                        the three phases (the meter nets them) to about
-                        "target" W import (50); an inverter in the shade
-                        doesn't hold the others back
+                        on the grid power summed over the three phases
+                        (the meter nets them): down while it exports, up
+                        while the import is above "target" W (50), held
+                        in between; so a battery in ZERO mode that keeps
+                        the grid at 0 itself is not fought (the panels
+                        only give way when it can't take more), and an
+                        inverter in the shade doesn't hold the others
+                        back
   buy < 0, sell < 0     off (0 %), except peak shaving: on a phase whose
                         load current (import plus what its solar makes
                         now) is above what its fuse allows, the inverter

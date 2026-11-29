@@ -72,10 +72,15 @@ static void no_export(solar_control_t *c, const solar_input_t *in,
 	// start from what they produce now, so the first step is small
 	if (c->prev != SOLAR_NO_EXPORT) c->p = clamp01(power/rated);
 
-	c->p = clamp01(c->p + SOLAR_GAIN*in->dt*(grid - in->target)/rated);
+	// down only on real export, up only above the target import, hold
+	// in between: a battery that keeps the grid at 0 itself (ZERO mode)
+	// then doesn't make the panels give way
+	if (grid < 0) c->p = clamp01(c->p + SOLAR_GAIN*in->dt*grid/rated);
+	else if (grid > in->target) c->p = clamp01(c->p + SOLAR_GAIN*in->dt*(grid - in->target)/rated);
 	all(inv, n, c->p);
-	snprintf(reason, size, "no export: grid %.0f W (target %.0f W), common limit %.1f %%",
-			grid, in->target, 100*c->p);
+	snprintf(reason, size, "no export: grid %.0f W (%s), common limit %.1f %%", grid,
+			grid < 0 ? "export: down" : grid > in->target ? "import above target: up" : "hold",
+			100*c->p);
 }
 
 /* OFF: 0, except on a phase that imports more than its fuse allows; the

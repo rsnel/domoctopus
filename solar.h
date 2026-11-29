@@ -25,8 +25,10 @@
  * any unit, only the signs matter):
  * - FREE: buy >= 0 and sell >= 0: never limited
  * - NO_EXPORT: buy >= 0, sell < 0: limited so that the grid power,
- *   summed over the phases (the meter nets them), stays at a small
- *   import (target)
+ *   summed over the phases (the meter nets them), doesn't go below 0:
+ *   the limit goes down on export, up when the import is above target,
+ *   and holds in between (so a battery that keeps the grid at 0 itself
+ *   is not fought)
  * - OFF: buy < 0 and sell < 0: off, except on a phase whose import is
  *   more than its fuse allows: there the inverter(s) of that phase make
  *   up the difference (peak shaving)
@@ -54,7 +56,7 @@ typedef struct solar_input_s {
 	double current[3];	/* A per phase (magnitude, the meter's) */
 	double voltage[3];	/* V per phase */
 	double allowed[3];	/* A per phase, what the fuse allows (fuse_max_current) */
-	double target;		/* W, NO_EXPORT: the import to aim at, e.g. 50 */
+	double target;		/* W, NO_EXPORT: above this import the limit rises, e.g. 50 */
 	double dt;		/* s since the previous call */
 } solar_input_t;
 

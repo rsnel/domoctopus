@@ -38,6 +38,10 @@ typedef struct house_s {
 	char reason[256];
 	double min_grid, max_import[3];	/* since the last reset */
 	int export_s;			/* seconds exporting more than 200 W */
+	double battery_max;		/* W: a battery in ZERO mode that keeps the
+					 * grid at 0 (charging or discharging) up to
+					 * this power, 0: none */
+	double battery;			/* W, + charging */
 } house_t;
 
 static void house_init(house_t *h, solar_regime_t r) {
@@ -74,12 +78,28 @@ static void second(house_t *h) {
 		double g = h->load[k];
 		for (int i = 0; i < N; i++) if (h->inv[i].phases & 1<<k) g -= h->inv[i].power;
 		h->in.grid[k] = g;
+	}
+	// the battery on all three phases, evenly, after a lag
+	if (h->battery_max > 0) {
+		double want = -(h->in.grid[0] + h->in.grid[1] + h->in.grid[2]) + h->battery;
+		if (want > h->battery_max) want = h->battery_max;
+		if (want < -h->battery_max) want = -h->battery_max;
+		h->battery += (want - h->battery)*(1 - exp(-1/TAU));
+		for (int k = 0; k < 3; k++) h->in.grid[k] += h->battery/3;
+	}
+	for (int k = 0; k < 3; k++) {
+		double g = h->in.grid[k];
 		h->in.current[k] = fabs(g)/h->in.voltage[k];
 		if (g/h->in.voltage[k] > h->max_import[k]) h->max_import[k] = g/h->in.voltage[k];
 	}
 	if (grid_total(h) < h->min_grid) h->min_grid = grid_total(h);
 	if (grid_total(h) < -200) h->export_s++;
 	solar_control(&h->c, &h->in, h->inv, N, h->reason, sizeof(h->reason));
+}
+
+/* no export: settles between a little export and the target (+ margin) */
+static int in_band(const house_t *h) {
+	return grid_total(h) > -40 && grid_total(h) < 80;
 }
 
 static void run(house_t *h, int seconds) {
@@ -115,17 +135,17 @@ int main(void) {
 	// no export, from full production: down to a small import
 	h.in.regime = SOLAR_NO_EXPORT;
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30, "no export after 60 s: grid %.0f W", grid_total(&h));
+	CHECK(in_band(&h), "no export after 60 s: grid %.0f W", grid_total(&h));
 	reset_extremes(&h);
 	run(&h, 120);
-	CHECK(h.min_grid > 0, "no export, steady: never exports (min %.0f W)", h.min_grid);
+	CHECK(h.min_grid > -40, "no export, steady: at most a few W export (min %.0f W)", h.min_grid);
 	CHECK(fabs(h.inv[0].limit - h.inv[1].limit) < 1e-9, "one common limit");
 	CHECK(strstr(h.reason, "no export: grid"), "%s", h.reason);
 
 	// a cloud over the sb40: the others make up for it
 	h.sun[1] = 300;
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30, "sb40 in the shade: grid %.0f W", grid_total(&h));
+	CHECK(in_band(&h), "sb40 in the shade: grid %.0f W", grid_total(&h));
 	CHECK(h.inv[0].power > 250 && h.inv[2].power > 250, "the sb15s produce more (%.0f, %.0f W)",
 			h.inv[0].power, h.inv[2].power);
 
@@ -133,14 +153,20 @@ int main(void) {
 	h.sun[1] = 4000;
 	h.load[0] += 2000;
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30, "more load: grid %.0f W", grid_total(&h));
+	CHECK(in_band(&h), "more load: grid %.0f W", grid_total(&h));
 	// and off again: briefly exports, then back
 	h.load[0] -= 2000;
 	reset_extremes(&h);
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30, "load off: grid %.0f W", grid_total(&h));
+	CHECK(in_band(&h), "load off: grid %.0f W", grid_total(&h));
 	CHECK(h.min_grid > -2100 && h.export_s <= 8, "load off: exports at most briefly (min %.0f W, %d s)",
 			h.min_grid, h.export_s);
+
+	// between 0 and the target: the limit holds
+	double held = h.inv[1].limit;
+	for (int k = 0; k < 3; k++) h.load[k] += 8;
+	run(&h, 30);
+	CHECK(fabs(h.inv[1].limit - held) < 0.01, "grid between 0 and target: holds (%.3f -> %.3f)", held, h.inv[1].limit);
 
 	// more load than all solar: 100 %, no wind up
 	for (int k = 0; k < 3; k++) h.load[k] = 4000;
@@ -149,8 +175,22 @@ int main(void) {
 	for (int k = 0; k < 3; k++) h.load[k] = 300;
 	reset_extremes(&h);
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30 && h.export_s <= 10, "back down quickly (min %.0f W, %d s)",
+	CHECK(in_band(&h) && h.export_s <= 10, "back down quickly (min %.0f W, %d s)",
 			h.min_grid, h.export_s);
+
+	// a battery in ZERO mode (keeps the grid at 0) that can take the
+	// surplus: the panels are not curtailed
+	house_init(&h, SOLAR_NO_EXPORT);
+	h.battery_max = 6000;
+	run(&h, 300);
+	CHECK(h.inv[1].limit > 0.9 && h.battery > 5000, "battery takes the surplus: solar stays (%.2f, battery %.0f W)",
+			h.inv[1].limit, h.battery);
+	// the battery full (it can take only 1 kW): solar goes down to no export
+	h.battery_max = 1000;
+	reset_extremes(&h);
+	run(&h, 120);
+	CHECK(grid_total(&h) > -100 && grid_total(&h) < 100, "battery nearly full: grid %.0f W", grid_total(&h));
+	CHECK(h.inv[1].limit < 0.9, "battery nearly full: solar limited (%.2f)", h.inv[1].limit);
 
 	// off: everything to 0
 	house_init(&h, SOLAR_OFF);
@@ -203,7 +243,7 @@ int main(void) {
 	CHECK(h.inv[0].limit == 1 && h.inv[1].limit == 1 && strstr(h.reason, "no fresh grid data"), "%s", h.reason);
 	h.in.meter_valid = 1;
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30, "meter back: grid %.0f W", grid_total(&h));
+	CHECK(in_band(&h), "meter back: grid %.0f W", grid_total(&h));
 
 	// from off to no export: starts from the production (0), rises
 	house_init(&h, SOLAR_OFF);
@@ -213,7 +253,7 @@ int main(void) {
 	run(&h, 1);
 	CHECK(h.inv[1].limit < 0.05, "off -> no export: starts low (%.3f)", h.inv[1].limit);
 	run(&h, 60);
-	CHECK(fabs(grid_total(&h) - 50) < 30 && h.min_grid > -100, "off -> no export: grid %.0f W, min %.0f W",
+	CHECK(in_band(&h) && h.min_grid > -100, "off -> no export: grid %.0f W, min %.0f W",
 			grid_total(&h), h.min_grid);
 
 	printf("%d checks, %d failures\n", checks, failures);
