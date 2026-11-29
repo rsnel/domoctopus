@@ -239,6 +239,10 @@ static int dec_pq(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "P=%d W? (+: charging), %d", s32(f, 0), s32(f, 4));
 }
 
+static int dec_pq_1f(const frame_t *f, char *buf, size_t size) {
+	return snprintf(buf, size, "P=%d W (+: discharging), Q=%d var", s32(f, 0), s32(f, 4));
+}
+
 /* 0x20n: the first value is V*I of 0x18n/0x1Bn (459 at 230 V, 2.0 A;
  * 4573 at 228.2 V, 20.04 A in October): apparent power; the second 3
  * (inverter off) or 4 (inverter on, also before the relays close) */
@@ -674,7 +678,9 @@ static const known_t known[] = {
 	// second value: steps of 100, survives a power cycle (29046500 and
 	// 27404000): a lifetime counter, operating time in s?
 	{ 0x1E0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
-	{ 0x1F0, 0x7F0, "SLV%d", "follows the load?", 0, dec_2s32 },
+	// P and Q of the slave's phase, the same as GridMs.W/VAr.phsB/C in
+	// the 1 s log of the master (-1031 W, -222 var while charging 3100 W)
+	{ 0x1F0, 0x7F0, "SLV%d", "AC P, Q", 0, dec_pq_1f },
 	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_20n },
 
 	/* low digit 0, probably the master */

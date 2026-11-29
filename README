@@ -225,7 +225,8 @@ State of the Sunny Island cluster from its CAN bus
 The setpoint registers (40149, 40151, ...) are write only, and their
 readable companions (44425, 44427) answer NaN. The master of the
 cluster does tell its slaves what it does, on the CAN bus between them,
-100 times a second. With a CAN bridge that publishes every frame on
+100 times a second. (CAN.md describes all frames on that bus and what
+happens on it when the cluster changes state.) With a CAN bridge that publishes every frame on
 MQTT (canbus/<id>, JSON {"data": "<hex>", ...}, as for cansniff) and
 "canbus": "canbus" at the si60 in the configuration, domoctopus
 publishes (retained) on domoctopus/si60/cluster:

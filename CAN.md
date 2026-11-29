@@ -1,0 +1,417 @@
+# The CAN bus of a Sunny Island 6.0H three-phase cluster
+
+What the frames on the cluster bus of three SMA Sunny Island 6.0H-13 and
+a JK-BMS mean, and what happens on the bus when the cluster starts, goes
+on and off the grid, saves energy or gets a new power setpoint. Nothing
+here comes from SMA documentation of the bus: it was all reverse
+engineered from captures (cansniff, a CANable at 500 kbit/s), next to the
+Modbus registers, the 1 s log of the master (DA files on the SD card) and
+the operating manual SI44M-80H-13-BE-en-15.
+
+Confidence is marked per field:
+
+- **sure**: checked against an independent source (Modbus, the 1 s log,
+  the manual, an external protocol description) or beyond doubt from many
+  observations
+- **likely**: consistent with everything seen, not checked independently
+- **guess**: a hypothesis; a `?` in a decoder name means the same
+
+The decoders are in `candecode.c` (used by `cansniff` and, for 0x010 and
+0x070, by `domoctopus`' cluster status in `cluster.c`).
+
+## The setup
+
+```
+JK-BMS ── CAN ── master (L1) ── slave 1 (L2) ── slave 2 (L3) ── CANable
+                 ComSync          ComSync          ComSync
+```
+
+- 500 kbit/s, 11-bit identifiers, **little endian** everywhere except
+  0x060.
+- The ComSync RJ45 (manual and battery-gateway manuals): pin 2 ground,
+  4/5 CAN-H/CAN-L, **3/6 SYNC-H/SYNC-L** ("for cluster communication"),
+  1, 7, 8 reserved. The SMA terminator plug terminates both CAN and SYNC
+  (100 Ω each). What is on SYNC has not been measured yet; CAN carries no
+  phase information (see *Going on the grid*), so the phase reference of
+  the slaves almost certainly runs over SYNC.
+- Identifier scheme: low digit 0 is the master (or the cluster as a
+  whole), low digit 1/2 is slave 1/2 with the same layout for both; the
+  CANopen ranges (0x000, 0x080, 0x580/0x600, 0x700) use the node number
+  1/2 of the slaves.
+- Serial numbers of the Sunny Islands are in no frame (not even 24 bits
+  of them); they only appear in the text of 0x561. The master knows the
+  slaves by node number (1 = L2, 2 = L3), assigned once in the
+  installation assistant. Modbus 40783/40785 on the master give the
+  slaves' serial numbers.
+
+## Overview of the identifiers
+
+| id | from | rate | what | conf. |
+|---|---|---|---|---|
+| 0x000 | master | event | CANopen NMT (start all nodes) | sure |
+| 0x001 | master | 10 Hz | status word (0x0220 normal) | guess |
+| 0x005 | ? | 2 Hz | always 01 | – |
+| 0x010 | master | 100 Hz | **cluster command**: state, relays, f, V, energy saving | sure |
+| 0x020 | master | 10 Hz | bytes 6-7 change while synchronising | – |
+| 0x03n | slave n | 100 Hz | slave state, relay, fast power values | sure (state, relay) |
+| 0x04n | slave n | 10 Hz | DC power and more | likely |
+| 0x051 | ? | 10 Hz | always 0 | – |
+| 0x060 | master | 1 Hz | charge voltage setpoint (big endian) | sure |
+| 0x070 | master | 100 Hz | **power reference of the cluster** | sure |
+| 0x08n | master | 50 Hz, start only | zero-length frames for node n | guess |
+| 0x110 | master | 10 Hz | always 0 | – |
+| 0x18n | slave n | 4.5 Hz | AC voltage inverter side, grid side | sure |
+| 0x19n | slave n | 0.4 Hz | two temperatures | likely |
+| 0x1An | slave n | 2 Hz | always 0 | – |
+| 0x1Bn | slave n | 2 Hz | frequency, AC current | sure |
+| 0x1Cn | slave n | 4 Hz | 0/1/2, changes at transitions | – |
+| 0x1Dn | slave n | 4 Hz | AC power (+ charging) | likely |
+| 0x1En | slave n | 1 Hz | current-like value, lifetime counter | guess |
+| 0x1Fn | slave n | 1 Hz | AC P and Q of the slave's phase | sure |
+| 0x20n | slave n | 2 Hz | apparent power, inverter state | likely |
+| 0x300-0x30A | master | 1 Hz | SMA battery protocol: AC per phase, battery, state | partly sure |
+| 0x351-0x381 | BMS | 1 Hz | Victron CAN-bus BMS protocol | sure |
+| 0x561 | all three comm. boards | text | debug text, events, boot log | sure |
+| 0x58n/0x60n | slave n / master | event | CANopen SDO: parameters, date, time, commands | sure |
+| 0x70n, 0x7C0 | slaves, ? | event | CANopen boot-up / heartbeat | sure |
+
+## The master
+
+### 0x010: the cluster command (100 Hz) — sure
+
+The master's command to the slaves; every state change of the cluster is
+visible here first and the slaves follow it within milliseconds.
+
+| bytes | meaning |
+|---|---|
+| 0 | cluster state: **1** starting (master boots, slaves being configured), **2** standby, **3** active (from the button press: soft start, waiting, synchronising, on the grid) |
+| 1 | bits: **0** grid relays closed (the *synchronous click*; both slaves close within 3 ms), **1** inverters on (bridges run), **4** set for one frame every 250 ms, **7** set once at the start (the button press) |
+| 2-3 | frequency in 1/256 Hz (12800 = 50.000 Hz). Before the relays close the slaves run at exactly this frequency (0x1Bn). 50.000 in standby and while waiting; while synchronising the measured grid frequency − 0.10 Hz; on the grid and in energy saving no longer the inverter frequency (frozen at the last value, or a control output that jumps around 49.9-50.3 right after the click) |
+| 4-5 | voltage setpoint, ~0.01 V but about 3 % above the measured voltage (23683 = 236.83 while the inverters make 230.0 V); raised by ~1.3 % while synchronising, when each unit matches its own grid phase |
+| 6 | 0x00 normal, **0x0F energy saving** |
+| 7 | 0x02 standby, **0x04** island voltage up (230 V/50 Hz, relays open, waiting), **0x0A** synchronising and on the grid |
+
+Example (`0303E431BE5D000A`): state 3, relays closed and inverters on,
+49.891 Hz, voltage setpoint 239.98, no energy saving, synchronising/on
+the grid. Byte 6 follows Modbus 40805 (energy saving mode) only while
+40151 = Act; with 40151 = Ina the master decides on energy saving
+itself.
+
+The frame is sent with the master's crystal: 99.99 frames/s, also while
+the inverters run at 49.88 Hz (it would be 99.76 if it were locked to
+the waveform). So its timing carries no phase.
+
+### 0x070: power reference (100 Hz) — sure
+
+| bytes | meaning |
+|---|---|
+| 0-3 | 0 |
+| 4 | bit 4: cluster complete (0x04/0x05 with the master alone and during the start, 0x06 while the slaves synchronise at the start, then 0x14); bit 0 toggles now and then |
+| 6-7 | signed, **half the effective power reference of the cluster in W** (+ discharging, AC side) |
+
+- With 40151 = Act it follows the last written 40149 after a ramp of
+  about 5 s (800 W → 794 ×2; 8600 W → 8434 after 4 s, 8548 after 10 s).
+- It is limited: 8600 W written gives about 8500-8550 W.
+- With 40151 = Ina it is the output of the cluster's own
+  self-consumption controller.
+- In energy saving and in standby it keeps its last value (not valid);
+  `cluster.c` treats it as valid only while byte 0 of 0x010 is 3, the
+  relays are closed and there is no energy saving.
+- **Discharging to charging is not direct**: +8600 W → −3100 W written
+  at 15:24:04 gave 8522 W for another 45 s, then (with an SDO write
+  0x2C1C := 2 to both slaves) a fall to a floor of about 2330 W in 20 s,
+  40 s at that floor, then (0x2C1C := 1) −3100 W within 6 s: 85 s in
+  total. Charging to discharging and changes within one direction were
+  immediate (ramp of a few s).
+
+### 0x001 (10 Hz) — guess
+
+`2002` in normal operation; `0000` while the master boots, `3802` for
+7 s during the start, then `2002` again. A status word of the master.
+
+### 0x020, 0x110, 0x051, 0x005
+
+- 0x020: bytes 6-7 are 22609 (`5158`) normally, 22199 (`B756`) while
+  synchronising; the rest 0.
+- 0x110, 0x051: always 0 so far. 0x005: always `01`, 2 Hz.
+
+### 0x060: charge voltage setpoint (1 Hz) — sure
+
+Two bytes, **big endian**, 0.1 V: `0228` = 55.2 V on the grid, `021E` =
+54.2 V in standby and while synchronising (changes a second after the
+relays open or close), `0000` right after a boot. The same value is in
+0x306 bytes 6-7 and the BMS's 0x351 (55.2 V).
+
+### 0x08n: start (50 Hz, 3 s) — guess
+
+Zero-length frames for node n at 50 Hz for about 3 s during the cluster
+start, while 0x070 byte 4 is 0x06: part of bringing the slaves into the
+cluster (the continuous phase reference is not on CAN).
+
+## The slaves (n = 1: L2, n = 2: L3)
+
+### 0x03n: state and fast values (100 Hz) — sure for bytes 0-1
+
+| bytes | meaning |
+|---|---|
+| 0 | slave state: **2** standby, **3** inverter on, not on the grid (soft start, waiting, synchronising; 9/0x0A briefly before), **4** on the grid, **0x0B** energy saving (0x0B/0x0D briefly when the relays close) |
+| 1 | 0x20, bit 2 (0x24) **grid relay closed**: set by both slaves within 3 ms of the master's 0x010 bit 0 |
+| 2-3 | signed, −4915 − P_dc (the DC power of 0x04n word 0): −4915 at 0 W, −3811 at −1106 W, −5809 at +894 W; 0x8001 (invalid) while the inverter is off |
+| 4-5 | signed, power-like (−1127 at −1106 W DC, +922 at +895 W), changes every frame |
+| 6-7 | signed, power-like, about 0.65 × bytes 4-5 |
+
+### 0x04n: DC power (10 Hz) — likely
+
+| word | meaning |
+|---|---|
+| 0 | DC power in W, + discharging: a bit more than the AC power when discharging (175 at 150 W AC, ~4840 at 4600 W), less when charging (−1106 at −1041 W AC); 27-28 W own consumption in standby |
+| 1 | about −1.33 × word 0 (1470 at −1106) |
+| 2 | slowly varying (an integrator?): −29 → −23 over a minute on the grid. **While synchronising** (relays open) small values 3..12 that follow the phase difference to the grid with one period per slip cycle; the synchronous click came 10-26° before its maximum in all three runs of 2026-11-29 |
+| 3 | word 0 − 4915 (the same constant as 0x03n) |
+
+### 0x18n: AC voltages (4.5 Hz) — sure
+
+Two unsigned 32-bit values in mV: **inverter side**, then **grid side**
+(`2B830300A8860300`: 230.187 V and 231.080 V). The inverter side is 0 in
+standby, ramps up in 2 s at the soft start and decays in ~1.3 s at the
+stop.
+
+### 0x19n: temperatures (0.4 Hz) — likely
+
+Two signed 32-bit values in m°C (37.370 and 23.522 °C): transformer and
+inverter (bridge) temperature, like Coolsys.Tr/Inverter.TmpVal of the
+master in the 1 s log.
+
+### 0x1Bn: frequency and current (2 Hz) — sure
+
+Unsigned 32-bit inverter-side frequency in mHz (49890 while
+synchronising, equal to 0x010), signed 32-bit AC current in mA (1006 =
+the filter current with the relays open, 4594 on the grid at 1041 W,
+matching the 1 s log).
+
+### 0x1Cn (4 Hz)
+
+32 bit, 0, 1 or 2: 0 for ~2 s at every transition (stop, click, energy
+saving), then 2 (after a stop, a boot, until the next transition) or 1.
+Meaning unknown.
+
+### 0x1Dn: AC power (4 Hz) — likely
+
+Signed 32-bit power in W with **+ charging** (1035 while charging
+3100 W, −821 discharging, −380 at 1203 W in October), then a second
+value near 0 (−213 to 0 when it changed, not Q).
+
+### 0x1En (1 Hz) — guess
+
+First value: follows the current, perhaps the active current in mA
+(4499 charging at 4.59 A, 141 while synchronising), slow. Second value:
+steps of 100, survives a power cycle: a lifetime counter (operating time
+in s?).
+
+### 0x1Fn: P and Q (1 Hz) — sure
+
+Signed 32-bit active power in W (+ discharging) and reactive power in
+var of the slave's phase, identical to GridMs.W/VAr.phsB/C in the
+master's 1 s log (−1031 W, −222 var while charging 3100 W; 2 W, −232 var
+with the relays open: the filter).
+
+### 0x20n (2 Hz) — likely
+
+Unsigned 32-bit apparent power in VA (V·I of 0x18n/0x1Bn: 1054 VA at
+1041 W/−222 var), then 3 (inverter off) or 4 (inverter on, also before
+the relays close), then `0100`.
+
+## The master to the battery: 0x300-0x30A (SMA battery protocol, 1 Hz)
+
+| id | meaning | conf. |
+|---|---|---|
+| 0x300-0x303, 0x308, 0x30A | three signed 16-bit values per phase, small (−10..10); 0x30A byte 2 changes (24/25/54/55) | – |
+| 0x304 | **AC inverter side**: V L1, L2, L3 in 0.1 V, f in 0.01 Hz (the slaves' voltages included) | sure |
+| 0x305 | battery: V 0.1 V, I 0.1 A (+ discharging), T 0.1 °C, SOC 0.1 % (`0E020300B5008A02`: 52.6 V, 0.3 A, 18.1 °C, 65.0 %); the first frame after a boot has T = 66.7 °C (the bogus 67 °C maximum on restart days) | sure |
+| 0x306 | SOH %, charge procedure, state, error (847 for 5 s at the start), charge voltage setpoint 0.1 V | likely |
+| 0x307 | `0006C63302xx0000`, byte 5 changes (0x00/0x12/0x18) | – |
+| 0x309 | **AC grid side**: V L1, L2, L3 in 0.1 V, f in 0.01 Hz (the only grid frequency on the bus) | sure |
+
+## The BMS: 0x351-0x381 (Victron CAN-bus BMS protocol, 1 Hz) — sure
+
+Checked against a public decoder of the Victron protocol and the BYD
+reverse engineering, and against the data.
+
+| id | meaning (example from 2026-11-29) |
+|---|---|
+| 0x351 | charge voltage 0.1 V, charge current limit 0.1 A, discharge current limit 0.1 A, discharge voltage 0.1 V (55.2 V, 456 A, 456 A, 42.2 V) |
+| 0x355 | SOC %, SOH %, SOC 0.01 % (65, 100, 64.90) |
+| 0x356 | V 0.01 V, I 0.1 A (**+ charging**, the opposite of 0x305), T 0.1 °C (52.71 V, −6.0 A, 18.1 °C) |
+| 0x35A | alarms (bytes 0-3) and warnings (4-7), 2 bits per item: 10 ok, 01 active |
+| 0x35E, 0x370 | manufacturer/name, ASCII ("JK-BMS") |
+| 0x35F | product id, firmware, available capacity Ah (2039 Ah at 65 % of 3140) |
+| 0x360 | always 0 |
+| 0x372 | batteries online / offline (10 online) |
+| 0x373 | lowest/highest cell voltage mV, lowest/highest cell temperature K (3.293..3.296 V, 15.9..19.9 °C) |
+| 0x374-0x377 | ASCII: which battery/cell has the lowest/highest V and T ("03::01") |
+| 0x378 | charged/discharged energy 0.1 kWh (702.4 / 636.7) |
+| 0x379 | installed capacity Ah (3140) |
+| 0x380, 0x381 | serial number, ASCII |
+
+## Text: 0x561 — sure
+
+The debug output of the communication boards (Sunny Communication Board,
+K66). All three boards use this id, so while the slaves boot their lines
+are interleaved character by character. Event lines look like
+`Evt(kommend): 10427 ...`; `cansniff` appends the short text of the
+event from the manual (212 codes, `can_event_text()`), e.g. 7613 energy
+meter CAN fault, 10061 feeding the grid, 10416/10417 manual start/stop,
+10427 transfer relay. The text also contains the serial numbers ("ODBWA
+API: Found 0x0172_<serial>", "NBNS0=SMA<serial>"), the "TLC" link of
+each board with its own DSP, and the 5 minute logger table ("Object LRI
+value").
+
+## CANopen
+
+### NMT and heartbeat (0x000, 0x70n, 0x7C0) — sure
+
+At the cluster start the slaves send a boot-up (`0x701`/`0x702` `00`)
+and the master answers with "start all nodes" (`0x000` `01 00`).
+`0x7C0` `05`: node 0x40 operational (who that is is unknown).
+
+### SDO (0x60n requests, 0x58n responses) — sure for the protocol
+
+Only the master writes, always expedited 4 bytes (`23 idx idx sub
+value`), and the slaves answer `60` (ok). Not one abort in 22 minutes.
+
+| when | index := value | meaning |
+|---|---|---|
+| every ~21 s | 2D67 := date, 2D68 := time | the master sets the slaves' clock |
+| going off the grid | **2D6F := 1** | deactivate (0.3 s before 0x010 state 2) |
+| at a boot | reads 2D4E, 2D1A, 2D52, 2D1E, 258D; writes 2D48 := 1, 2D4B := 1 | – |
+| discharging → charging | 2C1C := 2 at the start of the descent, 2C1C := 1 when it goes into charging; also 2C1C := 1 after a boot | guess: charge/discharge mode of the slaves |
+| every start (button) | ~70 parameters into both slaves, ~0.3 s apart, see below | nominal values and grid code |
+
+The parameter block at every start, with guesses based on the values
+(Un = 230 V, fn = 50 Hz, VDE-AR-N 4105 / EN 50549 limits):
+
+| index | value | guess |
+|---|---|---|
+| 2501 | 50000 | fn 50.000 Hz |
+| 2502 | 230000 | Un 230.000 V |
+| 2449 | 264500 | 264.5 V = 1.15 Un |
+| 2504, 2505 | −199, −1729 | – |
+| 2509, 252C, 2710 | 20000, 3000, 100000 | – |
+| 2E00-2E05 | 66000, 44000, 50000, 299000, 69000, 25000 | – |
+| 2E0D-2E10 | 10, 15, 25, 40 | – |
+| 2E53 | 60 | 60 s, the grid observation time? (the click timer is 64 s) |
+| 2E82/2E83 | 51500 / 100 | f > 51.5 Hz, 100 ms |
+| 2E86/2E87 | 47500 / 100 | f < 47.5 Hz, 100 ms |
+| 2E88/2E89 | 287500 / 100 | U > 287.5 V (1.25 Un), 100 ms |
+| 2E8A/2E8B | 276000 / 200 | U > 276 V (1.2 Un), 200 ms |
+| 2E8E/2E8F | 184000 / 3000 | U < 184 V (0.8 Un), 3 s |
+| 2E90 | 195500 | 0.85 Un |
+| 2E91 | 253000 | 1.1 Un (10 minute mean) |
+| 2E92, 2E93 | 299000, 69000 | 1.3 Un, 0.3 Un |
+| 2E94/2E95 | 49500 / 50100 | reconnect window 49.5-50.1 Hz |
+| 2E80/2E81, 2E84/2E85, 2E8C/2E8D | 60000/30000, 44000/30000, 46000/10000 | – |
+| 24AF, 24B0, 24B1, 2EBC-2EBD | 1200, 500, 20, 30000 | the tail is sent in a triangle (24AF 24B0 24B1 2EBD, 24B0 24B1 2EBD, 24B1 2EBD, 2EBD, 2EBC) |
+
+## Behaviour
+
+Times are from the captures of 2026-11-28/29 (the CAN timestamps are
+the bridge's; the master's 1 s log runs 1-2 s behind them and many of
+its values change only every ~3 s).
+
+### Cluster start (master button, slaves off)
+
+```
+  0 s    only the BMS on the bus (that does not wake the slaves)
+  0      the master's communication board boots (0x561 text)
+  5.3    the master's DSP sends 0x010/0x070/0x001/0x020/0x110
+  5.6    the slaves' communication boards boot
+  8.6    0x300..0x30A to the battery (0x305 T bogus once), 0x060
+ 10.7    the slave DSPs send 0x03n, 0x04n (own use ramps up to 28 W)
+ 11.7    0x306 state 2, error 847, for 5 s
+ 13      CANopen boot-up of the slaves, NMT start, SDO parameters
+ 13.7    0x309 has the voltages of L2 and L3 (from the slaves)
+ 15.4    0x070 byte 4 0x06, 0x081/0x082 at 50 Hz for 3 s
+ 16      0x010 byte 0 1 -> 2 (standby)
+ 18.4    0x070 byte 4 0x14: cluster complete
+```
+
+A power cycle of the master alone (2026-11-29 15:33-15:34) looked the
+same from 0x010 state 1 (15:34:10.7) to state 2 (15:34:21.3); 0x001 was
+`0000`, then `3802`, then `2002`; 0x060 `0000`, then 54.2 V.
+
+### Going on the grid (master button until the beep)
+
+All through 0x010; the SDO parameter block runs in parallel.
+
+1. **Start**: 0x010 byte 0 2 → 3, byte 1 bit 7 for one frame, bit 1
+   (inverters on). The slaves go to state 3 each on its own (the
+   *non-synchronous* click: their inverter relays).
+2. **Soft start**: the inverters ramp up to 230.0 V / 50.000 Hz in about
+   2 s, relays to the grid open (0x18n inverter side, 0x304). 0x010
+   byte 7 0x04.
+3. **Reconnection timer**: byte 7 stays 0x04 until **64.2-64.3 s after
+   the cluster went to standby** (byte 0 = 2: after a stop, or after the
+   master booted). A start later than that goes on at once (0x04 for
+   30 ms instead of 3 or 17 s). Nothing on the bus ends the wait.
+4. **Synchronising**: byte 7 0x0A. In ~2.5 s the frequency goes to the
+   measured grid frequency − 0.10 Hz (grid 49.99 → 49.89, grid 49.97 →
+   49.875), so the phase slips through the grid once every ~10 s; each
+   unit matches its amplitude to its own grid phase (0x304 against 0x309
+   within 0.5-1 V).
+5. **The synchronous click**: 0x010 byte 1 bit 0; both slaves set 0x03n
+   byte 1 bit 2 within 3 ms and go to state 4; 0x070 starts to carry
+   the power reference; event 10061; 0x060 54.2 → 55.2 V about 2 s later. The click
+   came 10.3-13.7 s after the start of synchronising, but always at the
+   same point of the slip (10-26° before the maximum of 0x04n word 2):
+   it is phase controlled. Nothing from the slaves changes before it:
+   the master decides alone (it measures L1 inverter and grid itself).
+
+| run 2026-11-29 | standby | start | synchronising | click |
+|---|---|---|---|---|
+| 1 | 15:26:07.944 | 15:27:07.7 | 15:27:12.247 (+64.30 s) | 15:27:24.352 |
+| 2 | 15:29:02.655 | 15:30:07.4 | 15:30:08.948 (+66.3 s) | 15:30:22.660 |
+| 3 (after boot) | 15:34:21.283 | 15:35:07.0 | 15:35:25.507 (+64.22 s) | 15:35:35.847 |
+
+### Going off the grid (the same button)
+
+SDO 2D6F := 1 to both slaves, 0.3 s later 0x010 state 2 (byte 7 0x02,
+frequency back to 50.000), the slaves open their relays within 8 ms, the
+inverter voltages decay in 1.3 s; 0x070 keeps its last value; 0x060
+55.2 → 54.2 V.
+
+### Energy saving
+
+- **Enter** (40805 := On with 40151 = Act, or by the cluster itself with
+  Ina): 0x010 byte 6 0x00 → 0x0F about 0.5 s after the write; the slaves
+  go to state 0x0B, 0x1Cn 0 for 2 s then 1; 0x070 freezes; the relays
+  stay closed (0x03n byte 1 bit 2, 0x010 byte 1 bit 0); the slaves' DC
+  power drops to about −14 W.
+- **Leave** (40805 := Off, or a setpoint): byte 6 back to 0x00 about
+  1.4 s after the write, the slaves back to state 4.
+- In the master's 1 s log: Operation state EnSavGri, PubGri.Stt
+  EnSavStop for a few seconds at the transition.
+
+### A new setpoint (40149, with 40151 = Act)
+
+0x070 ramps to half the new value in about 5 s (most of it in 2 s);
+0x1Dn, 0x1Fn, 0x20n, 0x04n and 0x1Bn follow with their own rates. From
+discharging to charging see 0x070: 85 s with a hold and a floor, with
+SDO 0x2C1C. The cluster caps a setpoint of 8600 W at about 8500 W.
+
+### Modbus and the bus
+
+- 40151 := Ina: 0x070 becomes the output of the cluster's own controller
+  (e.g. +190 W for the house load) and the cluster decides on energy
+  saving itself (40805 is ignored).
+- No Modbus read-back of the setpoint (44425/44427 are NaN); 0x070 is
+  the only way to see the setpoint that is in effect.
+
+## What is still open
+
+- What is on the SYNC pair (pins 3/6) and how it relates to the phase of
+  the master's sine, the click and the 250 ms tick of 0x010.
+- The meaning of 0x04n words 1-2 (word 2 follows the phase difference
+  while synchronising), 0x03n bytes 4-7, 0x1Cn, 0x1En word 0, 0x020,
+  0x307, 0x30A and the small per-phase values of 0x300-0x303/0x308.
+- The SDO parameters without a guess, and what 0x2C1C does.
+- The behaviour off-grid (the cluster forming the grid on its own).
