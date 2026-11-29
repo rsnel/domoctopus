@@ -33,6 +33,13 @@
  *   with the cluster slaves (master boot log: "TLC-Slave now online" with
  *   the slaves off); the "Object LRI value" table is the 5 minute data
  *   logger
+ * - serial numbers (master 3012345678, slave 1 3012345674, slave 2
+ *   3012345677, Modbus 30057/40783/40785) are in no frame of the
+ *   captures, not even 24 bits of them; only in the text of 0x561 (each
+ *   communication board: "ODBWA API: Found 0x0172_<serial> ... for own
+ *   ODB Address", "NBNS0=SMA<serial>"); the master knows the slaves by
+ *   node number (1 = L2, 2 = L3), probably assigned once by serial number
+ *   in the installation assistant and stored in the slaves
  * - 0x000, 0x700+n: CANopen NMT; at the cluster start the slaves send a
  *   boot-up (0x701/0x702 00) and the master answers with "start all
  *   nodes" (0x000 01 00); 0x7C0 05: node 0x40 operational (who?)
