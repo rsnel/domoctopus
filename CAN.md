@@ -61,7 +61,7 @@ JK-BMS ── CAN ── master (L1) ── slave 1 (L2) ── slave 2 (L3) ─
 | 0x08n | master | 50 Hz, start only | zero-length frames for node n | guess |
 | 0x110 | master | 10 Hz | always 0 | – |
 | 0x18n | slave n | 4.5 Hz | AC voltage inverter side, grid side | sure |
-| 0x19n | slave n | 0.4 Hz | two temperatures | likely |
+| 0x19n | slave n | 0.4 Hz | transformer and inverter temperature | sure |
 | 0x1An | slave n | 2 Hz | always 0 | – |
 | 0x1Bn | slave n | 2 Hz | frequency, AC current | sure |
 | 0x1Cn | slave n | 4 Hz | 0/1/2, changes at transitions | – |
@@ -176,11 +176,14 @@ Two unsigned 32-bit values in mV: **inverter side**, then **grid side**
 standby, ramps up in 2 s at the soft start and decays in ~1.3 s at the
 stop.
 
-### 0x19n: temperatures (0.4 Hz) — likely
+### 0x19n: temperatures (0.4 Hz) — sure
 
-Two signed 32-bit values in m°C (37.370 and 23.522 °C): transformer and
-inverter (bridge) temperature, like Coolsys.Tr/Inverter.TmpVal of the
-master in the 1 s log.
+Two signed 32-bit values in m°C (37.370 and 23.522 °C): **transformer
+temperature**, then **inverter temperature** of the slave (confirmed by
+Rik's own decoder). They are the slave counterparts of
+Coolsys.Tr.TmpVal and Coolsys.Inverter.TmpVal of the master, but they
+are **not** in the master's 1 s log and not in Modbus: this frame is
+the only place to read the slaves' temperatures.
 
 ### 0x1Bn: frequency and current (2 Hz) — sure
 

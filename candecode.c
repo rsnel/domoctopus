@@ -676,6 +676,8 @@ static const known_t known[] = {
 	{ 0x030, 0x7F0, "SLV%d", "state", 0, dec_03n },
 	{ 0x040, 0x7F0, "SLV%d", "DC power?", 0, dec_04n },
 	{ 0x180, 0x7F0, "SLV%d", "AC voltages", 0, dec_volts },
+	// transformer, inverter temperature (the slaves' temperatures are
+	// in neither the 1 s log of the master nor Modbus)
 	{ 0x190, 0x7F0, "SLV%d", "temperatures", 0, dec_temps },
 	{ 0x1A0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1B0, 0x7F0, "SLV%d", "frequency, current", 0, dec_freq_cur },
