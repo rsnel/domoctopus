@@ -619,6 +619,14 @@ typedef struct data_s {
 	int bc_mode, bc_mode_valid, bc_setpoint_valid;
 	double bc_setpoint;		/* W AC of the cluster, + to the AC side */
 	time_t bc_written;		/* monotonic, 0: never */
+	double bc_written_d;		/* monotonic_d() of the last write */
+	/* interference: someone else steering the battery inverter */
+	int bc_ext;			/* BC_EXT_*, as published */
+	char bc_ext_detail[160];
+	double bc_mqtt_when;		/* last write via .../modbus/<reg>, 0: never */
+	char bc_mqtt_what[96];
+	double bc_mismatch_since, bc_mismatch_when;	/* CAN differs from us */
+	char bc_mismatch_what[96];
 
 	/* the last power summary of mangrid (W, + import / discharging /
 	 * producing), for the status page; also protected by solar_mutex */
@@ -1601,6 +1609,28 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 enum { BC_UNCONTROLLED, BC_SETPOINT, BC_ZERO, BC_IDLE, BC_N };
 static const char *bc_mode_name[BC_N] = { "Not controlled", "Setpoint", "Zero Export", "Idle" };
 
+/* interference: someone else steers the battery inverter
+ * - through MQTT: a write via domoctopus/<si60>/modbus/<register>
+ * - through modbus (mbpoll and the like, invisible to us): seen on the
+ *   CAN bus (needs "canbus" at the si60), in the modes Setpoint and Idle
+ *   only (in Zero Export and Not controlled there is nothing to expect):
+ *   the power reference of the cluster (0x070) differs from what we
+ *   wrote, or the cluster is in energy saving in the mode Setpoint, for
+ *   BC_EXT_PERSIST s, BC_EXT_SETTLE s after our last write (the ramp);
+ *   the cluster limiting the power itself (battery full or empty, BMS
+ *   limits) looks the same
+ * it is reported until BC_EXT_HOLD s after the last sign (an external
+ * script writes every minute or so, and our keepalive overwrites it in
+ * between) */
+enum { BC_EXT_NONE, BC_EXT_MQTT, BC_EXT_MODBUS };
+static const char *bc_ext_name[] = { "no interference", "controlled through mqtt", "controlled through modbus" };
+#define BC_EXT_HOLD	300
+#define BC_EXT_SETTLE	15
+#define BC_EXT_PERSIST	10
+#define BC_EXT_TOLERANCE 100	/* W, 0x070 has 2 W steps, 1234 -> 1236 */
+
+#define BC_EXT_STATE		"domoctopus/battery/interference/state"
+
 #define BC_MODE_STATE		"domoctopus/battery/mode/state"
 #define BC_MODE_COMMAND		"domoctopus/battery/mode/command"
 #define BC_SETPOINT_STATE	"domoctopus/battery/setpoint/state"
@@ -1674,15 +1704,103 @@ static void bc_apply(data_t *d, const char *why, int keepalive) {
 			return;
 	}
 	d->bc_written = monotonic_s();
+	d->bc_written_d = monotonic_d();
 	if (d->bc_setpoint_valid) snprintf(sp, sizeof(sp), "%.0f W", d->bc_setpoint);
 	else snprintf(sp, sizeof(sp), "none");
 	SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s, setpoint %s; queued %s", ts, why,
 			bc_mode_name[d->bc_mode], sp, *done ? done : "nothing");
 }
 
+/* the interference state from the signs; publishes and logs a change;
+ * with bc_mutex */
+static void bc_ext_update(data_t *d) {
+	double now = monotonic_d();
+	char detail[sizeof(d->bc_ext_detail)], ts[40];
+	int ext = BC_EXT_NONE;
+
+	if (d->bc_mqtt_when && now - d->bc_mqtt_when < BC_EXT_HOLD) {
+		ext = BC_EXT_MQTT;
+		snprintf(detail, sizeof(detail), "%s", d->bc_mqtt_what);
+	} else if (d->bc_mismatch_when && now - d->bc_mismatch_when < BC_EXT_HOLD) {
+		ext = BC_EXT_MODBUS;
+		snprintf(detail, sizeof(detail), "%s, %s", d->bc_mismatch_what, d->bc_mismatch_since ?
+				"now" : "until recently");
+	} else snprintf(detail, sizeof(detail), "%s", "");
+
+	if (ext != d->bc_ext || strcmp(detail, d->bc_ext_detail)) {
+		if (ext != d->bc_ext) {
+			if (ext != BC_EXT_NONE) WARNING("battery control: %s (%s)", bc_ext_name[ext], detail);
+			else VERBOSE("battery control: %s (for %d s)", bc_ext_name[ext], BC_EXT_HOLD);
+		}
+		SUBVERBOSE(LOG_BATTERY, "%s interference: %s -> %s%s%s", bc_timestamp(ts, sizeof(ts)),
+				bc_ext_name[d->bc_ext], bc_ext_name[ext], *detail ? ": " : "", detail);
+		d->bc_ext = ext;
+		snprintf(d->bc_ext_detail, sizeof(d->bc_ext_detail), "%s", detail);
+		mq_publishj(d->m, BC_EXT_STATE, "{s: s, s: s}", "state", bc_ext_name[ext], "detail", detail);
+	}
+}
+
+/* a write via domoctopus/<battery inverter>/modbus/<register>: not ours */
+static void bc_ext_mqtt(data_t *d, const char *topic, const char *payload) {
+	char ts[40];
+
+	pthread_mutex_lock(&d->bc_mutex);
+	d->bc_mqtt_when = monotonic_d();
+	snprintf(d->bc_mqtt_what, sizeof(d->bc_mqtt_what), "%s := %s via MQTT", strrchr(topic, '/') + 1, payload);
+	SUBVERBOSE(LOG_BATTERY, "%s MQTT (not us): %s := %s (our mode %s)", bc_timestamp(ts, sizeof(ts)),
+			topic, payload, d->bc_mode_valid ? bc_mode_name[d->bc_mode] : "unknown");
+	bc_ext_update(d);
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
+/* a frame of the cluster: does it do what we told it? */
+static void bc_ext_can(data_t *d, inverter_t *inv) {
+	const cluster_t *c = &inv->cluster;
+	double now = monotonic_d(), expect = 0;
+	char what[sizeof(d->bc_mismatch_what)] = "", ts[40];
+
+	if (inv != d->battery) return;
+	pthread_mutex_lock(&d->bc_mutex);
+	if (d->bc_written_d && now - d->bc_written_d < BC_EXT_SETTLE) {
+		// our own write is still ramping in: no judgement either way
+		pthread_mutex_unlock(&d->bc_mutex);
+		return;
+	}
+	if (d->bc_mode_valid && d->bc_written_d &&
+			(d->bc_mode == BC_IDLE || (d->bc_mode == BC_SETPOINT && d->bc_setpoint_valid))) {
+		expect = d->bc_mode == BC_SETPOINT ? d->bc_setpoint : 0;
+		if (cluster_power_valid(c)) {
+			if (fabs(cluster_power(c) - expect) > BC_EXT_TOLERANCE)
+				snprintf(what, sizeof(what), "power reference %d W, we wrote %.0f W",
+						cluster_power(c), expect);
+		} else if (d->bc_mode == BC_SETPOINT && cluster_energy_saving(c))
+			snprintf(what, sizeof(what), "energy saving is on, we wrote %.0f W "
+					"with 40805 := Off", expect);
+	}
+
+	if (*what) {
+		if (!d->bc_mismatch_since) {
+			d->bc_mismatch_since = now;
+			SUBVERBOSE(LOG_BATTERY, "%s CAN: %s (mode %s)", bc_timestamp(ts, sizeof(ts)),
+					what, bc_mode_name[d->bc_mode]);
+		}
+		if (now - d->bc_mismatch_since >= BC_EXT_PERSIST) {
+			d->bc_mismatch_when = now;
+			snprintf(d->bc_mismatch_what, sizeof(d->bc_mismatch_what), "%s", what);
+		}
+	} else if (d->bc_mismatch_since) {
+		SUBVERBOSE(LOG_BATTERY, "%s CAN: no difference anymore after %.1f s", bc_timestamp(ts, sizeof(ts)),
+				now - d->bc_mismatch_since);
+		d->bc_mismatch_since = 0;
+	}
+	if (*what || d->bc_ext != BC_EXT_NONE) bc_ext_update(d);
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
 /* from the mangrid thread: write again before the cluster times out */
 static void bc_keepalive(data_t *d) {
 	pthread_mutex_lock(&d->bc_mutex);
+	bc_ext_update(d);
 	if (d->bc_mode_valid && d->bc_mode != BC_UNCONTROLLED &&
 			monotonic_s() - d->bc_written >= d->cfg.battery_keepalive)
 		bc_apply(d, "keepalive", 1);
@@ -1716,6 +1834,19 @@ static void on_battery_init(data_t *d, void *priv) {
 			"options", options,
 			"availability_topic", "domoctopus/status",
 			"device", d->device);
+	mq_publishj(d->m, "homeassistant/sensor/battery_interference/config",
+			"{ s: s, s: s, s: s, s: s, s: s, s: s, s: O }",
+			"unique_id", "domoctopus_battery_interference",
+			"name", "Battery control interference",
+			"state_topic", BC_EXT_STATE,
+			"value_template", "{{ value_json.state }}",
+			"json_attributes_topic", BC_EXT_STATE,
+			"availability_topic", "domoctopus/status",
+			"device", d->device);
+	pthread_mutex_lock(&d->bc_mutex);
+	mq_publishj(d->m, BC_EXT_STATE, "{s: s, s: s}", "state", bc_ext_name[d->bc_ext],
+			"detail", d->bc_ext_detail);
+	pthread_mutex_unlock(&d->bc_mutex);
 	mq_publishj(d->m, "homeassistant/number/battery_setpoint/config",
 			"{ s: s, s: s, s: s, s: s, s: s, s: i, s: i, s: i, s: s, s: s, s: s, s: O }",
 			"unique_id", "domoctopus_battery_setpoint",
@@ -1869,6 +2000,7 @@ static void on_canbus(data_t *d, json_t *j, const char *topic, void *priv) {
 	}
 
 	inv->cluster_heard = monotonic_s();
+	if (d->cfg.battery_control) bc_ext_can(d, inv);
 
 	// state changes in the log (Inverters debug)
 	const uint8_t *cmd = inv->cluster.cmd;
@@ -1989,6 +2121,7 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 		}
 	}
 
+	if (d->cfg.battery_control && i == d->battery) bc_ext_mqtt(d, msg->topic, payload);
 	queue_modbus_command(i->name, io, &v, 0);
 }
 
@@ -6288,6 +6421,9 @@ static json_t *status_json(data_t *d) {
 				"inverter", d->battery->name,
 				"written_ago", d->bc_written ? (int)(monotonic_s() - d->bc_written) : -1,
 				"keepalive", c->battery_keepalive));
+		json_object_set_new(json_object_get(s, "battery_control"), "interference",
+				json_pack("{s: s, s: s}", "state", bc_ext_name[d->bc_ext],
+					"detail", d->bc_ext_detail));
 		pthread_mutex_unlock(&d->bc_mutex);
 	}
 

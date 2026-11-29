@@ -96,6 +96,7 @@ int main(int argc, char *argv[]) {
 	// energy saving: the reference is a leftover
 	frame(&c, 0x010, "0303D731425E0F0A");
 	CHECK(!cluster_power_valid(&c), "energy saving, not valid");
+	CHECK(cluster_energy_saving(&c), "energy saving");
 	json(&c, 0, "{\"state\": \"active\", \"phase\": \"on the grid\", \"energy_saving\": true, "
 			"\"power\": -8978, \"power_valid\": false}");
 

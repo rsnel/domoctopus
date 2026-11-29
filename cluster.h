@@ -59,4 +59,7 @@ int cluster_json(const cluster_t *c, int with_setpoints, char *buf, size_t size)
 int cluster_power(const cluster_t *c);
 int cluster_power_valid(const cluster_t *c);
 
+/* the master runs the cluster in energy saving mode (0x010 byte 6) */
+int cluster_energy_saving(const cluster_t *c);
+
 #endif /* INCLUDE_DOMOCTOPUS_CLUSTER_H */

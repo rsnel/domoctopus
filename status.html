@@ -568,7 +568,10 @@ function renderSolar() {
 	const bc = S.battery_control;
 	if (bc) {
 		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn" };
-		html += '<div class="card"><h3>Battery control ' + pill(bc.mode, modeCls[bc.mode] || "") + '</h3>' +
+		const ext = bc.interference || { state: "no interference", detail: "" };
+		html += '<div class="card"><h3>Battery control ' + pill(bc.mode, modeCls[bc.mode] || "") + " " +
+			pill(ext.state, ext.state === "no interference" ? "on" : "bad") + '</h3>' +
+			(ext.detail ? '<p class="muted" style="font-size:12px">' + esc(ext.detail) + '</p>' : "") +
 			kv([["inverter", esc(bc.inverter)],
 				["AC setpoint", bc.setpoint === null ? "–" : num(bc.setpoint, "W", 0) + " (+ delivering)"],
 				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]]) +

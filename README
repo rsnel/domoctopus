@@ -140,7 +140,8 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   present current
 - solar control: mode, regime, prices, why, the limit of each solar
   inverter
-- battery control: mode, setpoint and when it was last written
+- battery control: mode, setpoint, when it was last written and
+  interference (someone else steering the cluster)
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
   state, phase, the frequency and voltage setpoints of the master, and
@@ -338,6 +339,37 @@ and with the internal log of the Sunny Island:
 
 (the time is when the write is queued; the modbus thread sends it right
 after). The status page shows mode, setpoint and when it was written.
+
+Interference: domoctopus notices when someone else steers the cluster
+and reports it as a warning, on the status page and in the HA sensor
+"Battery control interference" (domoctopus/battery/interference/state,
+{"state": ..., "detail": ...}):
+
+  no interference
+  controlled through mqtt    a write via domoctopus/si60/modbus/<reg>
+                             (detail: which register and value)
+  controlled through modbus  a write that domoctopus doesn't see (mbpoll
+                             or another modbus client), seen on the CAN
+                             bus (needs "canbus" at the si60): in the
+                             mode Setpoint or Idle the power reference
+                             (0x070) differs more than 100 W from what we
+                             wrote, or the cluster is in energy saving in
+                             the mode Setpoint, for 10 s, not counting
+                             the first 15 s after our own write (ramp)
+
+In Zero Export and Not controlled there is nothing to expect from the CAN
+bus, so there only MQTT writes are noticed. The cluster limiting the power
+itself (battery full or empty, BMS limits) looks like modbus interference.
+A state is kept until 5 minutes after the last sign (a script that writes
+every minute and our keepalive take turns). With "Battery debug" every
+sign is logged with a timestamp:
+
+  2026-11-29 14:05:02.117 MQTT (not us): domoctopus/si60/modbus/40149
+    := 1500 (our mode Setpoint)
+  2026-11-29 14:07:40.503 CAN: power reference 1262 W, we wrote 500 W
+    (mode Setpoint)
+  2026-11-29 14:07:50.511 interference: no interference -> controlled
+    through modbus: power reference 1262 W, we wrote 500 W, now
 
 Model of the main circuit breakers (fuse.c, fuse_sim)
 ----------------------------------------------------

@@ -79,7 +79,7 @@ static const char *phase_name(const cluster_t *c) {
 	return "inverters off";
 }
 
-static int energy_saving(const cluster_t *c) {
+int cluster_energy_saving(const cluster_t *c) {
 	return c->cmd[CMD_SAVING] == 0x0F;
 }
 
@@ -89,7 +89,7 @@ int cluster_power(const cluster_t *c) {
 
 int cluster_power_valid(const cluster_t *c) {
 	return c->have_cmd && c->have_ref && c->cmd[CMD_STATE] == 3 &&
-		(c->cmd[CMD_BITS] & 0x01) && !energy_saving(c);
+		(c->cmd[CMD_BITS] & 0x01) && !cluster_energy_saving(c);
 }
 
 int cluster_json(const cluster_t *c, int with_setpoints, char *buf, size_t size) {
@@ -99,7 +99,7 @@ int cluster_json(const cluster_t *c, int with_setpoints, char *buf, size_t size)
 
 	n = snprintf(buf, size, "{\"state\": \"%s\", \"phase\": \"%s\", "
 			"\"energy_saving\": %s", state_name(c), phase_name(c),
-			energy_saving(c) ? "true" : "false");
+			cluster_energy_saving(c) ? "true" : "false");
 	if (c->have_ref && n >= 0 && (size_t)n < size)
 		n += snprintf(buf + n, size - n, ", \"power\": %d, \"power_valid\": %s",
 				cluster_power(c), cluster_power_valid(c) ? "true" : "false");
