@@ -9,3 +9,5 @@ cansniff
 test_cop
 *.new
 test_cluster
+test_fuse
+fuse_sim

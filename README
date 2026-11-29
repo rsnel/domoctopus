@@ -239,6 +239,45 @@ minute; HA gets sensors for power and phase and a binary sensor for
 power_valid, unavailable after 3 minutes without an update. Changes of
 state, phase and energy saving are logged with Inverters debug.
 
+Model of the main circuit breakers (fuse.c, fuse_sim)
+----------------------------------------------------
+
+For limiting the current per phase: a model of a miniature circuit
+breaker (IEC 60898-1, C characteristic, default In = 25 A), thermal
+(two first order elements heated by I^2: the bimetal, 15 s, and the
+housing, 15 min) and magnetic (at once from 5 In). It is slightly
+pessimistic: it trips earlier than a typical breaker, within the limits
+of the standard (1.13 In never, 1.45 In within 1 h, 2.55 In in 1..60 s):
+
+  make fuse_sim
+  ./fuse_sim -c                   the trip curve, cold and hot
+
+  rated 25 A, ambient 30 °C; trip time from cold and after carrying In long (hot)
+    I/In    I (A)         cold          hot
+    1.25     31.2        never        never
+    1.30     32.5     28.4 min     14.9 min
+    1.40     35.0     13.5 min      2.8 min
+    1.45     36.2     10.0 min       51.3 s
+    2.00     50.0       21.7 s        7.0 s
+    2.55     63.7        9.7 s        3.4 s
+    5.00    125.0      at once      at once
+
+  ./fuse_sim < scenario           lines "<seconds> <amps>": per line the
+                                  load (% of the trip heat), time to trip
+                                  at that current, and the largest
+                                  current for the next 60 s, 5 min, 1 h
+  ./fuse_sim -T -s 60 log         lines "<unix time> <amps>" (e.g. the
+                                  current of a phase from the database)
+
+Options: -n rated current, -a ambient temperature (a hot cabinet trips
+sooner, about 0.5 %/K less current), -i start as after carrying a
+current long, -m margin of the limits (default 0.8). The parameters are
+in fuse_params_default(); calibrate them on the curve of the actual
+breaker if it is known. For a limiter: fuse_step() with the measured
+current of the phase every second, fuse_max_current(f, horizon, margin)
+for what may flow. The P1 meter gives whole amperes per phase, the SMA
+energy meter more precise values; round up.
+
 Logging
 -------
 

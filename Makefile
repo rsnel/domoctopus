@@ -30,6 +30,14 @@ test_mbcmd: test_mbcmd.c mbcmd.c modbus_regs.c modbus_regs.h sma.c sma.h codec.h
 test_cluster: test_cluster.c cluster.c cluster.h
 	$(CC) $(CFLAGS) -o $@ test_cluster.c cluster.c
 
+# the model of the main circuit breakers (for current limiting)
+test_fuse: test_fuse.c fuse.c fuse.h
+	$(CC) $(CFLAGS) -o $@ test_fuse.c fuse.c -lm
+
+# try that model: trip curve (-c) or a scenario, not built by 'make all'
+fuse_sim: fuse_sim.c fuse.c fuse.h
+	$(CC) $(CFLAGS) -o $@ fuse_sim.c fuse.c -lm
+
 # the COP estimate against the values of the Python model it was ported from
 test_cop: test_cop.c cop.c cop.h test_cop.ref
 	$(CC) $(CFLAGS) -o $@ test_cop.c cop.c -lm
@@ -38,12 +46,13 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 test_config: test_config.c config.c config.h verbose.c verbose.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c -ljansson -lpthread
 
-check: test_codec test_mbcmd test_config test_cop test_cluster
+check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse
 	./test_cop
 	./test_codec
 	./test_mbcmd
 	./test_config domoctopus.jsonc
 	./test_cluster
+	./test_fuse
 
 # check the installed configuration file
 checkconfig: domoctopus
@@ -57,7 +66,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster status_html.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse fuse_sim status_html.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep
