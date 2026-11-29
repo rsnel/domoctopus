@@ -99,8 +99,9 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
  * instead of 03, the low bits of byte 1 0 instead of 3 and byte 7 0x02
  * instead of 0x0A: units/slaves present? */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
-	const char *what = f->data[6] == 0x00 ? "delivering" :
-		f->data[6] == 0x0F ? "idle" : "?";
+	// 0x00 also just after the boot, with the inverter not running
+	const char *what = f->data[6] == 0x0F ? "energy saving" :
+		f->data[6] == 0x00 ? "no energy saving" : "?";
 	return snprintf(buf, size, "f=%.3f Hz?, byte 0 0x%02X, byte 1 0x%02X, %d, "
 			"byte 6 0x%02X (%s?), byte 7 0x%02X", u16(f, 2)/256.0,
 			f->data[0], f->data[1], s16(f, 4), f->data[6], what, f->data[7]);
