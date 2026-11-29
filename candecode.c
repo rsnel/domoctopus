@@ -25,13 +25,37 @@
  * - 0x351..0x381: BMS, the Victron CAN-bus BMS protocol (verified against
  *   a public checker that decodes "according to the Victron Energy
  *   specifications" and the BYD reverse engineering, see below)
- * - 0x561: text, the debug output of the master's communication board
- *   (Sunny Communication Board, K66, its own serial number); its "TLC"
- *   lines are its link with its own inverter (DSP, "TLC slave"), not with
- *   the cluster slaves (boot log: "TLC-Slave now online" with the slaves
- *   off); the "Object LRI value" table is the 5 minute data logger
- * - 0x580+n/0x600+n: CANopen SDO, the
- *   master sets the date (2D67) and time (2D68) of the slaves with it
+ * - 0x561: text, the debug output of the communication boards (Sunny
+ *   Communication Board, K66, each with its own serial number); all three
+ *   use this id, so while the slaves boot the lines of the three boards
+ *   are interleaved character by character (cluster boot log); "TLC" is
+ *   the link of a board with its own inverter (DSP, "TLC slave"), not
+ *   with the cluster slaves (master boot log: "TLC-Slave now online" with
+ *   the slaves off); the "Object LRI value" table is the 5 minute data
+ *   logger
+ * - 0x000, 0x700+n: CANopen NMT; at the cluster start the slaves send a
+ *   boot-up (0x701/0x702 00) and the master answers with "start all
+ *   nodes" (0x000 01 00); 0x7C0 05: node 0x40 operational (who?)
+ * - 0x080+n: zero-length frames at 50 Hz for about 3 s during the cluster
+ *   start, while 0x070 byte 4 is 6: phase synchronisation of the slaves?
+ * - 0x580+n/0x600+n: CANopen SDO; at the cluster start the master writes
+ *   about 60 parameters to each slave (nominal values, grid limits), and
+ *   it sets the date (2D67) and time (2D68) of the slaves with it
+ *
+ * cluster start (button on the master, the slaves are off):
+ *     0 s   only the BMS is on the bus (that does not wake the slaves)
+ *   + 0     the master's communication board boots
+ *   + 5.3   the master's DSP starts sending 0x010/0x070/0x001/0x020/0x110
+ *   + 5.6   the communication boards of both slaves boot (woken by the
+ *           master's frames, or by another wire in the cluster cable)
+ *   + 8.6   0x300..0x30A to the battery (0x305 T bogus once), 0x060
+ *   +10.7   the slave DSPs send 0x03n, 0x04n (own use ramps up to 28 W)
+ *   +11.7   0x306 state 2, error 847, for 5 s
+ *   +13     CANopen boot-up of the slaves, NMT start, SDO parameters
+ *   +13.7   0x309 has the voltages of L2 and L3 (from the slaves)
+ *   +15.4   0x070 byte 4 6, 0x081/0x082 at 50 Hz for 3 s
+ *   +16     0x010 byte 0 1 -> 2
+ *   +18.4   0x070 byte 4 0x14: cluster complete
  *
  * a field name with a ? is a guess */
 #include <stdio.h>
@@ -92,19 +116,24 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
 }
 
 /* 0x010: bytes 2-3 the frequency in 1/256 Hz (12800 = 50.000 Hz just
- * after boot, 12772 = 49.89 Hz like 0x304); byte 6 0x00 while the
- * cluster delivers, 0x0F in idle (energy saving), it changes when 40805
- * switches (test2, test3); bit 4 of byte 1 is set every 250 ms (a
- * subcycle marker?); with the master alone (boot log) byte 0 is 01
- * instead of 03, the low bits of byte 1 0 instead of 3 and byte 7 0x02
- * instead of 0x0A: units/slaves present? */
+ * after boot, 12772 = 49.89 Hz like 0x304); bytes 4-5 23683 (236.83 V?);
+ * byte 6 0x00 while the cluster delivers, 0x0F in idle (energy saving),
+ * it changes when 40805 switches (test2, test3); bit 4 of byte 1 is set
+ * every 250 ms (a subcycle marker?); byte 0 is the cluster state, not
+ * the number of units: 1 while the master starts (also with the slaves
+ * on, until they are configured), 2 standby, 3 running; the low bits of
+ * byte 1 (3) and bit 3 of byte 7 (0x0A instead of 0x02) are only set
+ * while running */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
 	// 0x00 also just after the boot, with the inverter not running
 	const char *what = f->data[6] == 0x0F ? "energy saving" :
 		f->data[6] == 0x00 ? "no energy saving" : "?";
-	return snprintf(buf, size, "f=%.3f Hz?, byte 0 0x%02X, byte 1 0x%02X, %d, "
+	const char *state = f->data[0] == 1 ? "starting" : f->data[0] == 2 ? "standby" :
+		f->data[0] == 3 ? "running" : "?";
+	return snprintf(buf, size, "f=%.3f Hz?, state %u (%s?), byte 1 0x%02X, %d, "
 			"byte 6 0x%02X (%s?), byte 7 0x%02X", u16(f, 2)/256.0,
-			f->data[0], f->data[1], s16(f, 4), f->data[6], what, f->data[7]);
+			f->data[0], state, f->data[1], s16(f, 4), f->data[6], what,
+			f->data[7]);
 }
 
 /* 0x070: bytes 6-7 follow the effective setpoint (33120, after 40151 =
@@ -112,14 +141,17 @@ static int dec_010(const frame_t *f, char *buf, size_t size) {
  * 598..600, 903 W -> 448 (test2, test3), 13800 W -> 6828, charging
  * -6939 (October), -9000 W -> -4489 (test4); it stays in idle; in
  * ZERO (40151 = Ina) the master's own controller sends its output here,
- * e.g. +190 for the house load; byte 4 alternates 0x14/0x15 */
+ * e.g. +190 for the house load; byte 4: bit 4 cluster complete (0x04/
+ * 0x05 with the master alone and during the start, 0x06 while the slaves
+ * synchronise, then 0x14), bit 0 alternates */
 static int dec_070(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "%d, %d W total? (+: discharging), byte 4 0x%02X",
 			s16(f, 6), 2*s16(f, 6), f->data[4]);
 }
 
-/* 0x03n: byte 0 4 while delivering, 0x0B in idle; the other values
- * change with the power (measurements) */
+/* 0x03n: byte 0 4 while delivering, 0x0B in idle, 2 in standby (and
+ * during the start); the other values change with the power
+ * (measurements) */
 static int dec_03n(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "state %u?, %d %d %d", f->data[0],
 			s16(f, 2), s16(f, 4), s16(f, 6));
@@ -142,7 +174,8 @@ static int dec_20n(const frame_t *f, char *buf, size_t size) {
 
 /* 0x04n: word 0 is a bit more than the AC power: 175 at 150 W, 311 at
  * 279 W, about 4840 at 4600 W (October, ~95 %), -5 idle: DC power,
- * positive discharging */
+ * positive discharging; in standby 27-28 W, the own consumption (it
+ * ramps up from 0 in a second when the slave starts) */
 static int dec_04n(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "P_dc=%d W? (+: discharging), %d %d %d", s16(f, 0), s16(f, 2),
 			s16(f, 4), s16(f, 6));
@@ -296,6 +329,28 @@ static int dec_sdo(const frame_t *f, char *buf, size_t size) {
 	}
 }
 
+/* --- CANopen NMT ------------------------------------------------------- */
+
+static int dec_nmt(const frame_t *f, char *buf, size_t size) {
+	static const char *cmd[256] = { [1] = "start", [2] = "stop",
+		[0x80] = "pre-operational", [0x81] = "reset", [0x82] = "reset comm" };
+
+	if (f->dlc != 2) return 0;
+	if (f->data[1]) return snprintf(buf, size, "%s node %u",
+			cmd[f->data[0]] ? cmd[f->data[0]] : "?", f->data[1]);
+	return snprintf(buf, size, "%s all nodes",
+			cmd[f->data[0]] ? cmd[f->data[0]] : "?");
+}
+
+static int dec_heartbeat(const frame_t *f, char *buf, size_t size) {
+	static const char *state[256] = { [0] = "boot-up", [4] = "stopped",
+		[5] = "operational", [0x7F] = "pre-operational" };
+
+	if (f->dlc != 1) return 0;
+	return snprintf(buf, size, "node %u %s", f->id & 0x7F,
+			state[f->data[0]] ? state[f->data[0]] : "?");
+}
+
 /* --- the table --------------------------------------------------------- */
 
 typedef struct known_s {
@@ -316,6 +371,8 @@ static const known_t known[] = {
 	{ 0x1B0, 0x7F0, "SLV%d", "frequency, current", 0, dec_freq_cur },
 	{ 0x1C0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1D0, 0x7F0, "SLV%d", "AC power?", 0, dec_pq },
+	// second value: steps of 100, survives a power cycle (29046500 and
+	// 27404000): a lifetime counter, operating time in s?
 	{ 0x1E0, 0x7F0, "SLV%d", NULL, 0, dec_2s32 },
 	{ 0x1F0, 0x7F0, "SLV%d", "follows the load?", 0, dec_2s32 },
 	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_20n },
@@ -360,6 +417,12 @@ static const known_t known[] = {
 	{ 0x379, 0x7FF, "BMS", "capacity", 0, dec_capacity },
 	{ 0x380, 0x7FF, "BMS", "serial 1", 0, ascii },
 	{ 0x381, 0x7FF, "BMS", "serial 2", 0, ascii },
+
+	/* CANopen */
+	{ 0x000, 0x7FF, "MSTR?", "NMT", CAN_EVENT, dec_nmt },
+	{ 0x080, 0x7F0, "?", "sync? for node %d (start)", 0, NULL },
+	{ 0x700, 0x780, "SLV%d", "heartbeat", CAN_EVENT, dec_heartbeat },
+	{ 0x7C0, 0x7FF, "?", "heartbeat", CAN_EVENT, dec_heartbeat },
 
 	/* text and SDO */
 	{ 0x561, 0x7FF, "MSTR", "text", CAN_TEXT, ascii },
