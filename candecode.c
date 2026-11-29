@@ -57,6 +57,24 @@
  *   +16     0x010 byte 0 1 -> 2
  *   +18.4   0x070 byte 4 0x14: cluster complete
  *
+ * going on the grid (button on the master until the beep), all through
+ * the 100 Hz 0x010, no SDO or NMT:
+ *     0 s   0x010 byte 0 2 -> 3
+ *   + 0.4   the slaves go to state 3 (each on its own: the click that is
+ *           not synchronous)
+ *   + 0.8   the inverters ramp up to 230.0 V, 50.000 Hz in 2 s, relays
+ *           to the grid open (0x18n/0x304 inverter side, 0x309 grid)
+ *   + 2     0x010 byte 7 0x04; then the master waits (here 47 s), with
+ *           nothing on the bus that ends the wait: a timer in the master
+ *   +50.3   0x010 byte 7 0x0A: voltage setpoint up to the grid voltage,
+ *           frequency setpoint 0.1 Hz below the grid (slip)
+ *   +61.6   phases match: 0x010 byte 1 bit 0, both slaves set their relay
+ *           bit in the same 2 ms (the synchronous click), state 4, 0x070
+ *           starts to carry the power reference, event 10061
+ * going off the grid (the same button): SDO 2D6F := 1 to both slaves,
+ * 0.3 s later 0x010 state 2, the slaves open their relays within 8 ms,
+ * the inverter voltages decay in 1.3 s; 0x070 keeps its last value
+ *
  * a field name with a ? is a guess */
 #include <stdio.h>
 #include <string.h>
@@ -91,8 +109,11 @@ static int ascii(const frame_t *f, char *buf, size_t size) {
 
 /* --- slaves ------------------------------------------------------------ */
 
+/* 0x18n: first the inverter side (0 in standby, ramps up in 2 s at the
+ * soft start, decays in ~1.3 s at the stop), then the grid side */
 static int dec_volts(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "V1=%.3f V, V2=%.3f V", u32(f, 0)/1000.0, u32(f, 4)/1000.0);
+	return snprintf(buf, size, "inverter %.3f V, grid %.3f V", u32(f, 0)/1000.0,
+			u32(f, 4)/1000.0);
 }
 
 static int dec_temps(const frame_t *f, char *buf, size_t size) {
@@ -115,25 +136,36 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
 	return n;
 }
 
-/* 0x010: bytes 2-3 the frequency in 1/256 Hz (12800 = 50.000 Hz just
- * after boot, 12772 = 49.89 Hz like 0x304); bytes 4-5 23683 (236.83 V?);
- * byte 6 0x00 while the cluster delivers, 0x0F in idle (energy saving),
- * it changes when 40805 switches (test2, test3); bit 4 of byte 1 is set
- * every 250 ms (a subcycle marker?); byte 0 is the cluster state, not
- * the number of units: 1 while the master starts (also with the slaves
- * on, until they are configured), 2 standby, 3 running; the low bits of
- * byte 1 (3) and bit 3 of byte 7 (0x0A instead of 0x02) are only set
- * while running */
+/* 0x010, the master's command to the cluster, 100 Hz (activate and
+ * deactivate logs):
+ * - byte 0: cluster state: 1 the master starts (also with the slaves on,
+ *   until they are configured), 2 standby, 3 active (from the button
+ *   press: soft start, waiting, synchronising, on the grid)
+ * - byte 1: bit 1 inverters on (bridges run), bit 0 grid relays closed
+ *   (all slaves close in the same 2 ms: the synchronous click), bit 4 set
+ *   every 250 ms, bit 7 once at the start
+ * - bytes 2-3: frequency setpoint in 1/256 Hz: the slaves run at exactly
+ *   this frequency before the grid relays close (0x1Bn: 49.88 Hz when it
+ *   is 12769); 12800 = 50.000 Hz in standby and while waiting; to
+ *   synchronise the master sets it about 0.1 Hz below the grid, so the
+ *   phase slips through the grid phase once per ~10 s; on the grid it
+ *   stays below the grid frequency with a sawtooth (power control?)
+ * - bytes 4-5: voltage setpoint, about 0.01 V but ~3 % above the
+ *   measured voltage (23712 at 230.0 V); raised to the grid voltage
+ *   before closing
+ * - byte 6: 0x00 normal, 0x0F energy saving (changes with 40805)
+ * - byte 7: 0x02 standby, 0x04 voltage built up (island at the nominal
+ *   230 V / 50 Hz, relays open), 0x0A synchronising and on the grid */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
-	// 0x00 also just after the boot, with the inverter not running
-	const char *what = f->data[6] == 0x0F ? "energy saving" :
-		f->data[6] == 0x00 ? "no energy saving" : "?";
+	const char *what = f->data[6] == 0x0F ? ", energy saving" : "";
 	const char *state = f->data[0] == 1 ? "starting" : f->data[0] == 2 ? "standby" :
-		f->data[0] == 3 ? "running" : "?";
-	return snprintf(buf, size, "f=%.3f Hz?, state %u (%s?), byte 1 0x%02X, %d, "
-			"byte 6 0x%02X (%s?), byte 7 0x%02X", u16(f, 2)/256.0,
-			f->data[0], state, f->data[1], s16(f, 4), f->data[6], what,
-			f->data[7]);
+		f->data[0] == 3 ? "active" : "?";
+	const char *phase = (f->data[1] & 0x01) ? "on the grid" :
+		f->data[7] & 0x08 ? "synchronising" : f->data[7] & 0x04 ? "voltage up" :
+		(f->data[1] & 0x02) ? "inverters on" : "inverters off";
+	return snprintf(buf, size, "state %u (%s, %s%s), f=%.3f Hz, V=%.2f, "
+			"bytes 1/7 0x%02X/0x%02X", f->data[0], state, phase, what,
+			u16(f, 2)/256.0, u16(f, 4)/100.0, f->data[1], f->data[7]);
 }
 
 /* 0x070: bytes 6-7 follow the effective setpoint (33120, after 40151 =
@@ -149,12 +181,18 @@ static int dec_070(const frame_t *f, char *buf, size_t size) {
 			s16(f, 6), 2*s16(f, 6), f->data[4]);
 }
 
-/* 0x03n: byte 0 4 while delivering, 0x0B in idle, 2 in standby (and
- * during the start); the other values change with the power
- * (measurements) */
+/* 0x03n: byte 0 the state of the slave: 2 standby, 3 inverter on but
+ * not on the grid (soft start, waiting, synchronising; 9/0x0A briefly
+ * before), 4 on the grid, 0x0B energy saving (0x0B/0x0D briefly when the
+ * relays close); byte 1 bit 2 (0x24 instead of 0x20) grid relay closed,
+ * set in the same 2 ms by both slaves after the master's 0x010; bytes
+ * 2-3 0x8001 (invalid) when the inverter is off, the other values change
+ * with the power */
 static int dec_03n(const frame_t *f, char *buf, size_t size) {
-	return snprintf(buf, size, "state %u?, %d %d %d", f->data[0],
-			s16(f, 2), s16(f, 4), s16(f, 6));
+	const char *st = f->data[0] == 2 ? "standby" : f->data[0] == 3 ? "off grid" :
+		f->data[0] == 4 ? "on the grid" : f->data[0] == 0x0B ? "energy saving" : "?";
+	return snprintf(buf, size, "state %u (%s?), relay %s, %d %d %d", f->data[0], st,
+			(f->data[1] & 0x04) ? "closed" : "open", s16(f, 2), s16(f, 4), s16(f, 6));
 }
 
 /* 0x1Dn: -380 W while the cluster delivered 1203 W, +2983 W charging at
@@ -167,7 +205,7 @@ static int dec_pq(const frame_t *f, char *buf, size_t size) {
 
 /* 0x20n: the first value is V*I of 0x18n/0x1Bn (459 at 230 V, 2.0 A;
  * 4573 at 228.2 V, 20.04 A in October): apparent power; the second 3
- * (idle) or 4 (delivering) */
+ * (inverter off) or 4 (inverter on, also before the relays close) */
 static int dec_20n(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "S=%u VA?, state %u?", u32(f, 0), u16(f, 4));
 }
@@ -182,7 +220,8 @@ static int dec_04n(const frame_t *f, char *buf, size_t size) {
 }
 
 /* 0x060: 02 28, big endian 552 = 55.2 V like 0x306 and 0x351; after a
- * boot 02 1E = 54.2 V, again the same as 0x306 */
+ * boot 02 1E = 54.2 V, again the same as 0x306; 54.2 V in standby,
+ * 55.2 V a second after the cluster goes on the grid */
 static int dec_volt_be(const frame_t *f, char *buf, size_t size) {
 	if (f->dlc < 2) return 0;
 	return snprintf(buf, size, "%.1f V", (f->data[0]<<8 | f->data[1])/10.0);
@@ -363,7 +402,7 @@ typedef struct known_s {
 
 static const known_t known[] = {
 	/* slaves, low digit 1 or 2 */
-	{ 0x030, 0x7F0, "SLV%d", "100 Hz", 0, dec_03n },
+	{ 0x030, 0x7F0, "SLV%d", "state", 0, dec_03n },
 	{ 0x040, 0x7F0, "SLV%d", "DC power?", 0, dec_04n },
 	{ 0x180, 0x7F0, "SLV%d", "AC voltages", 0, dec_volts },
 	{ 0x190, 0x7F0, "SLV%d", "temperatures", 0, dec_temps },
@@ -378,7 +417,7 @@ static const known_t known[] = {
 	{ 0x200, 0x7F0, "SLV%d", NULL, 0, dec_20n },
 
 	/* low digit 0, probably the master */
-	{ 0x010, 0x7FF, "MSTR?", "100 Hz", 0, dec_010 },
+	{ 0x010, 0x7FF, "MSTR", "cluster command", 0, dec_010 },
 	{ 0x020, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 	{ 0x060, 0x7FF, "MSTR", "charge voltage setpoint", 0, dec_volt_be },
 	{ 0x070, 0x7FF, "MSTR?", "power reference?", 0, dec_070 },
@@ -389,12 +428,12 @@ static const known_t known[] = {
 	{ 0x301, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
 	{ 0x302, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
 	{ 0x303, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
-	{ 0x304, 0x7FF, "MSTR?", "AC (inverter?)", 0, dec_ac },
+	{ 0x304, 0x7FF, "MSTR", "AC inverter side", 0, dec_ac },
 	{ 0x305, 0x7FF, "MSTR", "battery", 0, dec_si_bat },
 	{ 0x306, 0x7FF, "MSTR", "state", 0, dec_si_state },
 	{ 0x307, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 	{ 0x308, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
-	{ 0x309, 0x7FF, "MSTR?", "AC (grid?)", 0, dec_ac },
+	{ 0x309, 0x7FF, "MSTR", "AC grid side", 0, dec_ac },
 	{ 0x30A, 0x7FF, "MSTR?", "per phase?", 0, dec_phases },
 
 	/* BMS */
