@@ -489,7 +489,7 @@ function renderCluster() {
 		else {
 			const phaseCls = s.phase === "on the grid" ? "on" : s.phase === "inverters off" ? "" : "warn";
 			const power = "power" in s ? num(s.power, "W", 0) : '<span class="muted">–</span>';
-			const dir = !("power" in s) ? "" : s.power > 0 ? "discharging" : s.power < 0 ? "charging" : "";
+			const dir = !("power" in s) ? "" : s.power > 0 ? "AC, delivering" : s.power < 0 ? "AC, taking" : "AC";
 			body = '<div class="tiles">' +
 				tile("Power reference", power, s.power_valid ? dir : pill(s.energy_saving ?
 					"energy saving: last value" : "not on the grid: last value", "warn")) +
@@ -570,7 +570,7 @@ function renderSolar() {
 		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn" };
 		html += '<div class="card"><h3>Battery control ' + pill(bc.mode, modeCls[bc.mode] || "") + '</h3>' +
 			kv([["inverter", esc(bc.inverter)],
-				["setpoint", bc.setpoint === null ? "–" : num(bc.setpoint, "W", 0) + " (+ discharging)"],
+				["AC setpoint", bc.setpoint === null ? "–" : num(bc.setpoint, "W", 0) + " (+ delivering)"],
 				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]]) +
 			(bc.mode === "Not controlled" || bc.mode === "unknown" ? '<p class="muted" style="font-size:12px">' +
 				'domoctopus writes nothing to the battery inverter; choose a mode in Home Assistant</p>' : "") +

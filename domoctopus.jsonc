@@ -88,8 +88,9 @@
 
 	// control of the battery inverter (the si60 with "mangrid": "battery")
 	// from Home Assistant: a select "Battery mode" (Not controlled,
-	// Setpoint, Zero Export, Idle) and a slider "Battery setpoint"
-	// (-limit..limit W in steps of step, + discharging); in every mode but
+	// Setpoint, Zero Export, Idle) and a slider "Battery inverter AC
+	// setpoint" (the AC power of the cluster, not the battery power,
+	// -limit..limit W in steps of step, + delivering); in every mode but
 	// Not controlled the registers are written again every keepalive s
 	// (below the timeout of the cluster, 41195); the switch "Battery
 	// debug" logs every change with a timestamp in ms

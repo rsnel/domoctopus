@@ -617,7 +617,7 @@ typedef struct data_s {
 	 * handlers hold data.mutex too, the mangrid thread only bc_mutex) */
 	pthread_mutex_t bc_mutex;
 	int bc_mode, bc_mode_valid, bc_setpoint_valid;
-	double bc_setpoint;		/* W, + discharging */
+	double bc_setpoint;		/* W AC of the cluster, + to the AC side */
 	time_t bc_written;		/* monotonic, 0: never */
 
 	/* the last power summary of mangrid (W, + import / discharging /
@@ -1589,7 +1589,9 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 /* battery_control: what domoctopus makes the cluster do, chosen in HA
  * - Not controlled: domoctopus writes nothing (another program may)
  * - Setpoint: 40805 := Off, 40149 := setpoint, 40151 := Act (Act
- *   latches the last written setpoint), + discharging
+ *   latches the last written setpoint); the setpoint is the AC power
+ *   of the cluster (+: the inverters deliver AC power), not the power
+ *   of the battery, which differs by the losses (and own consumption)
  * - Zero Export: 40805 := Off, 40151 := Ina (the cluster's own
  *   self-consumption control)
  * - Idle: 40149 := 0, 40151 := Act, 40805 := On (energy saving only
@@ -1717,7 +1719,7 @@ static void on_battery_init(data_t *d, void *priv) {
 	mq_publishj(d->m, "homeassistant/number/battery_setpoint/config",
 			"{ s: s, s: s, s: s, s: s, s: s, s: i, s: i, s: i, s: s, s: s, s: s, s: O }",
 			"unique_id", "domoctopus_battery_setpoint",
-			"name", "Battery setpoint (+ discharging)",
+			"name", "Battery inverter AC setpoint (+ delivering)",
 			"command_topic", BC_SETPOINT_COMMAND,
 			"state_topic", BC_SETPOINT_STATE,
 			"value_template", "{{ value_json.setpoint }}",
