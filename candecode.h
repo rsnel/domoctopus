@@ -43,4 +43,8 @@ void can_info(const frame_t *f, can_info_t *info);
 /* decoded data, "" if nothing is known */
 const char *can_decode(const frame_t *f, char *buf, size_t size);
 
+/* the short text of an event code from the operating manual, NULL if
+ * unknown */
+const char *can_event_text(unsigned code);
+
 #endif /* INCLUDE_CANDECODE_H */

@@ -240,6 +240,19 @@ static void summary(void) {
 	fflush(stdout);
 }
 
+/* " [text]" for an event line ("Evt(kommend): 10427 ..."), else "" */
+static const char *event_note(const char *line) {
+	static char note[128];
+	const char *p = strstr(line, "Evt(");
+	const char *text;
+	unsigned code;
+
+	if (!p || !(p = strstr(p, "): ")) || sscanf(p + 3, "%u", &code) != 1 ||
+			!(text = can_event_text(code))) return "";
+	snprintf(note, sizeof(note), " [%s]", text);
+	return note;
+}
+
 /* CAN_TEXT: collect the characters, print whole lines */
 static void text(canid_t *c, const frame_t *f, double t) {
 	for (int i = 0; i < f->dlc && f->data[i]; i++) {
@@ -252,8 +265,8 @@ static void text(canid_t *c, const frame_t *f, double t) {
 		}
 		c->text[c->text_len] = '\0';
 		strcpy(c->last_line, c->text);
-		if (!s.quiet) printf("%10.3f %-5s %-8s text: %s\n", t, c->info.sender,
-				id_str(f->id, f->extended), c->text);
+		if (!s.quiet) printf("%10.3f %-5s %-8s text: %s%s\n", t, c->info.sender,
+				id_str(f->id, f->extended), c->text, event_note(c->text));
 		c->text_len = 0;
 		if (ch != '\n') c->text[c->text_len++] = ch;	// line too long
 	}
