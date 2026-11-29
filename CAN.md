@@ -407,6 +407,21 @@ All through 0x010; the SDO parameter block runs in parallel.
    same point of the slip (10-26° before the maximum of 0x04n word 2):
    it is phase controlled. Nothing from the slaves changes before it:
    the master decides alone (it measures L1 inverter and grid itself).
+6. **Frequency at and after the click**: the frequency field of 0x010 is
+   *not* set to the grid frequency. 50 ms after the click it rises for
+   0.2 s to about the grid frequency (49.977/49.957/49.980 with the grid
+   at 49.99/49.97/49.99), then falls back to grid − 0.1 Hz within 30 ms
+   (a phase step of only ~3°), and it stays at grid − 0.1 Hz for as
+   long as the cluster is on the grid, whatever the power (−3.1 kW:
+   49.87, +0.3 kW: 49.89, +8.5 kW: 49.89 with the grid at 49.98-49.99).
+   With the relays closed the grid sets the frequency; the inverters
+   follow it ("Current control mode: On" in the parameter export), so
+   on the grid this field is no longer the frequency of the inverters.
+   In the first 0.4 s after the click power flows *into* the cluster in
+   all three runs (0x04n word 0 −16..−229 W per slave): the inverters
+   lag the grid at the moment of closing. Only in run 1 (setpoint
+   −3100 W) did the field make a sawtooth up to 50.3 Hz for 5 s while
+   the power ramped in.
 
 | run 2026-11-29 | standby | start | synchronising | click |
 |---|---|---|---|---|
