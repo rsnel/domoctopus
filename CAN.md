@@ -261,7 +261,13 @@ are interleaved character by character. Event lines look like
 `Evt(kommend): 10427 ...`; `cansniff` appends the short text of the
 event from the manual (212 codes, `can_event_text()`), e.g. 7613 energy
 meter CAN fault, 10061 feeding the grid, 10416/10417 manual start/stop,
-10427 transfer relay. The text also contains the serial numbers ("ODBWA
+10427 transfer relay. The SUSyIDs (SMA device type numbers) are only
+here, never in a binary frame: "FwId: 0x0172 = 370", "SIBFSLAN SN:<serial>
+(SUSy-ID: 370)" (the communication assembly), "Susy ID 172 found ->
+SI6.0-8.0H-12", and while booting the firmware package with one
+"Compblock: SUSyID:0x....-Version:0xMMmmbbTT" line per component
+(0x0172 communication 1.6.9.R, 0x0165 main processor 2.1.2.R, 0x014B,
+0x0130, 0x016A, 0x0144; TT 04 = release). The text also contains the serial numbers ("ODBWA
 API: Found 0x0172_<serial>", "NBNS0=SMA<serial>"), the "TLC" link of
 each board with its own DSP, and the 5 minute logger table ("Object LRI
 value").
@@ -283,7 +289,7 @@ value`), and the slaves answer `60` (ok). Not one abort in 22 minutes.
 |---|---|---|
 | every ~21 s | 2D67 := date, 2D68 := time | the master sets the slaves' clock |
 | going off the grid | **2D6F := 1** | deactivate (0.3 s before 0x010 state 2) |
-| at a boot | reads 2D4E, 2D1A, 2D52, 2D1E, 258D; writes 2D48 := 1, 2D4B := 1 | – |
+| at a boot | reads 2D52 = 2102 and 2D1E = 2100 (firmware of the main processor 2.1.2 and the logic component 2.1.0, as in the parameter export), 258D = 4600000 (rated active power 4600 W in mW), 2D4E = 0x01000604, 2D1A = 0x0204; writes 2D48 := 1, 2D4B := 1 | likely: the master checks the slaves' firmware and rating (event 8620 is a firmware mismatch) |
 | discharging → charging | 2C1C := 2 at the start of the descent, 2C1C := 1 when it goes into charging; also 2C1C := 1 after a boot | guess: charge/discharge mode of the slaves |
 | every start (button) | ~70 parameters into both slaves, ~0.3 s apart, see below | nominal values and grid code |
 
