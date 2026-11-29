@@ -164,7 +164,34 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
  *   while 40151 = Act: with Ina (the cluster's own self-consumption
  *   control) 40805 = On is ignored, it decides on energy saving itself)
  * - byte 7: 0x02 standby, 0x04 voltage built up (island at the nominal
- *   230 V / 50 Hz, relays open), 0x0A synchronising and on the grid */
+ *   230 V / 50 Hz, relays open), 0x0A synchronising and on the grid
+ *
+ * When the synchronous click comes (three stop/start runs, 2026-11-29,
+ * CAN at full rate next to the 1 s log of the master):
+ * - 0x04 -> 0x0A (synchronise) waits for a reconnection timer: 64.2-64.3 s
+ *   after the cluster went to standby (byte 0 = 2: after a stop, or after
+ *   the master booted); a start later than that goes on to 0x0A at once
+ *   (0x04 for 30 ms instead of 3 or 17 s); probably the 60 s grid
+ *   observation time of the country standard plus a few seconds
+ * - in 0x0A the frequency goes to the measured grid frequency - 0.10 Hz
+ *   (grid 49.99 -> 49.89, grid 49.97 -> 49.875) in ~2.5 s; each unit sets
+ *   its amplitude to its own grid phase (0x304 against 0x309: within
+ *   0.5-1 V per phase)
+ * - the master closes at a fixed point of the slip: 10.3-13.7 s after the
+ *   start of 0x0A, but always 10-26 degrees (0.3-0.7 s) before the
+ *   maximum of a quantity of the slaves that follows the phase difference
+ *   (0x04n bytes 2-3, 3..12 with the relays open, one period per slip
+ *   cycle): the closing is phase controlled, at about the same phase
+ *   each time; nothing from the slaves changes before it (no "ready"
+ *   frame): the master decides alone (it measures L1 inverter and grid
+ *   itself) and the slaves follow the bit within 3 ms (0x03n byte 1 bit 2)
+ * - 0x010 is sent with the master's crystal (99.99 Hz, also while the
+ *   inverters run at 49.88 Hz), so CAN carries no phase: that is the job
+ *   of the separate SYNC pair of the ComSync cable (pins 3/6)
+ * - in parallel the master downloads ~70 parameters into both slaves by
+ *   SDO (0x2500.., 0x2E00.., grid limits 0x2E80-0x2E97: 51.5 / 47.5 Hz,
+ *   287.5 / 276 / 253 / 195.5 / 184 V, reconnect 49.5-50.1 Hz); the click
+ *   is not tied to its end (run 1 and 2 during it, run 3 11 s after it) */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
 	const char *what = f->data[6] == 0x0F ? ", energy saving" : "";
 	const char *state = f->data[0] == 1 ? "starting" : f->data[0] == 2 ? "standby" :

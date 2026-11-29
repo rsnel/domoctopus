@@ -352,10 +352,12 @@ and reports it as a warning, on the status page and in the HA sensor
                              or another modbus client), seen on the CAN
                              bus (needs "canbus" at the si60): in the
                              mode Setpoint or Idle the power reference
-                             (0x070) differs more than 100 W from what we
-                             wrote, or the cluster is in energy saving in
-                             the mode Setpoint, for 10 s, not counting
-                             the first 15 s after our own write (ramp)
+                             (0x070) differs more than 100 W + 3 % from
+                             what we wrote, or the cluster is in energy
+                             saving in the mode Setpoint, for 10 s, not
+                             in the first 15 s after our own write or
+                             after the cluster got on the grid (ramp),
+                             and not while it is not on the grid
 
 In Zero Export and Not controlled there is nothing to expect from the CAN
 bus, so there only MQTT writes are noticed. The cluster limiting the power

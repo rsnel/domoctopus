@@ -626,7 +626,8 @@ typedef struct data_s {
 	double bc_mqtt_when;		/* last write via .../modbus/<reg>, 0: never */
 	char bc_mqtt_what[96];
 	double bc_mismatch_since, bc_mismatch_when;	/* CAN differs from us */
-	char bc_mismatch_what[96];
+	char bc_mismatch_what[96], bc_mismatch_first[96];
+	double bc_ready_since;		/* cluster on the grid or saving energy */
 
 	/* the last power summary of mangrid (W, + import / discharging /
 	 * producing), for the status page; also protected by solar_mutex */
@@ -1615,8 +1616,9 @@ static const char *bc_mode_name[BC_N] = { "Not controlled", "Setpoint", "Zero Ex
  *   CAN bus (needs "canbus" at the si60), in the modes Setpoint and Idle
  *   only (in Zero Export and Not controlled there is nothing to expect):
  *   the power reference of the cluster (0x070) differs from what we
- *   wrote, or the cluster is in energy saving in the mode Setpoint, for
- *   BC_EXT_PERSIST s, BC_EXT_SETTLE s after our last write (the ramp);
+ *   wrote (more than 100 W + 3 %), or the cluster is in energy saving in
+ *   the mode Setpoint, for BC_EXT_PERSIST s, not in the BC_EXT_SETTLE s
+ *   after our last write or after the cluster got on the grid (ramp);
  *   the cluster limiting the power itself (battery full or empty, BMS
  *   limits) looks the same
  * it is reported until BC_EXT_HOLD s after the last sign (an external
@@ -1628,6 +1630,8 @@ static const char *bc_ext_name[] = { "no interference", "controlled through mqtt
 #define BC_EXT_SETTLE	15
 #define BC_EXT_PERSIST	10
 #define BC_EXT_TOLERANCE 100	/* W, 0x070 has 2 W steps, 1234 -> 1236 */
+#define BC_EXT_TOLERANCE_REL 0.03	/* + 3 %: 8600 W gives 8500 W */
+#define BC_EXT_HYSTERESIS 0.7	/* a difference ends below 70 % of the tolerance */
 
 #define BC_EXT_STATE		"domoctopus/battery/interference/state"
 
@@ -1756,44 +1760,65 @@ static void bc_ext_mqtt(data_t *d, const char *topic, const char *payload) {
 /* a frame of the cluster: does it do what we told it? */
 static void bc_ext_can(data_t *d, inverter_t *inv) {
 	const cluster_t *c = &inv->cluster;
-	double now = monotonic_d(), expect = 0;
+	double now = monotonic_d(), expect, tol, diff;
 	char what[sizeof(d->bc_mismatch_what)] = "", ts[40];
+	int ready, mismatch = -1;	/* -1: keep the present state (hysteresis) */
 
 	if (inv != d->battery) return;
 	pthread_mutex_lock(&d->bc_mutex);
-	if (d->bc_written_d && now - d->bc_written_d < BC_EXT_SETTLE) {
-		// our own write is still ramping in: no judgement either way
+
+	// the cluster does something we can judge: on the grid (power
+	// reference valid) or in energy saving; while it starts, synchronises
+	// or is in standby nothing is expected, and after it gets there it
+	// needs to ramp in like after our own write
+	ready = cluster_power_valid(c) || cluster_energy_saving(c);
+	if (!ready) d->bc_ready_since = 0;
+	else if (!d->bc_ready_since) d->bc_ready_since = now;
+	if (!ready || now - d->bc_ready_since < BC_EXT_SETTLE ||
+			(d->bc_written_d && now - d->bc_written_d < BC_EXT_SETTLE)) {
+		if (d->bc_ext != BC_EXT_NONE) bc_ext_update(d);
 		pthread_mutex_unlock(&d->bc_mutex);
 		return;
 	}
+
 	if (d->bc_mode_valid && d->bc_written_d &&
 			(d->bc_mode == BC_IDLE || (d->bc_mode == BC_SETPOINT && d->bc_setpoint_valid))) {
 		expect = d->bc_mode == BC_SETPOINT ? d->bc_setpoint : 0;
+		tol = BC_EXT_TOLERANCE + BC_EXT_TOLERANCE_REL*fabs(expect);
 		if (cluster_power_valid(c)) {
-			if (fabs(cluster_power(c) - expect) > BC_EXT_TOLERANCE)
+			diff = fabs(cluster_power(c) - expect);
+			if (diff > tol) {
+				mismatch = 1;
 				snprintf(what, sizeof(what), "power reference %d W, we wrote %.0f W",
 						cluster_power(c), expect);
-		} else if (d->bc_mode == BC_SETPOINT && cluster_energy_saving(c))
+			} else if (diff < BC_EXT_HYSTERESIS*tol) mismatch = 0;
+		} else if (d->bc_mode == BC_SETPOINT) {
+			mismatch = 1;	/* energy saving */
 			snprintf(what, sizeof(what), "energy saving is on, we wrote %.0f W "
 					"with 40805 := Off", expect);
-	}
+		} else mismatch = 0;
+	} else mismatch = 0;
 
-	if (*what) {
+	if (mismatch == 1) {
 		if (!d->bc_mismatch_since) {
+			// the text of the start is kept, so that the state isn't
+			// published again for every new value of the power reference
 			d->bc_mismatch_since = now;
+			snprintf(d->bc_mismatch_first, sizeof(d->bc_mismatch_first), "%s", what);
 			SUBVERBOSE(LOG_BATTERY, "%s CAN: %s (mode %s)", bc_timestamp(ts, sizeof(ts)),
 					what, bc_mode_name[d->bc_mode]);
 		}
 		if (now - d->bc_mismatch_since >= BC_EXT_PERSIST) {
 			d->bc_mismatch_when = now;
-			snprintf(d->bc_mismatch_what, sizeof(d->bc_mismatch_what), "%s", what);
+			snprintf(d->bc_mismatch_what, sizeof(d->bc_mismatch_what), "%s",
+					d->bc_mismatch_first);
 		}
-	} else if (d->bc_mismatch_since) {
+	} else if (mismatch == 0 && d->bc_mismatch_since) {
 		SUBVERBOSE(LOG_BATTERY, "%s CAN: no difference anymore after %.1f s", bc_timestamp(ts, sizeof(ts)),
 				now - d->bc_mismatch_since);
 		d->bc_mismatch_since = 0;
 	}
-	if (*what || d->bc_ext != BC_EXT_NONE) bc_ext_update(d);
+	if (mismatch == 1 || d->bc_ext != BC_EXT_NONE) bc_ext_update(d);
 	pthread_mutex_unlock(&d->bc_mutex);
 }
 
