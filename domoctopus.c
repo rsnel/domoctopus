@@ -611,6 +611,12 @@ typedef struct data_s {
 	pthread_mutex_t solar_mutex;
 	char *solar_json;
 
+	/* the last power summary of mangrid (W, + import / discharging /
+	 * producing), for the status page; also protected by solar_mutex */
+	double mg_loads, mg_solar, mg_battery, mg_grid;
+	double mg_solar_phase[3], mg_battery_phase[3];
+	time_t mg_when;			/* monotonic, 0: never */
+
 	p1_data_t p1;
 } data_t;
 
@@ -4030,6 +4036,18 @@ void mangrid_manage(data_t *d, int reason) {
 
 	if (reason & 0x7e) SUBVERBOSE(LOG_MANGRID, "%d solar=%5.0lf si=%5.0lf grid=%5.0lf home=%5.0lf", reason, sb40_power, si60_power, grid_power, grid_power + si60_power + sb40_power);
 
+	pthread_mutex_lock(&d->solar_mutex);
+	d->mg_loads = grid_power + si60_power + sb40_power;
+	d->mg_solar = sb40_power;
+	d->mg_battery = si60_power;
+	d->mg_grid = grid_power;
+	for (int k = 0; k < 3; k++) {
+		d->mg_solar_phase[k] = solar_phase[k];
+		d->mg_battery_phase[k] = battery_phase[k];
+	}
+	d->mg_when = monotonic_s();
+	pthread_mutex_unlock(&d->solar_mutex);
+
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
 
 	// the power summary as before: on the interval and on overcurrent,
@@ -5981,20 +5999,44 @@ static json_t *status_json(data_t *d) {
 	}
 	json_object_set_new(s, "clusters", a);
 
-	// the main fuses (model) and the solar control
+	// the grid per phase (energy meter) and the main fuses (model)
 	a = json_array();
+	json_t *grid = json_array();
 	pthread_mutex_lock(&d->e.mutex);
-	for (int k = 0; k < 3; k++)
-	{
-		double load = fuse_load(&d->fuse[k]);
-		json_array_append_new(a, json_pack("{s: o, s: f, s: f, s: f}",
+	const obis_phase_t *eph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
+	double fresh_e = d->fuse_heard ? monotonic_d() - d->fuse_heard : -1;
+	for (int k = 0; k < 3; k++) {
+		double load = fuse_load(&d->fuse[k]), cur = eph[k]->va.current.number;
+		double ttt = fuse_time_to_trip(&d->fuse[k], cur);
+		json_array_append_new(a, json_pack("{s: o, s: f, s: f, s: f, s: f, s: o}",
 					"load", number_or_null(isfinite(load), round(1000*load)/10),
 					"allowed_5min", round(10*fuse_max_current(&d->fuse[k], 300, 0.8))/10,
 					"allowed_1h", round(10*fuse_max_current(&d->fuse[k], 3600, 0.8))/10,
-					"rated", d->fuse[k].p.in));
+					"rated", d->fuse[k].p.in,
+					"current", round(100*cur)/100,
+					"trips_in", ttt < 0 ? json_null() : json_integer((json_int_t)round(ttt))));
+		json_array_append_new(grid, json_pack("{s: f, s: f, s: f}",
+					"power", round(eph[k]->pef.active_power_in.number - eph[k]->pef.active_power_out.number),
+					"current", round(100*cur)/100,
+					"voltage", round(10*eph[k]->va.voltage.number)/10));
 	}
 	pthread_mutex_unlock(&d->e.mutex);
 	json_object_set_new(s, "fuses", a);
+
+	// the power summary of mangrid
+	pthread_mutex_lock(&d->solar_mutex);
+	json_object_set_new(s, "mangrid", json_pack("{s: o, s: o, s: f, s: f, s: f, s: f, "
+				"s: [f, f, f], s: [f, f, f], s: o}",
+				"age", age_json(now, d->mg_when),
+				"meter_age", fresh_e < 0 ? json_null() : json_integer((json_int_t)fresh_e),
+				"loads", round(d->mg_loads), "solar", round(d->mg_solar),
+				"battery", round(d->mg_battery), "grid", round(d->mg_grid),
+				"solar_per_phase", round(d->mg_solar_phase[0]), round(d->mg_solar_phase[1]),
+				round(d->mg_solar_phase[2]),
+				"battery_per_phase", round(d->mg_battery_phase[0]), round(d->mg_battery_phase[1]),
+				round(d->mg_battery_phase[2]),
+				"grid_per_phase", grid));
+	pthread_mutex_unlock(&d->solar_mutex);
 	pthread_mutex_lock(&d->solar_mutex);
 	json_object_set_new(s, "solar_control", d->solar_json ? json_loads(d->solar_json, 0, NULL) :
 			json_pack("{s: s}", "mode", d->cfg.solar_mode == SOLAR_MODE_OFF ? "off" :

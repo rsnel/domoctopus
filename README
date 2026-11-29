@@ -133,9 +133,13 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   link quality, age, the rooms that use it
 - the aircos: everything the Faikin publishes on state/<name>, with a
   link to its own web interface
+- power and main fuses: the mangrid summary (grid, solar, battery,
+  loads) and per phase the grid power, current and voltage of the
+  energy meter, solar, battery and loads, and the model of the fuse:
+  load, allowed current for 5 minutes and 1 hour, time to trip at the
+  present current
 - solar control: mode, regime, prices, why, the limit of each solar
-  inverter; the main fuses: load of the model, allowed current for 5
-  minutes and 1 hour
+  inverter
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
   state, phase, the frequency and voltage setpoints of the master, and

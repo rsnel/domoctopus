@@ -118,7 +118,7 @@ a.ext { color: var(--accent); }
 	<nav>
 		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
-		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#cluster">battery</a><a href="#solar">solar/fuses</a><a href="status.json">json</a>
+		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#solar">solar control</a><a href="status.json">json</a>
 	</nav>
 </header>
 <main>
@@ -143,9 +143,12 @@ a.ext { color: var(--accent); }
 	<div class="card tablecard" id="sensors_t"></div>
 	<h2 id="aircos">Aircos</h2>
 	<div class="grid" id="aircos_g"></div>
+	<h2 id="mangrid">Power and main fuses</h2>
+	<div class="tiles" id="mangrid_t"></div>
+	<div class="card tablecard" id="mangrid_c" style="margin-top:12px"></div>
 	<h2 id="cluster">Battery inverter cluster (CAN bus)</h2>
 	<div class="grid" id="cluster_g" style="grid-template-columns: 1fr;"></div>
-	<h2 id="solar">Solar control and main fuses</h2>
+	<h2 id="solar">Solar control</h2>
 	<div class="grid" id="solar_g"></div>
 </main>
 <script>
@@ -502,10 +505,47 @@ function renderCluster() {
 	}).join("");
 }
 
-// solar control (regime from the prices, limits of the inverters) and the
-// model of the main fuses (load: % of the heat at which it trips)
+// the power summary of mangrid (+: from the grid, from the battery, from
+// the panels) per phase, with the model of the main fuse of each phase
+function renderMangrid() {
+	const m = S.mangrid, fu = S.fuses || [];
+	if (!m) { $("mangrid_t").innerHTML = ""; $("mangrid_c").innerHTML = '<p class="muted">no data</p>'; return; }
+	const tile = (label, value, note) => '<div class="card tile"><div class="label">' + label +
+		'</div><div class="value">' + value + '</div><div class="note">' + (note || "") + '</div></div>';
+	const dir = (v, pos, neg) => v > 0 ? pos : v < 0 ? neg : "";
+	const ttt = t => t === null || t === undefined ? '<span class="muted">never</span>' :
+		pill(t < 120 ? t + " s" : t < 7200 ? (t/60).toFixed(0) + " min" : (t/3600).toFixed(1) + " h", t < 600 ? "bad" : "warn");
+	$("mangrid_t").innerHTML = [
+		tile("Grid", num(m.grid, "W", 0), dir(m.grid, "import", "export") +
+			(m.meter_age === null ? " " + pill("no meter data", "bad") : m.meter_age > 5 ? " " + pill("meter " + ago(m.meter_age), "warn") : "")),
+		tile("Solar", num(m.solar, "W", 0), "all solar inverters"),
+		tile("Battery", num(m.battery, "W", 0), dir(m.battery, "discharging", "charging")),
+		tile("Loads", num(m.loads, "W", 0), "grid + solar + battery" + (m.age === null ? "" : " · " + ago(m.age))),
+	].join("");
+	const fuseLoad = f => !f || f.load === null ? '<span class="muted">–</span>' :
+		f.load >= 90 ? pill(f.load.toFixed(1) + " %", "bad") : f.load >= 75 ? pill(f.load.toFixed(1) + " %", "warn") : num(f.load, "%", 1);
+	const rows = [0, 1, 2].map(k => {
+		const g = m.grid_per_phase[k] || {}, f = fu[k];
+		const loads = (g.power || 0) + m.solar_per_phase[k] + m.battery_per_phase[k];
+		return '<tr><td><b>L' + (k + 1) + '</b></td><td class="num">' + num(g.power, "W", 0) + '</td><td class="num">' +
+			num(g.current, "A", 1) + '</td><td class="num">' + num(g.voltage, "V", 1) + '</td><td class="num">' +
+			num(m.solar_per_phase[k], "W", 0) + '</td><td class="num">' + num(m.battery_per_phase[k], "W", 0) +
+			'</td><td class="num">' + num(loads, "W", 0) + '</td><td class="num">' + fuseLoad(f) +
+			'</td><td class="num">' + (f ? num(f.allowed_5min, "A", 1) : "") + '</td><td class="num">' +
+			(f ? num(f.allowed_1h, "A", 1) : "") + '</td><td class="num">' + (f ? ttt(f.trips_in) : "") + '</td></tr>';
+	});
+	$("mangrid_c").innerHTML = '<table><tr><th>Phase</th><th class="num">Grid</th><th class="num">Current</th>' +
+		'<th class="num">Voltage</th><th class="num">Solar</th><th class="num">Battery</th><th class="num">Loads</th>' +
+		'<th class="num">Fuse load</th><th class="num">Allowed 5 min</th><th class="num">Allowed 1 h</th>' +
+		'<th class="num">Trips in</th></tr>' + rows.join("") + '</table>' +
+		'<p class="muted" style="font-size:12px;margin:8px 12px">grid: + import (energy meter); solar, battery: + to the house; ' +
+		'fuse (model of a ' + (fu[0] ? fu[0].rated + " A" : "") + ' C breaker, slightly pessimistic): load is % of the heat at ' +
+		'which it trips, allowed is the current that keeps it below 80 % of that, trips in: at the present current</p>';
+}
+
+// solar control (regime from the prices, limits of the inverters)
 function renderSolar() {
-	const sc = S.solar_control || { mode: "off" }, fu = S.fuses || [];
+	const sc = S.solar_control || { mode: "off" };
 	const regimeCls = { free: "on", "no export": "warn", off: "bad", unknown: "" };
 	let html = '<div class="card"><h3>Solar control ' + pill(sc.mode, sc.mode === "on" ? "on" : sc.mode === "dry_run" ? "warn" : "") +
 		(sc.regime ? " " + pill(sc.regime, regimeCls[sc.regime] || "") : "") + '</h3>';
@@ -524,13 +564,7 @@ function renderSolar() {
 					'</td><td class="num">' + num(v.power, "W", 0) + '</td><td class="num">' + num(v.rated, "W", 0) + '</td></tr>'; }).join("") +
 			'</table>';
 	}
-	html += '</div><div class="card"><h3>Main fuses <span class="sub">model, ' + (fu[0] ? fu[0].rated + " A" : "") + ' C</span></h3>' +
-		'<table><tr><th>Phase</th><th class="num">Load</th><th class="num">Allowed 5 min</th><th class="num">Allowed 1 h</th></tr>' +
-		fu.map((f, k) => '<tr><td><b>L' + (k + 1) + '</b></td><td class="num">' +
-			(f.load >= 90 ? pill(f.load.toFixed(1) + " %", "bad") : f.load >= 75 ? pill(f.load.toFixed(1) + " %", "warn") : num(f.load, "%", 1)) +
-			'</td><td class="num">' + num(f.allowed_5min, "A", 1) + '</td><td class="num">' + num(f.allowed_1h, "A", 1) + '</td></tr>').join("") +
-		'</table><p class="muted" style="font-size:12px">load: % of the heat at which the (slightly pessimistic) model trips; ' +
-		'allowed: the current that keeps it below 80 % of that</p></div>';
+	html += '</div>';
 	$("solar_g").innerHTML = html;
 }
 
@@ -558,7 +592,7 @@ async function refresh() {
 		for (const p of S.pumps) for (const z of p.zones) byId[z.id] = z;
 		const open = openDetails();
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
-		renderBoiler(); renderSensors(); renderAircos(); renderCluster(); renderSolar();
+		renderBoiler(); renderSensors(); renderAircos(); renderMangrid(); renderCluster(); renderSolar();
 		restoreDetails(open);
 		$("meta").textContent = "updated " + new Date(S.time*1000).toLocaleTimeString([], { hourCycle: "h23" }) +
 			" · running " + duration(S.uptime);
