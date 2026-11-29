@@ -312,8 +312,10 @@ const char *mb_parse_values(const mb_model_t *model, const mb_reg_t *first,
 		}
 
 		int addr = first->addr + v->n*size;
-		if (!(reg = mb_find_reg(model, addr))) {
-			snprintf(errbuf, errsize, "value %d would go to register %d, "
+		if (!(reg = mb_find_reg(model, addr)) || reg->flags&MB_RO) {
+			if (v->n == 0) snprintf(errbuf, errsize, "register %d is read only "
+					"(read it with \"?\")", addr);
+			else snprintf(errbuf, errsize, "value %d would go to register %d, "
 					"which is not writable", v->n + 1, addr);
 			return errbuf;
 		}

@@ -35,6 +35,7 @@ typedef enum mb_format_e {
 #define MB_CYCLIC	0x02	/* SMA: warning against cyclical writing */
 #define MB_GRIDGUARD	0x04	/* SMA Grid Guard code required */
 #define MB_RANGE	0x08	/* min and max are valid */
+#define MB_RO		0x10	/* read only (measured values, nameplate), read with "?" */
 
 typedef struct mb_tag_s {
 	uint32_t value;

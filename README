@@ -163,7 +163,7 @@ mosquitto_pub -t domoctopus/<inverter>/modbus/<register> -m <value>
 
 <inverter> is the name of an inverter in the configuration (sb40, si60,
 sb15left, sb15right). Only writable registers
-from the SMA modbus lists (modbus_regs.c) are accepted; the data type
+from the SMA modbus lists (modbus_regs.c) can be written; the data type
 (U32, S32, ...), the scaling (FIX0..FIX4) and the allowed values come
 from those lists. Give values in the units of the documentation:
 
@@ -186,9 +186,13 @@ A payload "?" reads the register instead, "? <n>" the n consecutive
 registers of the same type (e.g. 41175 "? 3" for the three phases); the
 values are logged and published on domoctopus/<inverter>/modbus/
 <register>/value. Write-only registers (setpoints) are usually refused
-by the inverter.
+by the inverter. Read-only registers from the lists (measured values,
+nameplate) can be read too; 3xxxx are read as input registers, 4xxxx as
+holding registers.
 
   mosquitto_pub -t domoctopus/si60/modbus/41189 -m '?'      (PhsCtlMod)
+  mosquitto_pub -t domoctopus/si60/modbus/40783 -m '?'      (serial number of slave 1)
+  mosquitto_pub -t domoctopus/si60/modbus/30057 -m '?'      (serial number)
 
 NaN writes the 'no value' code of the data type. Retained commands are
 ignored. After a successful write, the value is published (retained) on

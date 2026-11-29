@@ -1559,8 +1559,8 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 	}
 
 	if (!(reg = mb_find_reg(io->model, addr))) {
-		WARNING("%s: %ld is not a writable register of the %s", msg->topic,
-				addr, i->name);
+		WARNING("%s: %ld is not a register of the %s (not in its modbus list)",
+				msg->topic, addr, i->name);
 		return;
 	}
 
@@ -3780,7 +3780,12 @@ static int modbus_io_read(inverter_t *i, modbus_cmd_t *c) {
 	int n = c->v.n*mb_type_size(c->reg->type), off = 0;
 	int64_t raw;
 
-	if (modbus_read_registers(io->mb, c->reg->addr, n, regs) != n) {
+	// 3xxxx are input registers (measured values, nameplate), 4xxxx
+	// holding registers
+	int got = c->reg->addr < 40000 ?
+		modbus_read_input_registers(io->mb, c->reg->addr, n, regs) :
+		modbus_read_registers(io->mb, c->reg->addr, n, regs);
+	if (got != n) {
 		if (errno >= EMBXILFUN && errno <= EMBXGTAR) {
 			WARNING("%s: inverter refused to read register %d (%s)%s: %s%s",
 					i->name, c->reg->addr, c->reg->name,

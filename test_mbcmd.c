@@ -135,8 +135,18 @@ static void test_examples(void) {
 	// TEMP is FIX1
 	ok(&mb_model_si60, 40033, "45.5", 455, "45.5", 2, 0x0000, 0x01C7);
 
-	// read only and unknown registers are not writable
-	CHECK(mb_find_reg(&mb_model_si60, 30057) == NULL, "serial number is read only");
+	// read only registers are in the table (to read them), but not
+	// writable; unknown registers are not in the table
+	const mb_reg_t *ro = mb_find_reg(&mb_model_si60, 30057);
+	CHECK(ro && ro->flags&MB_RO, "serial number is in the table, read only");
+	ro = mb_find_reg(&mb_model_si60, 40783);
+	CHECK(ro && ro->flags&MB_RO && ro->type == MB_U32, "serial number of slave 1");
+	{
+		mb_values_t v;
+		char err[160];
+		CHECK(mb_parse_values(&mb_model_si60, ro, "1", &v, err, sizeof(err)) &&
+				strstr(err, "read only"), "writing a read only register refused");
+	}
 	CHECK(mb_find_reg(&mb_model_si60, 40150) == NULL, "middle of 40149");
 }
 
@@ -160,7 +170,9 @@ static void test_tables(const mb_model_t *m) {
 						"%s %d tag %s", m->name, r->addr, r->tags[j].abbr);
 		}
 	}
-	printf("%s: %zu writable registers\n", m->name, m->no_regs);
+	size_t ro = 0;
+	for (size_t i = 0; i < m->no_regs; i++) if (m->regs[i].flags&MB_RO) ro++;
+	printf("%s: %zu registers, %zu writable\n", m->name, m->no_regs, m->no_regs - ro);
 }
 
 static void test_lists(void) {
