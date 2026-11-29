@@ -25,7 +25,12 @@
  * - 0x351..0x381: BMS, the Victron CAN-bus BMS protocol (verified against
  *   a public checker that decodes "according to the Victron Energy
  *   specifications" and the BYD reverse engineering, see below)
- * - 0x561: text (the debug output), 0x580+n/0x600+n: CANopen SDO, the
+ * - 0x561: text, the debug output of the master's communication board
+ *   (Sunny Communication Board, K66, its own serial number); its "TLC"
+ *   lines are its link with its own inverter (DSP, "TLC slave"), not with
+ *   the cluster slaves (boot log: "TLC-Slave now online" with the slaves
+ *   off); the "Object LRI value" table is the 5 minute data logger
+ * - 0x580+n/0x600+n: CANopen SDO, the
  *   master sets the date (2D67) and time (2D68) of the slaves with it
  *
  * a field name with a ? is a guess */
@@ -86,14 +91,19 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
 	return n;
 }
 
-/* 0x010: byte 6 0x00 while the cluster delivers, 0x0F in idle (energy
- * saving), it changes when 40805 switches (test2, test3); byte 1 is
- * 0x13 instead of 0x03 every 250 ms (a subcycle marker?) */
+/* 0x010: bytes 2-3 the frequency in 1/256 Hz (12800 = 50.000 Hz just
+ * after boot, 12772 = 49.89 Hz like 0x304); byte 6 0x00 while the
+ * cluster delivers, 0x0F in idle (energy saving), it changes when 40805
+ * switches (test2, test3); bit 4 of byte 1 is set every 250 ms (a
+ * subcycle marker?); with the master alone (boot log) byte 0 is 01
+ * instead of 03, the low bits of byte 1 0 instead of 3 and byte 7 0x02
+ * instead of 0x0A: units/slaves present? */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
 	const char *what = f->data[6] == 0x00 ? "delivering" :
 		f->data[6] == 0x0F ? "idle" : "?";
-	return snprintf(buf, size, "byte 1 0x%02X, %d %d, byte 6 0x%02X (%s?)",
-			f->data[1], s16(f, 2), s16(f, 4), f->data[6], what);
+	return snprintf(buf, size, "f=%.3f Hz?, byte 0 0x%02X, byte 1 0x%02X, %d, "
+			"byte 6 0x%02X (%s?), byte 7 0x%02X", u16(f, 2)/256.0,
+			f->data[0], f->data[1], s16(f, 4), f->data[6], what, f->data[7]);
 }
 
 /* 0x070: bytes 6-7 follow the effective setpoint (33120, after 40151 =
@@ -137,7 +147,8 @@ static int dec_04n(const frame_t *f, char *buf, size_t size) {
 			s16(f, 4), s16(f, 6));
 }
 
-/* 0x060: 02 28, big endian 552 = 55.2 V like 0x306 and 0x351 */
+/* 0x060: 02 28, big endian 552 = 55.2 V like 0x306 and 0x351; after a
+ * boot 02 1E = 54.2 V, again the same as 0x306 */
 static int dec_volt_be(const frame_t *f, char *buf, size_t size) {
 	if (f->dlc < 2) return 0;
 	return snprintf(buf, size, "%.1f V", (f->data[0]<<8 | f->data[1])/10.0);
@@ -154,6 +165,8 @@ static int dec_phases(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "L1 %d, L2 %d, L3 %d", s16(f, 0), s16(f, 2), s16(f, 4));
 }
 
+/* the first 0x305 after a boot has T=66.7 °C: the 67 °C maximum in the
+ * daily data on restart days */
 static int dec_si_bat(const frame_t *f, char *buf, size_t size) {
 	return snprintf(buf, size, "V=%.1f V, I=%.1f A (+: discharging), T=%.1f °C, SOC=%.1f %%",
 			u16(f, 0)/10.0, s16(f, 2)/10.0, s16(f, 4)/10.0, u16(f, 6)/10.0);
@@ -309,7 +322,7 @@ static const known_t known[] = {
 	/* low digit 0, probably the master */
 	{ 0x010, 0x7FF, "MSTR?", "100 Hz", 0, dec_010 },
 	{ 0x020, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
-	{ 0x060, 0x7FF, "MSTR?", "charge voltage?", 0, dec_volt_be },
+	{ 0x060, 0x7FF, "MSTR", "charge voltage setpoint", 0, dec_volt_be },
 	{ 0x070, 0x7FF, "MSTR?", "power reference?", 0, dec_070 },
 	{ 0x110, 0x7FF, "MSTR?", NULL, 0, dec_4s16 },
 
