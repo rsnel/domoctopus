@@ -498,6 +498,12 @@ function renderCluster() {
 				tile("Phase", pill(s.phase, phaseCls), "") +
 				tile("Frequency setpoint", num(s.frequency_setpoint, "Hz", 3), "") +
 				tile("Voltage setpoint", num(s.voltage_setpoint, "V", 2), "about 3 % above the measured voltage") +
+				[1, 2].map(n => {
+					const t = s["slave" + n];
+					return t ? tile("Slave " + n + " (L" + (n + 1) + ") temperatures",
+						num(t.transformer_temp, "°C", 1) + " / " + num(t.inverter_temp, "°C", 1),
+						"transformer / inverter") : "";
+				}).join("") +
 				'</div>';
 		}
 		return '<div class="card"><h3>' + esc(c.inverter) + ' <span class="sub mono">' + esc(c.can_topic) +

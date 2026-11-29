@@ -492,9 +492,9 @@ typedef struct inverter_s {
 	 * (frames 0x010 and 0x070 on <canbus>/010 and <canbus>/070),
 	 * published on domoctopus/<name>/cluster; protected by data.mutex
 	 * (the MQTT handlers) */
-	char *can_cmd_topic, *can_ref_topic, *cluster_topic;
+	char *can_cmd_topic, *can_ref_topic, *can_temp_topic[CLUSTER_SLAVES], *cluster_topic;
 	cluster_t cluster;
-	char cluster_last[256];		/* last published, without setpoints */
+	char cluster_last[512];		/* last published, without setpoints */
 	time_t cluster_published;	/* monotonic */
 	time_t cluster_heard;		/* monotonic, last frame */
 	uint8_t cluster_logged[3];	/* state, bits, energy saving, logged */
@@ -1998,6 +1998,27 @@ static void on_cluster_init(data_t *d, void *priv) {
 			"value_template", "{{ 'ON' if value_json.power_valid else 'OFF' }}",
 			"expire_after", 180,
 			"device", d->device);
+
+	// the temperatures of the slaves: only on the CAN bus (0x191/0x192)
+	for (int n = 1; n <= CLUSTER_SLAVES; n++) for (int k = 0; k < 2; k++) {
+		const char *what = k ? "inverter" : "transformer";
+		char uid[96], tmpl[96], name[128];
+		snprintf(uid, sizeof(uid), "%s_slave%d_%s_temp", inv->name, n, what);
+		snprintf(name, sizeof(name), "%s slave %d (L%d) %s temperature", inv->name, n, n + 1, what);
+		snprintf(tmpl, sizeof(tmpl), "{{ value_json.slave%d.%s_temp }}", n, what);
+		snprintf(config, sizeof(config), "homeassistant/sensor/%s/config", uid);
+		mq_publishj(d->m, config, "{ s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: O }",
+				"name", name,
+				"state_topic", inv->cluster_topic,
+				"availability_topic", "domoctopus/status",
+				"unique_id", uid,
+				"device_class", "temperature",
+				"state_class", "measurement",
+				"unit_of_measurement", "°C",
+				"value_template", tmpl,
+				"expire_after", 180,
+				"device", d->device);
+	}
 }
 
 /* a frame from the CAN bridge: <canbus>/<id> {"data": "<hex>", "dlc": 8,
@@ -2009,7 +2030,7 @@ static void on_canbus(data_t *d, json_t *j, const char *topic, void *priv) {
 	const char *hex, *slash = strrchr(topic, '/');
 	int ext = 0, rtr = 0, len;
 	uint8_t data[8];
-	char now_state[256], full[320];
+	char now_state[512], full[640];
 	time_t now;
 
 	if (!mq_unpackj(j, topic, "{s: s, s?: b, s?: b}", "data", &hex,
@@ -2414,6 +2435,8 @@ static void add_config_topics(data_t *d) {
 		if (!inv->cluster_topic) continue;
 		add_topic(d, inv->can_cmd_topic, inv, on_canbus, NULL, on_cluster_init, 0);
 		add_topic(d, inv->can_ref_topic, inv, on_canbus, NULL, NULL, 0);
+		for (int n = 0; n < CLUSTER_SLAVES; n++)
+			add_topic(d, inv->can_temp_topic[n], inv, on_canbus, NULL, NULL, 0);
 	}
 
 	// sensors, grouped by topic
@@ -2464,6 +2487,8 @@ static void setup_inverters(data_t *d) {
 
 		if (ic->canbus && (asprintf(&inv->can_cmd_topic, "%s/010", ic->canbus) == -1 ||
 				asprintf(&inv->can_ref_topic, "%s/070", ic->canbus) == -1 ||
+				asprintf(&inv->can_temp_topic[0], "%s/191", ic->canbus) == -1 ||
+				asprintf(&inv->can_temp_topic[1], "%s/192", ic->canbus) == -1 ||
 				asprintf(&inv->cluster_topic, "domoctopus/%s/cluster", ic->name) == -1))
 			FATAL("out of memory");
 

@@ -57,6 +57,15 @@ int cluster_frame(cluster_t *c, unsigned id, const uint8_t *data, int len) {
 			c->ref = (int16_t)(data[6] | data[7]<<8);
 			c->have_ref = 1;
 			return 1;
+		case 0x191:
+		case 0x192:
+			if (len < 8) return -1;
+			c->temp_tr[id - 0x191] = (int32_t)((uint32_t)data[0] | (uint32_t)data[1]<<8 |
+					(uint32_t)data[2]<<16 | (uint32_t)data[3]<<24);
+			c->temp_inv[id - 0x191] = (int32_t)((uint32_t)data[4] | (uint32_t)data[5]<<8 |
+					(uint32_t)data[6]<<16 | (uint32_t)data[7]<<24);
+			c->have_temp[id - 0x191] = 1;
+			return 1;
 		default:
 			return 0;
 	}
@@ -107,6 +116,9 @@ int cluster_json(const cluster_t *c, int with_setpoints, char *buf, size_t size)
 		n += snprintf(buf + n, size - n, ", \"frequency_setpoint\": %.3f, "
 				"\"voltage_setpoint\": %.2f",
 				(c->cmd[2] | c->cmd[3]<<8)/256.0, (c->cmd[4] | c->cmd[5]<<8)/100.0);
+	for (int i = 0; i < CLUSTER_SLAVES; i++) if (c->have_temp[i] && n >= 0 && (size_t)n < size)
+		n += snprintf(buf + n, size - n, ", \"slave%d\": {\"transformer_temp\": %.1f, "
+				"\"inverter_temp\": %.1f}", i + 1, c->temp_tr[i]/1000.0, c->temp_inv[i]/1000.0);
 	if (n >= 0 && (size_t)n < size) n += snprintf(buf + n, size - n, "}");
 
 	return n;

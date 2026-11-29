@@ -144,7 +144,8 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   interference (someone else steering the cluster)
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
-  state, phase, the frequency and voltage setpoints of the master, and
+  state, phase, the frequency and voltage setpoints of the master, the
+  transformer and inverter temperature of both slaves, and
   how long ago a CAN frame came (more than 10 s: the bridge is gone)
 
 It also shows a chart of the electricity price (buy and sell per quarter,
@@ -233,7 +234,9 @@ publishes (retained) on domoctopus/si60/cluster:
 
   {"state": "active", "phase": "on the grid", "energy_saving": false,
    "power": 1236, "power_valid": true,
-   "frequency_setpoint": 49.840, "voltage_setpoint": 241.30}
+   "frequency_setpoint": 49.840, "voltage_setpoint": 241.30,
+   "slave1": {"transformer_temp": 37.4, "inverter_temp": 23.5},
+   "slave2": {"transformer_temp": 37.5, "inverter_temp": 23.8}}
 
 state: starting, standby or active (frame 0x010 byte 0); phase: inverters
 off, inverters on, voltage up (soft start done, relays open),
@@ -243,10 +246,13 @@ in W, + delivering (0x070, twice bytes 6-7): the effective setpoint after
 control otherwise; power_valid: active, on the grid and no energy
 saving, otherwise power is a leftover (energy saving keeps the last
 value); the frequency and voltage setpoints are what the master commands
-(see candecode.c). It is published when something changes (at most once
+(see candecode.c); slave1/slave2: transformer and inverter temperature
+of the slaves in °C (0x191/0x192, 0.4 Hz; the slaves' temperatures are
+in neither Modbus nor the master's log, so the CAN bus is the only
+source). It is published when something changes (at most once
 a second, the frequency and voltage setpoints don't count) and once a
-minute; HA gets sensors for power and phase and a binary sensor for
-power_valid, unavailable after 3 minutes without an update. Changes of
+minute; HA gets sensors for power, phase and the four temperatures and
+a binary sensor for power_valid, unavailable after 3 minutes without an update. Changes of
 state, phase and energy saving are logged with Inverters debug.
 
 Solar control from the prices and the fuses (solar.c)

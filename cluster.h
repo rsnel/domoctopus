@@ -29,11 +29,17 @@
  * - 0x070, the power reference: bytes 6-7 are half the effective
  *   setpoint of the cluster (the latched 40149 after 40151 = Act, with
  *   a ramp of a few seconds), + discharging; in energy saving mode it
- *   keeps its last value, it is not the setpoint then */
+ *   keeps its last value, it is not the setpoint then
+ * and the slaves send 0x191/0x192 at 0.4 Hz: transformer and inverter
+ * temperature in m°C (s32 each); the only place where the temperatures
+ * of the slaves are available (not in the master's log, not in Modbus) */
+#define CLUSTER_SLAVES 2
 typedef struct cluster_s {
 	int have_cmd, have_ref;		/* frames received */
 	uint8_t cmd[8];			/* last 0x010 */
 	int ref;			/* bytes 6-7 of the last 0x070 */
+	int have_temp[CLUSTER_SLAVES];
+	int32_t temp_tr[CLUSTER_SLAVES], temp_inv[CLUSTER_SLAVES];	/* m°C */
 } cluster_t;
 
 /* "0300..." (the data of a frame as hex, as the MQTT bridge sends it)
@@ -41,14 +47,16 @@ typedef struct cluster_s {
  * than max */
 int cluster_hex(const char *hex, uint8_t *data, int max);
 
-/* a frame of the bus: id 0x010 or 0x070, others are ignored; returns 1
+/* a frame of the bus: id 0x010, 0x070, 0x191 or 0x192, others are
+ * ignored; returns 1
  * if it was used, 0 if not, -1 if it is too short */
 int cluster_frame(cluster_t *c, unsigned id, const uint8_t *data, int len);
 
 /* the state as JSON (for domoctopus/<inverter>/cluster), without the
  * setpoints of frequency and voltage, which change all the time, if
- * with_setpoints is 0; returns the length as snprintf() does, 0 if
- * there are no frames yet */
+ * with_setpoints is 0; the temperatures of the slaves (0.1 °C) as
+ * "slave1": {"transformer_temp": .., "inverter_temp": ..}; returns the
+ * length as snprintf() does, 0 if there are no frames of 0x010 yet */
 int cluster_json(const cluster_t *c, int with_setpoints, char *buf, size_t size);
 
 /* the power reference of the cluster in W (+ discharging): the

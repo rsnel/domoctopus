@@ -100,6 +100,16 @@ int main(int argc, char *argv[]) {
 	json(&c, 0, "{\"state\": \"active\", \"phase\": \"on the grid\", \"energy_saving\": true, "
 			"\"power\": -8978, \"power_valid\": false}");
 
+	// temperatures of the slaves: transformer, inverter in m°C
+	frame(&c, 0x191, "FA910000E25B0000");
+	json(&c, 0, "{\"state\": \"active\", \"phase\": \"on the grid\", \"energy_saving\": true, "
+			"\"power\": -8978, \"power_valid\": false, "
+			"\"slave1\": {\"transformer_temp\": 37.4, \"inverter_temp\": 23.5}}");
+	frame(&c, 0x192, "7EEBFFFF00000000");
+	CHECK(c.have_temp[1] && c.temp_tr[1] == -5250 && c.temp_inv[1] == 0, "negative temperature");
+	CHECK(cluster_frame(&c, 0x191, (const uint8_t *)"\x01\x02", 2) == -1, "short 0x191");
+	CHECK(cluster_frame(&c, 0x193, (const uint8_t *)"12345678", 8) == 0, "0x193 is not used");
+
 	// a buffer that is too small: snprintf semantics, no overflow
 	CHECK(cluster_json(&c, 1, buf, 10) > 10 && strlen(buf) == 9, "truncated");
 
