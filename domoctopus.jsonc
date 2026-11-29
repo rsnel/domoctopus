@@ -86,6 +86,15 @@
 	// written again every write_interval s
 	"solar_control": { "mode": "dry_run", "target": 50, "margin": 0.8, "horizon": 300, "write_interval": 20 },
 
+	// control of the battery inverter (the si60 with "mangrid": "battery")
+	// from Home Assistant: a select "Battery mode" (Not controlled,
+	// Setpoint, Zero Export, Idle) and a slider "Battery setpoint"
+	// (-limit..limit W in steps of step, + discharging); in every mode but
+	// Not controlled the registers are written again every keepalive s
+	// (below the timeout of the cluster, 41195); the switch "Battery
+	// debug" logs every change with a timestamp in ms
+	"battery_control": { "keepalive": 60, "limit": 13800, "step": 100 },
+
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {

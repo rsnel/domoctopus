@@ -819,6 +819,35 @@ static int parse_solar_control(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* the HA controls of the battery inverter: needs the inverter with
+ * "mangrid": "battery", an si60 with modbus */
+static int parse_battery_control(config_t *c, json_t *j) {
+	const inverter_config_t *bat = NULL;
+
+	c->battery_keepalive = 60;
+	c->battery_limit = 13800;
+	c->battery_step = 100;
+	if (!j) return 0;
+	c->battery_control = 1;
+	if (unpack(j, "battery_control", "{s?: i, s?: i, s?: i}", "keepalive", &c->battery_keepalive,
+				"limit", &c->battery_limit, "step", &c->battery_step)) return -1;
+	if (c->battery_keepalive < 5 || c->battery_keepalive > 250)
+		return fail("battery_control", "keepalive must be between 5 and 250 (s), "
+				"below the timeout of the cluster (41195)");
+	if (c->battery_limit < 100 || c->battery_limit > 100000)
+		return fail("battery_control", "limit must be between 100 and 100000 (W)");
+	if (c->battery_step < 1 || c->battery_step > c->battery_limit)
+		return fail("battery_control", "step must be between 1 W and the limit");
+	for (int i = 0; i < c->no_inverters; i++)
+		if (c->inverters[i].mangrid && !strcmp(c->inverters[i].mangrid, "battery"))
+			bat = &c->inverters[i];
+	if (!bat) return fail("battery_control", "no inverter with \"mangrid\": \"battery\"");
+	if (strcmp(bat->model, "si60") || !bat->modbus_host)
+		return fail("battery_control", "the battery inverter %s must be an si60 with a modbus_host",
+				bat->name);
+	return 0;
+}
+
 static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 	const char *id, *right, *password;
 	json_t *v;
@@ -910,7 +939,7 @@ int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
-	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL;
+	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -958,7 +987,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -969,7 +998,8 @@ int config_load(config_t *c, const char *path) {
 				"aircos", &aircos, "airco_defaults", &dummy,
 				"fans", &dummy, "heat_price", &heat_price,
 				"http", &http, "floor_maintenance", &maint,
-				"fuses", &fuses, "solar_control", &solar)) return -1;
+				"fuses", &fuses, "solar_control", &solar,
+				"battery_control", &battery)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -1023,7 +1053,8 @@ int config_load(config_t *c, const char *path) {
 
 	if (parse_heat_price(c, heat_price)) return -1;
 
-	if (parse_fuses(c, fuses) || parse_solar_control(c, solar)) return -1;
+	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
+			parse_battery_control(c, battery)) return -1;
 
 	return 0;
 }

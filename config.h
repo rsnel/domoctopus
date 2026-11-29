@@ -326,6 +326,13 @@ typedef struct config_s {
 	double solar_margin;		/* fraction of the trip heat */
 	double solar_horizon;		/* s ahead for the fuse */
 	int solar_write_interval;	/* s, rewrite an unchanged limit */
+
+	/* battery_control: a select (mode) and a slider (setpoint) in HA
+	 * for the mangrid battery inverter (the si60 cluster) */
+	int battery_control;		/* the section is there */
+	int battery_keepalive;		/* s, rewrite the registers */
+	int battery_limit;		/* W, the slider goes from -limit to limit */
+	int battery_step;		/* W, step of the slider */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

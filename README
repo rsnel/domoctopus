@@ -140,6 +140,7 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   present current
 - solar control: mode, regime, prices, why, the limit of each solar
   inverter
+- battery control: mode, setpoint and when it was last written
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
   state, phase, the frequency and voltage setpoints of the master, and
@@ -298,6 +299,43 @@ they go back to 100 % if domoctopus stops writing.
     "power": 0, "rated": 4000}, ...}}
 
 Model of the main circuit breakers (fuse.c, fuse_sim)
+Battery control from Home Assistant ("battery_control")
+-------------------------------------------------------
+
+With "battery_control" in the configuration, domoctopus offers two
+entities in HA for the si60 with "mangrid": "battery": a select
+"Battery mode" and a slider "Battery setpoint (+ discharging)" from
+-limit to limit (13800) W in steps of step (100). The modes:
+
+  Not controlled  domoctopus writes nothing (default; another program
+                  may steer the cluster); the cluster keeps the last
+                  setpoint until its timeout (41195) and then uses its
+                  fallback (41193)
+  Setpoint        40805 := Off, 40149 := setpoint, 40151 := Act
+  Zero Export     40805 := Off, 40151 := Ina (the cluster's own
+                  self-consumption control)
+  Idle            40149 := 0, 40151 := Act, 40805 := On (energy saving
+                  only works while 40151 is Act)
+
+A new setpoint is written at once in the mode Setpoint, otherwise only
+remembered. In every mode but Not controlled 40149/40151 are written
+again every keepalive (60) s; 40805 only when the mode changes. Mode
+and setpoint are retained on domoctopus/battery/{mode,setpoint}/state
+and taken back after a restart.
+
+The switch "Battery debug" in HA (domoctopus/battery_debug/command) logs
+every action with the local time in ms, to compare with a CAN capture
+and with the internal log of the Sunny Island:
+
+  2026-11-29 14:02:11.348 HA: mode Zero Export -> Setpoint
+  2026-11-29 14:02:11.348 HA mode: mode Setpoint, setpoint 1500 W;
+    queued 40805 := Off, 40149 := 1500, 40151 := Act
+  2026-11-29 14:02:30.902 HA: setpoint 1500 W -> -2000 W
+  2026-11-29 14:03:31.004 keepalive: mode Setpoint, ...
+
+(the time is when the write is queued; the modbus thread sends it right
+after). The status page shows mode, setpoint and when it was written.
+
 Model of the main circuit breakers (fuse.c, fuse_sim)
 ----------------------------------------------------
 

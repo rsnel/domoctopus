@@ -148,7 +148,7 @@ a.ext { color: var(--accent); }
 	<div class="card tablecard" id="mangrid_c" style="margin-top:12px"></div>
 	<h2 id="cluster">Battery inverter cluster (CAN bus)</h2>
 	<div class="grid" id="cluster_g" style="grid-template-columns: 1fr;"></div>
-	<h2 id="solar">Solar control</h2>
+	<h2 id="solar">Solar and battery control</h2>
 	<div class="grid" id="solar_g"></div>
 </main>
 <script>
@@ -565,6 +565,17 @@ function renderSolar() {
 			'</table>';
 	}
 	html += '</div>';
+	const bc = S.battery_control;
+	if (bc) {
+		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn" };
+		html += '<div class="card"><h3>Battery control ' + pill(bc.mode, modeCls[bc.mode] || "") + '</h3>' +
+			kv([["inverter", esc(bc.inverter)],
+				["setpoint", bc.setpoint === null ? "–" : num(bc.setpoint, "W", 0) + " (+ discharging)"],
+				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]]) +
+			(bc.mode === "Not controlled" || bc.mode === "unknown" ? '<p class="muted" style="font-size:12px">' +
+				'domoctopus writes nothing to the battery inverter; choose a mode in Home Assistant</p>' : "") +
+			'</div>';
+	}
 	$("solar_g").innerHTML = html;
 }
 

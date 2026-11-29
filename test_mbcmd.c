@@ -220,6 +220,17 @@ static void test_lists(void) {
 	e = mb_parse_values(&mb_model_sb40, r, "50,5", &v, err, sizeof(err));
 	CHECK(e == NULL && v.n == 1 && v.raw[0] == 5050, "%s", e);
 
+	// battery control: setpoint (S32, + discharging) and Act are of a
+	// different form, so they are two writes
+	r = mb_find_reg(&mb_model_si60, 40149);
+	e = mb_parse_values(&mb_model_si60, r, "-500", &v, err, sizeof(err));
+	CHECK(e == NULL && v.n == 1 && v.raw[0] == -500, "%s", e);
+	e = mb_parse_values(&mb_model_si60, r, "-500 Act", &v, err, sizeof(err));
+	CHECK(e != NULL, "accepted");
+	r = mb_find_reg(&mb_model_si60, 40805);
+	e = mb_parse_values(&mb_model_si60, r, "On", &v, err, sizeof(err));
+	CHECK(e == NULL && v.n == 1 && v.raw[0] == 308, "%s", e);
+
 	// tags in a list: 40151 is followed by nothing writable of that form
 	r = mb_find_reg(&mb_model_si60, 40151);
 	e = mb_parse_values(&mb_model_si60, r, "Act Act", &v, err, sizeof(err));

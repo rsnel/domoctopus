@@ -64,7 +64,7 @@ static volatile sig_atomic_t keep_running = 1;
  * only startup, state changes, warnings and errors are logged */
 typedef enum logsub_e {
 	LOG_HEATING, LOG_TRV, LOG_SENSORS, LOG_BOILER, LOG_MQTT, LOG_INVERTERS,
-	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_N
+	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_N
 } logsub_t;
 
 typedef struct logsub_s {
@@ -86,6 +86,7 @@ static logsub_info_t logsub[LOG_N] = {
 	[LOG_DATABASE] = { "database", "Database" },
 	[LOG_P1] = { "p1", "P1", "p1_debug" },	/* the old switch */
 	[LOG_ARDUINO] = { "arduino", "Arduino" },
+	[LOG_BATTERY] = { "battery", "Battery" },
 };
 
 /* -v: all on, the switches in HA don't turn them off */
@@ -610,6 +611,14 @@ typedef struct data_s {
 	 * (mangrid thread writes, http thread reads) */
 	pthread_mutex_t solar_mutex;
 	char *solar_json;
+
+	/* battery_control: the mode and setpoint of the cluster from the
+	 * select and the slider in HA; protected by bc_mutex (the MQTT
+	 * handlers hold data.mutex too, the mangrid thread only bc_mutex) */
+	pthread_mutex_t bc_mutex;
+	int bc_mode, bc_mode_valid, bc_setpoint_valid;
+	double bc_setpoint;		/* W, + discharging */
+	time_t bc_written;		/* monotonic, 0: never */
 
 	/* the last power summary of mangrid (W, + import / discharging /
 	 * producing), for the status page; also protected by solar_mutex */
@@ -1577,6 +1586,222 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
 	pthread_mutex_unlock(&io->mutex);
 }
 
+/* battery_control: what domoctopus makes the cluster do, chosen in HA
+ * - Not controlled: domoctopus writes nothing (another program may)
+ * - Setpoint: 40805 := Off, 40149 := setpoint, 40151 := Act (Act
+ *   latches the last written setpoint), + discharging
+ * - Zero Export: 40805 := Off, 40151 := Ina (the cluster's own
+ *   self-consumption control)
+ * - Idle: 40149 := 0, 40151 := Act, 40805 := On (energy saving only
+ *   works while 40151 is Act)
+ * everything is written again every keepalive s, below the timeout of
+ * the cluster (41195), after which it would use its fallback */
+enum { BC_UNCONTROLLED, BC_SETPOINT, BC_ZERO, BC_IDLE, BC_N };
+static const char *bc_mode_name[BC_N] = { "Not controlled", "Setpoint", "Zero Export", "Idle" };
+
+#define BC_MODE_STATE		"domoctopus/battery/mode/state"
+#define BC_MODE_COMMAND		"domoctopus/battery/mode/command"
+#define BC_SETPOINT_STATE	"domoctopus/battery/setpoint/state"
+#define BC_SETPOINT_COMMAND	"domoctopus/battery/setpoint/command"
+
+/* local time with milliseconds, to compare with the logs of the CAN bus
+ * and of the Sunny Island */
+static const char *bc_timestamp(char *buf, size_t size) {
+	struct timeval tv;
+	struct tm tm;
+	size_t n;
+
+	gettimeofday(&tv, NULL);
+	localtime_r(&tv.tv_sec, &tm);
+	n = strftime(buf, size, "%Y-%m-%d %H:%M:%S", &tm);
+	snprintf(buf + n, size - n, ".%03ld", (long)(tv.tv_usec/1000));
+
+	return buf;
+}
+
+/* queue a write of payload to register addr of the battery inverter;
+ * appends "addr := payload" to done */
+static void bc_write(data_t *d, int addr, const char *payload, char *done, size_t size) {
+	inverter_t *inv = d->battery;
+	const mb_reg_t *reg = mb_find_reg(inv->io.model, addr);
+	const char *err = "not in the register list";
+	char errbuf[160];
+	mb_values_t v;
+	size_t len = strlen(done);
+
+	if (!reg || (err = mb_parse_values(inv->io.model, reg, payload, &v, errbuf, sizeof(errbuf)))) {
+		WARNING("battery control: %d := %s refused: %s", addr, payload, err);
+		return;
+	}
+	queue_modbus_command(inv->name, &inv->io, &v, 0);
+	snprintf(done + len, size - len, "%s%d := %s", len ? ", " : "", addr, payload);
+}
+
+/* write the registers of the present mode, with bc_mutex; keepalive
+ * only writes 40149/40151 again (those time out), 40805 is only
+ * written when the mode changes */
+static void bc_apply(data_t *d, const char *why, int keepalive) {
+	char done[256] = "", sp[32], ts[40];
+
+	if (!d->battery || !d->bc_mode_valid) return;
+	bc_timestamp(ts, sizeof(ts));
+	switch (d->bc_mode) {
+		case BC_SETPOINT:
+			if (!d->bc_setpoint_valid) {
+				SUBVERBOSE(LOG_BATTERY, "%s %s: mode Setpoint, but no setpoint yet, "
+						"nothing written", ts, why);
+				return;
+			}
+			if (!keepalive) bc_write(d, 40805, "Off", done, sizeof(done));
+			snprintf(sp, sizeof(sp), "%.0f", d->bc_setpoint);
+			bc_write(d, 40149, sp, done, sizeof(done));
+			bc_write(d, 40151, "Act", done, sizeof(done));
+			break;
+		case BC_ZERO:
+			if (!keepalive) bc_write(d, 40805, "Off", done, sizeof(done));
+			bc_write(d, 40151, "Ina", done, sizeof(done));
+			break;
+		case BC_IDLE:
+			bc_write(d, 40149, "0", done, sizeof(done));
+			bc_write(d, 40151, "Act", done, sizeof(done));
+			if (!keepalive) bc_write(d, 40805, "On", done, sizeof(done));
+			break;
+		default:
+			SUBVERBOSE(LOG_BATTERY, "%s %s: mode Not controlled, nothing written "
+					"(after its timeout the cluster uses its fallback)", ts, why);
+			return;
+	}
+	d->bc_written = monotonic_s();
+	if (d->bc_setpoint_valid) snprintf(sp, sizeof(sp), "%.0f W", d->bc_setpoint);
+	else snprintf(sp, sizeof(sp), "none");
+	SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s, setpoint %s; queued %s", ts, why,
+			bc_mode_name[d->bc_mode], sp, *done ? done : "nothing");
+}
+
+/* from the mangrid thread: write again before the cluster times out */
+static void bc_keepalive(data_t *d) {
+	pthread_mutex_lock(&d->bc_mutex);
+	if (d->bc_mode_valid && d->bc_mode != BC_UNCONTROLLED &&
+			monotonic_s() - d->bc_written >= d->cfg.battery_keepalive)
+		bc_apply(d, "keepalive", 1);
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
+static void bc_publish_mode(data_t *d) {
+	mq_publishj(d->m, BC_MODE_STATE, "{s: s}", "mode", bc_mode_name[d->bc_mode]);
+}
+
+static void bc_publish_setpoint(data_t *d) {
+	mq_publishj(d->m, BC_SETPOINT_STATE, "{s: f}", "setpoint", d->bc_setpoint);
+}
+
+static int bc_mode_lookup(const char *name) {
+	for (int m = 0; m < BC_N; m++) if (!strcmp(name, bc_mode_name[m])) return m;
+	return -1;
+}
+
+static void on_battery_init(data_t *d, void *priv) {
+	json_t *options = json_array();
+	for (int m = 0; m < BC_N; m++) json_array_append_new(options, json_string(bc_mode_name[m]));
+
+	mq_publishj(d->m, "homeassistant/select/battery_mode/config",
+			"{ s: s, s: s, s: s, s: s, s: s, s: o, s: s, s: O }",
+			"unique_id", "domoctopus_battery_mode",
+			"name", "Battery mode",
+			"command_topic", BC_MODE_COMMAND,
+			"state_topic", BC_MODE_STATE,
+			"value_template", "{{ value_json.mode }}",
+			"options", options,
+			"availability_topic", "domoctopus/status",
+			"device", d->device);
+	mq_publishj(d->m, "homeassistant/number/battery_setpoint/config",
+			"{ s: s, s: s, s: s, s: s, s: s, s: i, s: i, s: i, s: s, s: s, s: s, s: O }",
+			"unique_id", "domoctopus_battery_setpoint",
+			"name", "Battery setpoint (+ discharging)",
+			"command_topic", BC_SETPOINT_COMMAND,
+			"state_topic", BC_SETPOINT_STATE,
+			"value_template", "{{ value_json.setpoint }}",
+			"min", -d->cfg.battery_limit,
+			"max", d->cfg.battery_limit,
+			"step", d->cfg.battery_step,
+			"mode", "slider",
+			"unit_of_measurement", "W",
+			"availability_topic", "domoctopus/status",
+			"device", d->device);
+}
+
+/* the select in HA: the option as plain text */
+static void on_battery_mode_command(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	char name[64], ts[40];
+	int m;
+
+	if (msg->payloadlen <= 0 || msg->payloadlen >= (int)sizeof(name)) return;
+	memcpy(name, msg->payload, msg->payloadlen);
+	name[msg->payloadlen] = '\0';
+	if ((m = bc_mode_lookup(name)) < 0) {
+		WARNING("%s: unknown battery mode \"%s\"", msg->topic, name);
+		return;
+	}
+
+	pthread_mutex_lock(&d->bc_mutex);
+	SUBVERBOSE(LOG_BATTERY, "%s HA: mode %s -> %s", bc_timestamp(ts, sizeof(ts)),
+			d->bc_mode_valid ? bc_mode_name[d->bc_mode] : "unknown", bc_mode_name[m]);
+	d->bc_mode = m;
+	d->bc_mode_valid = 1;
+	bc_publish_mode(d);
+	bc_apply(d, "HA mode", 0);
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
+/* the slider in HA: a number */
+static void on_battery_setpoint_command(data_t *d, json_t *j, const char *topic, void *priv) {
+	double sp;
+	char ts[40], old[32];
+
+	if (!mq_unpackj(j, topic, "F", &sp)) return;
+	if (sp > d->cfg.battery_limit) sp = d->cfg.battery_limit;
+	if (sp < -d->cfg.battery_limit) sp = -d->cfg.battery_limit;
+
+	pthread_mutex_lock(&d->bc_mutex);
+	if (d->bc_setpoint_valid) snprintf(old, sizeof(old), "%.0f W", d->bc_setpoint);
+	else snprintf(old, sizeof(old), "none");
+	SUBVERBOSE(LOG_BATTERY, "%s HA: setpoint %s -> %.0f W", bc_timestamp(ts, sizeof(ts)), old, sp);
+	d->bc_setpoint = sp;
+	d->bc_setpoint_valid = 1;
+	bc_publish_setpoint(d);
+	if (d->bc_mode_valid && d->bc_mode == BC_SETPOINT) bc_apply(d, "HA setpoint", 1);
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
+/* our own retained state after a restart: carry on where we were */
+static void on_battery_mode_state(data_t *d, json_t *j, const char *topic, void *priv) {
+	const char *name;
+	int m;
+
+	pthread_mutex_lock(&d->bc_mutex);
+	if (!d->bc_mode_valid && mq_unpackj(j, topic, "{s: s}", "mode", &name) &&
+			(m = bc_mode_lookup(name)) >= 0) {
+		d->bc_mode = m;
+		d->bc_mode_valid = 1;
+		VERBOSE("battery control: restored mode %s", bc_mode_name[m]);
+		bc_apply(d, "restored", 0);
+	}
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
+static void on_battery_setpoint_state(data_t *d, json_t *j, const char *topic, void *priv) {
+	double sp;
+
+	pthread_mutex_lock(&d->bc_mutex);
+	if (!d->bc_setpoint_valid && mq_unpackj(j, topic, "{s: F}", "setpoint", &sp)) {
+		d->bc_setpoint = sp;
+		d->bc_setpoint_valid = 1;
+		VERBOSE("battery control: restored setpoint %.0f W", sp);
+		if (d->bc_mode_valid && d->bc_mode == BC_SETPOINT) bc_apply(d, "restored", 0);
+	}
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
 /* Home Assistant entities for the cluster state, on every (re)connect */
 static void on_cluster_init(data_t *d, void *priv) {
 	inverter_t *inv = priv;
@@ -1804,6 +2029,7 @@ data_t data = {
 	.max_heatingtemp_valid = false,
 	.e.mutex = PTHREAD_MUTEX_INITIALIZER,
 	.solar_mutex = PTHREAD_MUTEX_INITIALIZER,
+	.bc_mutex = PTHREAD_MUTEX_INITIALIZER,
 	.e.timestamp = { 0, 0 },
 	.g = {
 		.mutex = PTHREAD_MUTEX_INITIALIZER,
@@ -2012,6 +2238,14 @@ static void add_config_topics(data_t *d) {
 		if (asprintf(&key, "domoctopus/%s/modbus/+", inv->name) == -1)
 			FATAL("out of memory");
 		add_topic(d, key, inv, NULL, on_modbus_command, NULL, 0);
+	}
+
+	// the HA controls of the battery inverter
+	if (d->cfg.battery_control && d->battery) {
+		add_topic(d, BC_MODE_STATE, NULL, on_battery_mode_state, NULL, NULL, 1);
+		add_topic(d, BC_SETPOINT_STATE, NULL, on_battery_setpoint_state, NULL, NULL, 1);
+		add_topic(d, BC_MODE_COMMAND, NULL, NULL, on_battery_mode_command, on_battery_init, 0);
+		add_topic(d, BC_SETPOINT_COMMAND, NULL, on_battery_setpoint_command, NULL, NULL, 0);
 	}
 
 	// the CAN bus of a Sunny Island cluster
@@ -4049,6 +4283,7 @@ void mangrid_manage(data_t *d, int reason) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
+	if (d->cfg.battery_control && d->battery) bc_keepalive(d);
 
 	// the power summary as before: on the interval and on overcurrent,
 	// not on every datagram of the energy meter
@@ -6042,6 +6277,17 @@ static json_t *status_json(data_t *d) {
 			json_pack("{s: s}", "mode", d->cfg.solar_mode == SOLAR_MODE_OFF ? "off" :
 				d->cfg.solar_mode == SOLAR_MODE_ON ? "on" : "dry_run"));
 	pthread_mutex_unlock(&d->solar_mutex);
+
+	if (c->battery_control && d->battery) {
+		pthread_mutex_lock(&d->bc_mutex);
+		json_object_set_new(s, "battery_control", json_pack("{s: s, s: o, s: s, s: i, s: i}",
+				"mode", d->bc_mode_valid ? bc_mode_name[d->bc_mode] : "unknown",
+				"setpoint", d->bc_setpoint_valid ? json_real(round(d->bc_setpoint)) : json_null(),
+				"inverter", d->battery->name,
+				"written_ago", d->bc_written ? (int)(monotonic_s() - d->bc_written) : -1,
+				"keepalive", c->battery_keepalive));
+		pthread_mutex_unlock(&d->bc_mutex);
+	}
 
 	a = json_array();
 	for (int i = 0; i < c->no_boards; i++) {
