@@ -287,30 +287,64 @@ value`), and the slaves answer `60` (ok). Not one abort in 22 minutes.
 | discharging → charging | 2C1C := 2 at the start of the descent, 2C1C := 1 when it goes into charging; also 2C1C := 1 after a boot | guess: charge/discharge mode of the slaves |
 | every start (button) | ~70 parameters into both slaves, ~0.3 s apart, see below | nominal values and grid code |
 
-The parameter block at every start, with guesses based on the values
-(Un = 230 V, fn = 50 Hz, VDE-AR-N 4105 / EN 50549 limits):
+The parameter block at every start, matched against the parameter
+export of the master (web interface, 2026-11-29). **sure** where the
+value and its neighbours fit one parameter unambiguously; several
+values occur more than once in the export, then the candidates are
+given. Units: voltages in mV, frequencies in mHz, times in ms, p.u. of
+230 V.
 
-| index | value | guess |
-|---|---|---|
-| 2501 | 50000 | fn 50.000 Hz |
-| 2502 | 230000 | Un 230.000 V |
-| 2449 | 264500 | 264.5 V = 1.15 Un |
-| 2504, 2505 | −199, −1729 | – |
-| 2509, 252C, 2710 | 20000, 3000, 100000 | – |
-| 2E00-2E05 | 66000, 44000, 50000, 299000, 69000, 25000 | – |
-| 2E0D-2E10 | 10, 15, 25, 40 | – |
-| 2E53 | 60 | 60 s, the grid observation time? (the click timer is 64 s) |
-| 2E82/2E83 | 51500 / 100 | f > 51.5 Hz, 100 ms |
-| 2E86/2E87 | 47500 / 100 | f < 47.5 Hz, 100 ms |
-| 2E88/2E89 | 287500 / 100 | U > 287.5 V (1.25 Un), 100 ms |
-| 2E8A/2E8B | 276000 / 200 | U > 276 V (1.2 Un), 200 ms |
-| 2E8E/2E8F | 184000 / 3000 | U < 184 V (0.8 Un), 3 s |
-| 2E90 | 195500 | 0.85 Un |
-| 2E91 | 253000 | 1.1 Un (10 minute mean) |
-| 2E92, 2E93 | 299000, 69000 | 1.3 Un, 0.3 Un |
-| 2E94/2E95 | 49500 / 50100 | reconnect window 49.5-50.1 Hz |
-| 2E80/2E81, 2E84/2E85, 2E8C/2E8D | 60000/30000, 44000/30000, 46000/10000 | – |
-| 24AF, 24B0, 24B1, 2EBC-2EBD | 1200, 500, 20, 30000 | the tail is sent in a triangle (24AF 24B0 24B1 2EBD, 24B0 24B1 2EBD, 24B1 2EBD, 2EBD, 2EBC) |
+| index | value | parameter in the export | conf. |
+|---|---|---|---|
+| 2501 | 50000 | Inverter nominal frequency 50 Hz | sure |
+| 2502 | 230000 | Inverter nominal voltage 230 V | sure |
+| 2504 | −199 | Frequency droop P(f) −0.199 Hz/kW | sure |
+| 2505 | −1729 | Voltage droop Q(V) −1.729 V/kVAr | sure |
+| 2509 | 20000 | Maximum AC battery charge current 20.000 A | sure |
+| 2449 | 264500 | Volt. increase prot. (10 minute mean) 1.150 p.u. = 264.5 V; also written once more at the very end | sure |
+| 2710 | 100000 | 100: current sensor gain 100 A? | guess |
+| 252C | 3000 | 3 s: external reactive power setting timeout, or the 3.00 s nominal value filter of the external active power setting | guess |
+| 2700, 270B | 3, 3 | 3: max. start attempts after error? | guess |
+| 2E02 | 50000 | Nominal frequency (country standard) 50.00 Hz | sure |
+| 2E00 | 66000 | Frequency monitoring upper maximum threshold 66.00 Hz | sure |
+| 2E01 | 44000 | Frequency monitoring lower minimum threshold 44.00 Hz | sure |
+| 2EBD, 2EBC | 30000, 30000 | their trip times, 30,000 ms each | likely |
+| 2E03 | 299000 | Voltage monitoring upper maximum threshold 1.300 p.u. | sure |
+| 2E04 | 69000 | Voltage monitoring lower minimum threshold 0.300 p.u. | sure |
+| 2E05 | 25000 | Maximum current from utility grid 25.000 A? | likely |
+| 2E53 | 60 | **Reconnection time after grid fault 1.00 min** (the 64 s timer before synchronising) | sure |
+| 2E80/2E81 | 60000 / 30000 | Frequency median maximum threshold 60.00 Hz, 30,000 ms | sure |
+| 2E82/2E83 | 51500 / 100 | Frequency lower maximum threshold 51.50 Hz, 100 ms | sure |
+| 2E84/2E85 | 44000 / 30000 | Frequency median minimum threshold 44.00 Hz, 30,000 ms | sure |
+| 2E86/2E87 | 47500 / 100 | Frequency upper minimum threshold 47.50 Hz, 100 ms | sure |
+| 2E88/2E89 | 287500 / 100 | Voltage median maximum threshold 1.250 p.u., 100 ms | sure |
+| 2E8A/2E8B | 276000 / 200 | Voltage lower maximum threshold 1.200 p.u., 200 ms | sure |
+| 2E8C/2E8D | 46000 / 10000 | Voltage median minimum threshold 0.200 p.u., 10,000 ms | sure |
+| 2E8E/2E8F | 184000 / 3000 | Voltage upper minimum threshold 0.800 p.u., 3,000 ms | sure |
+| 2E90 | 195500 | Min. voltage for reconnection / min. connection voltage after restart 0.850 p.u. | sure |
+| 2E91 | 253000 | Max. voltage for reconnection / max. connection voltage after restart 1.100 p.u. | sure |
+| 2E92 | 299000 | Voltage upper maximum threshold 1.300 p.u. (again) | sure |
+| 2E93 | 69000 | Voltage lower minimum threshold 0.300 p.u. (again) | sure |
+| 2E96, 2E97 | 30000, 30000 | their trip times, 30,000 ms each | likely |
+| 2E94 | 49500 | Minimum connection frequency after restart 49.50 Hz (= minimum switching frequency) | sure |
+| 2E95 | 50100 | Maximum connection frequency after restart 50.10 Hz | sure |
+| 24AF | 1200 | Dynamic grid support, overvoltage threshold for zero current 1.20 p.u. | likely |
+| 24B0 | 500 | Dynamic grid support, undervoltage threshold for zero current 0.50 p.u. | likely |
+| 24B1 | 20 | Dynamic grid support, hysteresis voltage 0.02 p.u. | likely |
+| 2448, 2500, 2532, 253A, 2411, 258C, 258E, 2600, 2604, 2608, 2D00, 2E5A, 2B18, 2D04, 2E50, 2C07, 2E14, 2E11, 2E16, 2E06-2E09, 2E0D-2E10 | 2, 1, 1, 1, 1, 2, 2, 2, 2, 3, 6, 0, 2, 2, 2, 2, 2, 5, 500, 0, 10/15/25/40 | enumerations and values without a unique match in the export | – |
+
+So the slaves get the country standard (EN 50549-1:2018 LV) grid
+monitoring, the nominal values and droops, the charge current limit and
+the reconnection conditions from the master at every start; nothing of
+it is configured in the slaves themselves.
+
+Two parameters in the export explain behaviour seen on the bus:
+
+- *External active power setting, nominal value filter On, setting
+  time 3.00 s*: the ramp of 0x070 after a new 40149 (about 5 s to 99 %).
+- *External active power setting, timeout 5 min, fallback value of
+  maximum active power 6,000 W*: what happens when nobody writes
+  40149/40151 for 5 minutes (a power limit, not a setpoint).
 
 ## Behaviour
 
@@ -352,7 +386,9 @@ All through 0x010; the SDO parameter block runs in parallel.
 3. **Reconnection timer**: byte 7 stays 0x04 until **64.2-64.3 s after
    the cluster went to standby** (byte 0 = 2: after a stop, or after the
    master booted). A start later than that goes on at once (0x04 for
-   30 ms instead of 3 or 17 s). Nothing on the bus ends the wait.
+   30 ms instead of 3 or 17 s). Nothing on the bus ends the wait: it
+   is the *reconnection time after grid fault* of the country standard
+   (1.00 min, also sent to the slaves as SDO 2E53 := 60) plus ~4 s.
 4. **Synchronising**: byte 7 0x0A. In ~2.5 s the frequency goes to the
    measured grid frequency − 0.10 Hz (grid 49.99 → 49.89, grid 49.97 →
    49.875), so the phase slips through the grid once every ~10 s; each
@@ -413,5 +449,6 @@ SDO 0x2C1C. The cluster caps a setpoint of 8600 W at about 8500 W.
 - The meaning of 0x04n words 1-2 (word 2 follows the phase difference
   while synchronising), 0x03n bytes 4-7, 0x1Cn, 0x1En word 0, 0x020,
   0x307, 0x30A and the small per-phase values of 0x300-0x303/0x308.
-- The SDO parameters without a guess, and what 0x2C1C does.
+- The SDO parameters without a match in the export (the enumerations),
+  and what 0x2C1C does.
 - The behaviour off-grid (the cluster forming the grid on its own).

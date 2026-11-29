@@ -171,8 +171,9 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
  * - 0x04 -> 0x0A (synchronise) waits for a reconnection timer: 64.2-64.3 s
  *   after the cluster went to standby (byte 0 = 2: after a stop, or after
  *   the master booted); a start later than that goes on to 0x0A at once
- *   (0x04 for 30 ms instead of 3 or 17 s); probably the 60 s grid
- *   observation time of the country standard plus a few seconds
+ *   (0x04 for 30 ms instead of 3 or 17 s): the reconnection time after
+ *   grid fault (1.00 min in the parameter export, SDO 2E53 := 60) plus
+ *   ~4 s
  * - in 0x0A the frequency goes to the measured grid frequency - 0.10 Hz
  *   (grid 49.99 -> 49.89, grid 49.97 -> 49.875) in ~2.5 s; each unit sets
  *   its amplitude to its own grid phase (0x304 against 0x309: within
@@ -189,8 +190,8 @@ static int dec_4s16(const frame_t *f, char *buf, size_t size) {
  *   inverters run at 49.88 Hz), so CAN carries no phase: that is the job
  *   of the separate SYNC pair of the ComSync cable (pins 3/6)
  * - in parallel the master downloads ~70 parameters into both slaves by
- *   SDO (0x2500.., 0x2E00.., grid limits 0x2E80-0x2E97: 51.5 / 47.5 Hz,
- *   287.5 / 276 / 253 / 195.5 / 184 V, reconnect 49.5-50.1 Hz); the click
+ *   SDO (nominal values, droops, EN 50549 grid monitoring, matched
+ *   against the parameter export in CAN.md); the click
  *   is not tied to its end (run 1 and 2 during it, run 3 11 s after it) */
 static int dec_010(const frame_t *f, char *buf, size_t size) {
 	const char *what = f->data[6] == 0x0F ? ", energy saving" : "";
