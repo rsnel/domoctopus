@@ -6,7 +6,9 @@ on and off the grid, saves energy or gets a new power setpoint. Nothing
 here comes from SMA documentation of the bus: it was all reverse
 engineered from captures (cansniff, a CANable at 500 kbit/s), next to the
 Modbus registers, the 1 s log of the master (DA files on the SD card) and
-the operating manual SI44M-80H-13-BE-en-15.
+the operating manual SI44M-80H-13-BE-en-15. The layout of the battery
+frames 0x300-0x35F was later checked against the signal tables in the
+firmware images SMA publishes (see *The firmware's CAN tables*).
 
 Confidence is marked per field:
 
@@ -15,6 +17,8 @@ Confidence is marked per field:
   observations
 - **likely**: consistent with everything seen, not checked independently
 - **guess**: a hypothesis; a `?` in a decoder name means the same
+- **[inferred]**: a conclusion from the firmware analysis that was not
+  checked against the bus
 
 The decoders are in `candecode.c` (used by `cansniff` and, for 0x010 and
 0x070, by `domoctopus`' cluster status in `cluster.c`).
@@ -69,9 +73,9 @@ JK-BMS ── CAN ── master (L1) ── slave 1 (L2) ── slave 2 (L3) ─
 | 0x1En | slave n | 1 Hz | grid-side AC current, lifetime counter | sure (current) |
 | 0x1Fn | slave n | 1 Hz | AC P and Q of the slave's phase | sure |
 | 0x20n | slave n | 2 Hz | apparent power, inverter state | likely |
-| 0x300-0x30A | master | 1 Hz | SMA battery protocol: AC per phase, battery, state | sure (layout, see firmware table) |
-| 0x350-0x35F | BMS | 1 Hz | Victron CAN-bus BMS protocol, decoded by the master's RX table | sure |
-| 0x360, 0x370-0x381 | BMS | 1 Hz | also on the bus, **not** in the master's RX table | – |
+| 0x300-0x30A | master | 1 Hz | SMA battery protocol: AC per phase, battery, state | sure (offsets and scales from the firmware); 0x307/0x308 content open |
+| 0x351, 0x355, 0x356, 0x35A, 0x35E, 0x35F | BMS | 1 Hz | Victron CAN-bus BMS protocol, in the master's RX table | sure |
+| 0x360, 0x370-0x381 | BMS | 1 Hz | Victron protocol extensions of the JK-BMS, not in the master's RX table | sure (meaning) |
 | 0x561 | all three comm. boards | text | debug text, events, boot log | sure |
 | 0x58n/0x60n | slave n / master | event | CANopen SDO: parameters, date, time, commands | sure |
 | 0x70n, 0x7C0 | slaves, ? | event | CANopen boot-up / heartbeat | sure |
@@ -231,62 +235,83 @@ the relays close), then `0100`.
 | id | meaning | conf. |
 |---|---|---|
 | 0x301 | active power per phase L1, L2, L3 in 100 W (+ discharging), = GridMs.W.phsA/B/C of the 1 s log within the rounding | sure |
-| 0x300 | the same with the opposite sign | sure |
+| 0x300 | almost the same with the opposite sign, but a different signal in the firmware (`0x0E36`-`0x0E38` against `0x0D79`-`0x0D7B` for 0x301): in 114 of 1181 frames of the 29 Nov capture 0x300 + 0x301 is not 0 but nearly always +100 W, so two quantities rounded separately (which two is open) | sure (values), likely (two quantities) |
 | 0x303 | reactive power per phase in 100 var (= GridMs.VAr.phsA/B/C) | sure |
-| 0x302, 0x308 | per phase, mostly 0; 0x308 is a 2-byte field with a custom encoder, not a plain scaled value | – |
-| 0x30A | bytes 0-1, 2-3, 4-5: three 100 W values (the SMA energy meter; bytes 2-3 import and 4-5 export as above, bytes 0-1 a third value not mentioned before) | sure for layout, meaning of bytes 0-1 open |
+| 0x302 | per phase, 100 W scale; 0 or −200 W (`FEFFFEFFFEFF0000`) on all three phases at once | – |
+| 0x308 | bytes 0-1: one value with a custom encoder in the firmware; seen 0, 1 and 2 in byte 0, the rest 0 | – |
+| 0x30A | bytes 2-3 grid import, bytes 4-5 grid export in 100 W: the SMA energy meter (= Metering.GridMs.TotWIn/TotWOut); the firmware has a third 100 W field at bytes 0-1 (signal `0x0E42`), 0 in all 1177 frames of the 29 Nov capture | sure (import/export), bytes 0-1 open |
 | 0x304 | **AC inverter side**: V L1, L2, L3 in 0.1 V, f in 0.01 Hz (the slaves' voltages included) | sure |
 | 0x305 | battery: V 0.1 V, I 0.1 A (+ discharging), T 0.1 °C, SOC 0.1 % (`0E020300B5008A02`: 52.6 V, 0.3 A, 18.1 °C, 65.0 %); the first frame after a boot has T = 66.7 °C (the bogus 67 °C maximum on restart days) | sure |
-| 0x306 | SOH % (×1000), charge procedure, state, error (847 for 5 s at the start, ×1000), charge voltage setpoint 0.1 V (×100) | sure for layout |
-| 0x307 | `0006C63302xx0000`: the firmware defines only bytes 0-3, a 4-byte value with a custom encoder (handler at CPU `0x8003E314`, stored as `0x8003E315`); byte 4 (`02`) and the changing byte 5 are outside the signal table | – |
+| 0x306 | bytes 0-1 SOH %, byte 2 charge procedure, byte 3 state, bytes 4-5 error (847 for 5 s at the start), bytes 6-7 charge voltage setpoint 0.1 V (`6400000100002802`: 100 %, 0, 1, 0, 55.2 V; also 54.2 V) | sure (layout, SOH, voltage), likely (the rest) |
+| 0x307 | bytes 0-3: one 32-bit value with a custom encoder in the firmware; it changes in bytes 2-3 too (`0006C633`, `00064631`, `00064633`), so probably a bit field of flags; byte 4 `02`, byte 5 0x00/0x12/0x18, both outside the firmware's table | – |
 | 0x309 | **AC grid side**: V L1, L2, L3 in 0.1 V, f in 0.01 Hz (the only grid frequency on the bus) | sure |
 
 The byte offsets and scales are from the master's TX signal table in
-the firmware, image `0x2E22D4`–`0x2E2590` (34 records of 20 bytes, see
-*The firmware's CAN tables*). The table matches the captures: V and f
-are the same fields as above, and 0x30A really has three 100 W fields,
-not two.
+the firmware (34 records of 20 bytes, see *The firmware's CAN tables*);
+they match the captures. In both tables the scale turns the unit on
+the bus into the unit of the firmware object (object = value × scale):
+0.1 V × 100 = mV, 0.01 V × 10 = mV, 0.01 Hz × 10 = mHz, 0.1 A × 100 = mA,
+0.1 °C × 100 = m°C, 0.1 % × 100 = 1 % × 1000 = 0.01 % × 10 = 0.001 %, and
+100 W × 100 = W. So the objects are in mV, mHz, mA, m°C, 0.001 % and W.
+The one that doesn't fit is the error code of 0x306 with scale 1000:
+either the field is not a plain error number or the record was misread.
 
 ## The BMS: 0x351-0x381 (Victron CAN-bus BMS protocol, 1 Hz) — sure
 
 Checked against a public decoder of the Victron protocol and the BYD
 reverse engineering, and against the data.
 
-The master's own RX table (image `0x2E1648`, see *The firmware's CAN
-tables*) decodes **0x350-0x35F only**. 0x360 and 0x370-0x381 are on
-the bus but have no objects in this firmware, so the rows below for
-those ids are from the public decoder and the captures, not from the
-master.
+The JK-BMS sends the ids below and nothing else in 0x350-0x3FF (29 Nov
+capture). The master's RX table in the firmware (see *The firmware's
+CAN tables*) covers 0x350-0x35F; 0x360 and 0x370-0x381 have no record
+there, so the master most likely ignores them **[inferred]**; their
+meaning is from the public decoder and the data.
 
-| id | meaning (example from 2026-11-29) |
-|---|---|
-| 0x350 | two 2-byte values ×100 (objects 0xB0B/0xB0C); not in the public decoder list |
-| 0x351 | charge voltage 0.1 V, charge current limit 0.1 A, discharge current limit 0.1 A, discharge voltage 0.1 V (55.2 V, 456 A, 456 A, 42.2 V); firmware objects 0x84F/0x84D/0x84E/0x850 |
-| 0x352 | one 2-byte value ×10 (object 0xDFB) |
-| 0x353 | one 2-byte ×100 (0xDFA) and three ×100 (0xC16-0xC18) |
-| 0x354 | status map (0xA06/0xA00/0xD5A/0xD03) |
-| 0x355 | SOC %, SOH %, SOC 0.01 % (65, 100, 64.90); firmware scales 1000/1000/10 |
-| 0x356 | V 0.01 V, I 0.1 A (**+ charging**, the opposite of 0x305), T 0.1 °C (52.71 V, −6.0 A, 18.1 °C); firmware scales 10/100/100 |
-| 0x357, 0x358 | three ×100 values each (0xB04-0xB06, 0xB01-0xB03) |
-| 0x359, 0x35A, 0x35B | status maps; 0x35A has no object in the firmware |
-| 0x35C | 27 status bit maps to objects 0xD5A/0xA00/0xA06/0xD03/0x1/0x5/0x2/0x6/0x3/0x7/0x4/0x8/0xB07/0x411 |
-| 0x35D | two 2-byte values ×100 (0xB08/0xB00) |
-| 0x35E | manufacturer/name, ASCII ("JK-BMS"); firmware objects 0x141/0x142 |
-| 0x35F | product id, firmware, available capacity Ah (2039 Ah at 65 % of 3140); firmware objects 0x13D/0x13F/0x13E/0x140 |
-| 0x360 | always 0; not decoded by the master |
-| 0x370 | manufacturer/name, ASCII; not decoded by the master |
-| 0x372 | batteries online / offline (10 online); not decoded by the master |
-| 0x373 | lowest/highest cell voltage mV, lowest/highest cell temperature K (3.293..3.296 V, 15.9..19.9 °C); not decoded by the master |
-| 0x374-0x377 | ASCII: which battery/cell has the lowest/highest V and T ("03::01"); not decoded by the master |
-| 0x378 | charged/discharged energy 0.1 kWh (702.4 / 636.7); not decoded by the master |
-| 0x379 | installed capacity Ah (3140); not decoded by the master |
-| 0x380, 0x381 | serial number, ASCII; not decoded by the master |
+| id | meaning (example from 2026-11-29) | in the master's table |
+|---|---|---|
+| 0x351 | charge voltage 0.1 V, charge current limit 0.1 A, discharge current limit 0.1 A, discharge voltage 0.1 V (55.2 V, 456 A, 456 A, 42.2 V) | yes, scales 100 (mV, mA) |
+| 0x355 | SOC %, SOH %, SOC 0.01 % (65, 100, 64.90) | yes, scales 1000/1000/10 (0.001 %) |
+| 0x356 | V 0.01 V, I 0.1 A (**+ charging**, the opposite of 0x305), T 0.1 °C (52.71 V, −6.0 A, 18.1 °C) | yes, scales 10/100/100 (mV, mA, m°C) |
+| 0x35A | alarms (bytes 0-3) and warnings (bytes 4-7), 2 bits per item: 10 ok, 01 active, 00 not supported (`A8A80200A8A80202`: all ok) | a status-map record without an object; see the doubts below |
+| 0x35E | manufacturer/name, ASCII ("JK-BMS") | yes |
+| 0x35F | product id, firmware, available capacity Ah (2039 Ah at 65 % of 3140) | yes |
+| 0x360 | always 0 | no |
+| 0x370 | manufacturer/name, ASCII ("JK-BMS") | no |
+| 0x371 | always 0 | no |
+| 0x372 | batteries online / offline (10 online) | no |
+| 0x373 | lowest/highest cell voltage mV, lowest/highest cell temperature K (3.293..3.296 V, 15.9..19.9 °C) | no |
+| 0x374-0x377 | ASCII: which battery/cell has the lowest/highest V and T ("03::01") | no |
+| 0x378 | charged/discharged energy 0.1 kWh (702.4 / 636.7) | no |
+| 0x379 | installed capacity Ah (3140) | no |
+| 0x380, 0x381 | serial number, ASCII | no |
+
+The master's table also has records for 0x350, 0x352-0x354 and
+0x357-0x35D, which this BMS never sends (see the firmware table below).
 
 ## The firmware's CAN tables
 
-The only CAN signal table found in the package is the battery
-interface in the Pollux block. It is two arrays of records in the
-de-paged image, both ending in an all-zero record:
+**Source.** The firmware update images SMA publishes for the Sunny
+Island 6.0H/8.0H: V3.41.01.R, V3.40.03.R, V3.30.37.R and V3.20.20.R.
+Nothing of the images is in this repository, only offsets into them.
+The analysis was done with the help of an AI assistant; the offsets
+below are positions in one image after a step the analysis calls
+"de-paging" (presumably undoing the paged layout of the update file;
+what exactly it does is to be added).
+*To add: which of the four images the offsets refer to (version and
+sha256 of the file), whether the tables are the same in the others, and
+the tool or script that did the de-paging.*
+
+**Terms.** "Pollux", "KP", "ODB", "LRI", "TLC" and the component
+names are names that occur in the boot log on 0x561 (and in the image);
+their exact meaning is not known. Here "Pollux block" is the part of
+the image that holds the battery interface, "object" an entry of the
+firmware's object (parameter/measurement) database,
+"signal id" the id of a value in the TX table, "CPU address" an address
+as the processor sees it and "image offset" a position in the de-paged
+image.
+
+The only CAN signal table found is the battery interface in the Pollux
+block. It is two arrays of records, both ending in an all-zero record:
 
 | image range | count | record | direction |
 |---|---:|---:|---|
@@ -297,8 +322,8 @@ The direction is inferred from the contents: the 44-byte records carry
 the BMS limits and status objects, the 20-byte records the master's
 measurements and setpoints, and both match the captures.
 
-**RX record (44 B)**, verified by parsing all 72 records and the
-terminator:
+**RX record (44 B)**, the layout that parses all 72 records and the
+terminator (the meaning of the fields is inferred from their values):
 
 ```
 +0x00 u32 CAN id
@@ -331,7 +356,7 @@ terminator:
 | id | bytes | signal id | scale | object / note |
 |---|---|---|---|---|
 | 0x300 | 0/2/4 | `0x0E36`–`0x0E38` | 100 | per phase |
-| 0x301 | 0/2/4 | `0x0D79`–`0x0D7B` | 100 | per phase; the three ids match the consecutive names `FedInPwrAtComL1/2/3` in the Pollux name pool (image `0x2BD76F`–`0x2BD79E`) **[likely]** |
+| 0x301 | 0/2/4 | `0x0D79`–`0x0D7B` | 100 | per phase; the ids may belong to the consecutive names `FedInPwrAtComL1/2…` in the Pollux name pool (image `0x2BD76F`–`0x2BD79E`; whether there is an L3 name is to be checked) **[guess]** |
 | 0x302 | 0/2/4 | `0x0E33`–`0x0E35` | 100 | per phase |
 | 0x303 | 0/2/4 | `0x0D42`–`0x0D44` | 100 | per phase (VAr) |
 | 0x304 | 0/2/4 | `0x0D17`–`0x0D19` | 100 | V L1/L2/L3 |
@@ -351,14 +376,17 @@ terminator:
 | 0x309 | 6 | `0x0E1B` | 10 | grid frequency |
 | 0x30A | 0/2/4 | `0x0E42`, `0x0E3F`, `0x0E40` | 100 | three 100 W values |
 
-This fixes the open questions around 0x307 and 0x30A: 0x307 is not a
-plain scaled signal but a 4-byte value with a custom encoder, and only
-bytes 0-3 are described by the table (byte 4's constant `02` and the
-changing byte 5 come from the frame builder, not from an ODB signal).
-0x30A has a third 100 W field at bytes 0-1; the import/export fields
-at bytes 2-3 and 4-5 are signal ids `0x0E3F` and `0x0E40`.
+What this adds: 0x307 bytes 0-3 are one 32-bit value with its own
+encoder (on the bus it behaves as a bit field), bytes 4-5 are not in the
+table; 0x308 has a custom encoder too; 0x30A has a third 100 W field at
+bytes 0-1 (0 so far); the import/export fields at bytes 2-3 and 4-5 are
+signal ids `0x0E3F` and `0x0E40`; and 0x300/0x301 are different
+signals (see the master's frames above).
 
 ### The BMS frames (0x350-0x35F), from `0x2E1648`
+
+Of these ids the JK-BMS sends only 0x351, 0x355, 0x356, 0x35A, 0x35E
+and 0x35F; the others are in the table but never on this bus.
 
 | id | bytes | object | scale | min..max (object) | note |
 |---|---|---|---|---|---|
@@ -389,26 +417,38 @@ at bytes 2-3 and 4-5 are signal ids `0x0E3F` and `0x0E40`.
 | 0x35E | 0 / 4 | `0x141` / `0x142` | 1 | – | 4-byte ASCII |
 | 0x35F | 0 / 2 / 4 / 6 | `0x13D`, `0x13F`, `0x13E`, `0x140` | 1 | – | |
 
-The 44-byte array stops at 0x35F: **0x360 and 0x370-0x381 are not
-decoded by the master** in this firmware. The 0x351 limits
-(54000-60000 mV for charge voltage, 41000-60000 mV for discharge
-voltage) confirm the 0.1 V scaling; the 0x355 scales 1000/1000/10 are
-consistent with object units of 0.001 % for the three SOC/SOH fields
-(the recorded max 60000 is not consistent with a 0-100 % range, so the
-limit fields may not be enforced for these objects).
+The 44-byte array stops at 0x35F, so 0x360 and 0x370-0x381 are most
+likely not decoded by the master **[inferred]** (there could be another
+table that wasn't found).
+
+Doubts about this table, to be checked before relying on it:
+
+- **min..max are not limits in object units.** The voltages of 0x351
+  fit (55200 mV in 54000..60000), but the current limits have max
+  60000 (60 A in mA) while the bus carries 456 A (456000 mA), and the
+  SOC/SOH fields of 0x355 have max 60000 where 100 % is 100000. So these
+  two fields mean something else, or the records were split wrongly;
+  they confirm nothing about the scales.
+- **0x353** has two records on byte 0 (objects `0xDFA` and `0xC16`).
+- **0x35C** maps to "objects" `0x1`-`0x8`, which look like enum values,
+  not object ids; for the status-map records (kind 2) the object is
+  perhaps in the +0x18 field rather than at +0x0C.
+- **0x35A** has a status-map record without an object, although the BMS
+  sends meaningful alarm and warning bits in it. Either the master
+  ignores the Victron alarms (it has its own limits from 0x351) or the
+  kind-2 records are misread (the previous point).
 
 ### What the tables do not cover
 
 There is no corresponding table for the cluster frames 0x010, 0x070,
 0x03n, 0x04n, 0x18n, 0x19n, 0x1Bn, 0x1Cn, 0x1Dn, 0x1En, 0x1Fn or
-0x20n: the only CAN ids we found as table keys in the image are the
-battery ids above. Likewise the SDO indices 2C1C, 2D6F, 2E53, … could
-not be matched to any constant or table entry in the de-paged image,
-and the master's SDO writes are not emitted by the KP app's visible
-CAN code (its only direct CAN transmit call, at CPU `0x916A6`, sends
-id `0x521`). The cluster frame builders and the SDO index list are
-therefore on the ROM/DSP side, not in the part of the image analysed
-here. **[inferred]**
+0x20n: the only CAN ids found as table keys in the image are the
+battery ids above. Likewise the SDO indices 2C1C, 2D6F, 2E53, … were
+not found as a constant or table entry in the de-paged image, and the
+only direct CAN transmit call found in the code of the communication
+processor (the "KP" part, CPU `0x916A6`) sends id `0x521`. So the
+cluster frames and the SDO list are probably made elsewhere (the DSPs,
+or code in the image that wasn't recognised). **[inferred]**
 
 ### The per-slave names behind the cluster frames
 
@@ -422,7 +462,7 @@ and per-phase objects that the cluster frames feed:
 | `SlvPhs`, `SiComEna`, `SiComCAN` | `0x2BC621`–`0x2BC65D` |
 | `CANBaud` | `0x2BC93D` |
 | `BatCurSlv1/2/3` | `0x2BD346`–`0x2BD35C` |
-| `FedInPwrRtComL1/2`, `FedInPwrAtComL1/2` | `0x2BD73F`–`0x2BD78F` |
+| `FedInPwrRtComL1/2…`, `FedInPwrAtComL1/2…` | `0x2BD73F`–`0x2BD79E` |
 | `CurSpntAtSlv1/2`, `CurSpntRt`, `SlvLossMsk` | `0x2BD810`–`0x2BD842` |
 | `SmaOpSttDspSlv1/2` | `0x2BE791`, `0x2BE7A1` |
 | `InvTmpHiSlv1/2`, `InvVtgHiSlv1/2`, `InvFrqHiSlv1/2` | `0x2C0214`–`0x2C0404` |
@@ -524,10 +564,10 @@ monitoring, the nominal values and droops, the charge current limit and
 the reconnection conditions from the master at every start; nothing of
 it is configured in the slaves themselves.
 
-The index list above comes from the captures and the parameter export:
-the indices do not occur in the firmware image as constants or table
-entries (see *What the tables do not cover*), so the meaning of 0x2C1C
-and the unmatched enumerations cannot be confirmed from this package.
+The index list above comes from the captures and the parameter export;
+the indices were not found in the firmware images (see *What the tables
+do not cover*), so they don't help with 0x2C1C and the unmatched
+enumerations.
 
 Two parameters in the export explain behaviour seen on the bus:
 
@@ -684,24 +724,19 @@ SDO 0x2C1C. The cluster caps a setpoint of 8600 W at about 8500 W.
   hardware sync pulse is monitored per unit, but its timing is not in
   the battery table and no SYNC waveform was captured. **[inferred
   from the object names]**
-- 0x307 bytes 4-7: the table describes only bytes 0-3 (custom encoder
-  at CPU `0x8003E314`, stored as `0x8003E315`); the constant `02` at
-  byte 4 and the changing byte 5 are filled outside the signal table.
-  0x30A: the table has a third 100 W field at bytes 0-1 (signal
-  `0x0E42`) whose physical meaning is not named; bytes 2-3/4-5 are the
-  import/export fields.
+- 0x307: which flags are in the 32-bit field at bytes 0-3 (custom
+  encoder at CPU `0x8003E314`), and bytes 4-5. 0x308 (custom encoder,
+  0/1/2 seen). 0x30A bytes 0-1 (signal `0x0E42`, 0 so far). Which two
+  quantities 0x300 and 0x301 are, and 0x302.
+- The doubts about the RX table (min..max, 0x353, 0x35C, 0x35A), see
+  *The BMS frames*; and which image the offsets refer to.
 - The cluster frame fields: 0x04n words 1-2 (word 2 follows the phase
   difference while synchronising), 0x03n bytes 4-7, 0x1Cn, 0x1En
   word 0 and 0x020. The package contains no signal table for these
-  frames — the only CAN ids we found as table keys are 0x300-0x35F —
-  so they cannot be decoded from this image alone. The same applies to
-  the small per-phase values of 0x300-0x303: their offsets and scales
-  are now known (above), their physical names are not.
+  frames (the only CAN ids found as table keys are 0x300-0x35F), so
+  the images don't help there.
 - The SDO parameters without a match in the export (the enumerations),
-  and what 0x2C1C does. The index `0x2C1C` (and 2D6F, 2E53, …) could
-  not be matched to any constant or table entry in the de-paged image,
-  and the KP app's visible CAN transmit path only sends `0x521`; the
-  SDO index list is on the ROM/DSP side. **[inferred]**
+  and what 0x2C1C does (not found in the images).
 - The behaviour off-grid (the cluster forming the grid on its own).
   The firmware has the cluster mode enum `ClstMod`
   (`SingleClst`/`MainClst`/`ExtnClst`), `ClstPwrNom`, `ClstAdr`,
