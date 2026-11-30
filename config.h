@@ -245,7 +245,7 @@ typedef struct inverter_config_s {
 } inverter_config_t;
 
 typedef enum { SOLAR_MODE_OFF, SOLAR_MODE_DRY_RUN, SOLAR_MODE_ON } solar_mode_t;
-typedef enum { PLAN_MODE_OFF, PLAN_MODE_DRY_RUN } plan_mode_t;
+typedef enum { PLAN_MODE_OFF, PLAN_MODE_DRY_RUN, PLAN_MODE_ON } plan_mode_t;
 typedef enum { SOC_MODE_OFF, SOC_MODE_FOLLOW, SOC_MODE_LOG } soc_mode_t;
 
 typedef struct config_s {
@@ -338,7 +338,8 @@ typedef struct config_s {
 
 	/* battery_plan: what the battery should do from the commands in
 	 * the database (like command_from_db) and the fuses (batplan.c);
-	 * dry_run: decide and publish, don't write */
+	 * dry_run: decide and publish, don't write; on: the mode Automatic
+	 * of battery_control writes the plan */
 	plan_mode_t plan_mode;
 	double plan_max_power;		/* W, CHARGE and DISCHARGE */
 	double plan_soc_min;		/* %, at or below no discharge */

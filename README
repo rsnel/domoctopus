@@ -319,7 +319,7 @@ Battery control from Home Assistant ("battery_control")
 
 With "battery_control" in the configuration, domoctopus offers two
 entities in HA for the si60 with "mangrid": "battery": a select
-"Battery mode" and a slider "Battery inverter AC setpoint (+ delivering)"
+"Battery mode" (with Automatic when battery_plan is "on", see there) and a slider "Battery inverter AC setpoint (+ delivering)"
 from -limit to limit (13800) W in steps of step (100). The setpoint is
 the AC power of the cluster (40149, at the AC terminals of the Sunny
 Islands, + when they deliver), not the power of the battery: that
@@ -390,9 +390,13 @@ sign is logged with a timestamp:
 Battery plan from the database ("battery_plan", batplan.c)
 -----------------------------------------------------------
 
-The start of a replacement of the script command_from_db, for now only
-as a dry run: domoctopus decides what the cluster should do, publishes
-it and shows it on the status page, and writes nothing. It runs on
+The replacement of the script command_from_db: domoctopus decides what
+the cluster should do, publishes it and shows it on the status page.
+With "mode": "dry_run" that is all; with "on" the select "Battery mode"
+of battery_control gets the option Automatic, and in Automatic the plan
+steers the cluster (see below); any other option takes over by hand
+again. Two keys, so to speak: the configuration allows it, the select
+switches it on and off. It runs on
 every datagram of the energy meter (or P1 when the energy meter is gone,
 about once a second, and on the interval of mangrid when there is no
 grid data at all: then IDLE); the commands are read from the database
@@ -463,10 +467,27 @@ setpoint: W AC, for Zero Export the estimate; effective: what the script
 would do; script, script_age and agree: what was last heard on
 compare_topic, compared with label, so a difference by the fuses alone
 still agrees). A change of label, plan, fuse or conflict is logged
-(VERBOSE, and with "Battery debug" with a timestamp in ms). Not yet:
-writing (mode "on" is refused), the row in batstats and
-batstat_program.php, the limits of the solar inverters at negative
-prices (solar_control does that).
+(VERBOSE, and with "Battery debug" with a timestamp in ms). The rows in
+batstats and the state of charge: see battery_soc; the limits of the
+solar inverters at negative prices: solar_control.
+
+Automatic (battery_plan "on", Battery mode Automatic): the plan becomes
+Idle, Zero Export or Setpoint of battery control, written with the same
+registers. A new mode is written at once; a new setpoint when it moved
+100 W or more, and at once (however small the move) when the setpoint
+written last is outside what the fuses allow. After the fuses forced a
+setpoint, Zero Export comes back only after 30 s (no flapping between
+Act and Ina at the edge of the range); meanwhile the setpoint is the
+estimate of zero export. The keepalive writes what the plan says; a
+plan older than 30 s is not written (then the cluster falls back after
+its own timeout). Interference detection compares the CAN bus with what
+the plan wrote, so command_from_db writing at the same time shows up as
+"controlled through mqtt": stop it (or take its writes out) before
+choosing Automatic. Automatic is retained like the other modes; after a
+restart without battery_plan "on" it is not restored (Not controlled,
+with a warning). The SoC limit stays the one of the BMS (soc_min 11 %,
+the Sunny Island misbehaves below it); the reserve for backup is up to
+the commands in the database.
 
 The energy meter and P1
 -----------------------

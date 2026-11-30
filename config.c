@@ -850,8 +850,9 @@ static int parse_battery_control(config_t *c, json_t *j) {
 }
 
 /* what the battery should do from the commands in the database (like
- * command_from_db), with the fuses; only dry_run for now: decide and
- * publish, don't write */
+ * command_from_db), with the fuses; dry_run: decide and publish, on: the
+ * battery mode select of battery_control also gets "Automatic", which
+ * makes the plan steer the cluster */
 static int parse_battery_plan(config_t *c, json_t *j) {
 	const char *mode = "off";
 	int bat = 0;
@@ -874,9 +875,8 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 				"compare_topic", &c->plan_compare_topic)) return -1;
 	if (!strcmp(mode, "off")) c->plan_mode = PLAN_MODE_OFF;
 	else if (!strcmp(mode, "dry_run")) c->plan_mode = PLAN_MODE_DRY_RUN;
-	else if (!strcmp(mode, "on"))
-		return fail("battery_plan", "mode \"on\" is not there yet, use \"dry_run\"");
-	else return fail("battery_plan", "mode must be \"off\" or \"dry_run\"");
+	else if (!strcmp(mode, "on")) c->plan_mode = PLAN_MODE_ON;
+	else return fail("battery_plan", "mode must be \"off\", \"dry_run\" or \"on\"");
 	if (c->plan_max_power < 0 || c->plan_max_power > c->battery_limit)
 		return fail("battery_plan", "max_power must be between 0 and the limit of "
 				"battery_control (%d W)", c->battery_limit);
@@ -896,6 +896,8 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 	for (int i = 0; i < c->no_inverters; i++)
 		if (c->inverters[i].mangrid && !strcmp(c->inverters[i].mangrid, "battery")) bat = 1;
 	if (!bat) return fail("battery_plan", "no inverter with \"mangrid\": \"battery\"");
+	if (c->plan_mode == PLAN_MODE_ON && !c->battery_control)
+		return fail("battery_plan", "\"on\" needs \"battery_control\" (the mode Automatic)");
 	return 0;
 }
 

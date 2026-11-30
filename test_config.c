@@ -214,8 +214,8 @@ static void test_broken(void) {
 			"battery_control: step must be between 1 W and the limit");
 	broken("battery without battery", "\"mangrid\": \"battery\", ", "",
 			"battery_control: no inverter with \"mangrid\": \"battery\"");
-	broken("plan on", "\"mode\": \"dry_run\", \"max_power\"", "\"mode\": \"on\", \"max_power\"",
-			"battery_plan: mode \"on\" is not there yet");
+	broken("plan mode", "\"mode\": \"dry_run\", \"max_power\"", "\"mode\": \"auto\", \"max_power\"",
+			"battery_plan: mode must be \"off\", \"dry_run\" or \"on\"");
 	broken("plan max_power", "\"max_power\": 9000", "\"max_power\": 20000",
 			"battery_plan: max_power must be between 0 and the limit");
 	broken("plan refresh", "\"refresh\": 30", "\"refresh\": 1",

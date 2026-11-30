@@ -578,14 +578,17 @@ function renderSolar() {
 	html += '</div>';
 	const bc = S.battery_control;
 	if (bc) {
-		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn" };
+		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn", "Automatic": "on" };
 		const ext = bc.interference || { state: "no interference", detail: "" };
 		html += '<div class="card"><h3>Battery control ' + pill(bc.mode, modeCls[bc.mode] || "") + " " +
 			pill(ext.state, ext.state === "no interference" ? "on" : "bad") + '</h3>' +
 			(ext.detail ? '<p class="muted" style="font-size:12px">' + esc(ext.detail) + '</p>' : "") +
-			kv([["inverter", bc.inverter],
-				["AC setpoint", bc.setpoint === null ? "–" : H(num(bc.setpoint, "W", 0) + " (+ delivering)")],
-				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]]) +
+			kv([["inverter", bc.inverter]].concat(bc.mode === "Automatic" ?
+				[["the plan writes", bc.effective === "nothing" ? H(pill("no fresh plan, nothing", "bad")) :
+					H(esc(bc.effective) + (bc.effective_setpoint === null ? "" :
+						", " + num(bc.effective_setpoint, "W", 0) + " (+ delivering)"))]] :
+				[["AC setpoint", bc.setpoint === null ? "–" : H(num(bc.setpoint, "W", 0) + " (+ delivering)")]]).concat([
+				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]])) +
 			(bc.mode === "Not controlled" || bc.mode === "unknown" ? '<p class="muted" style="font-size:12px">' +
 				'domoctopus writes nothing to the battery inverter; choose a mode in Home Assistant</p>' : "") +
 			'</div>';
@@ -593,7 +596,7 @@ function renderSolar() {
 	const bp = S.battery_plan;
 	if (bp) {
 		const planCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn" };
-		html += '<div class="card"><h3>Battery plan ' + pill("dry_run", "warn") +
+		html += '<div class="card"><h3>Battery plan ' + pill(bp.mode, bp.mode === "active" ? "on" : "warn") +
 			(bp.plan ? " " + pill(bp.label, planCls[bp.plan] || "") : "") +
 			(bp.fuse ? " " + pill(bp.conflict ? "fuse overload" : "fuse limited", "bad") : "") + '</h3>';
 		if (!bp.plan) html += '<p class="muted">no decision yet (waiting for the energy meter)</p>';
@@ -608,7 +611,10 @@ function renderSolar() {
 				["why", bp.reason]];
 			if ("script" in bp) rows.push(["command_from_db", bp.script === null ? "– (nothing heard)" :
 				H(esc(bp.script) + " " + pill(bp.agree ? "agrees" : "differs", bp.agree ? "on" : "warn"))]);
-			html += kv(rows) + '<p class="muted" style="font-size:12px">dry run: decided, not written to the battery inverter</p>';
+			html += kv(rows) + '<p class="muted" style="font-size:12px">' + (bp.mode === "active" ?
+				"Automatic: this is written to the battery inverter" : bp.mode === "standby" ?
+				"choose Automatic as battery mode in Home Assistant to let this steer the battery" :
+				"dry run: decided, not written to the battery inverter") + '</p>';
 		}
 		html += '</div>';
 	}

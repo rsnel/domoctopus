@@ -652,6 +652,12 @@ typedef struct data_s {
 	pthread_mutex_t bc_mutex;
 	int bc_mode, bc_mode_valid, bc_setpoint_valid;
 	double bc_setpoint;		/* W AC of the cluster, + to the AC side */
+	/* Automatic: what the battery plan wants (mangrid thread writes) */
+	int bc_auto_mode;		/* BC_SETPOINT, BC_ZERO or BC_IDLE */
+	double bc_auto_setpoint;	/* W */
+	time_t bc_auto_when;		/* monotonic, the last plan, 0: none */
+	double bc_auto_written;		/* W, the setpoint last written in Automatic */
+	time_t bc_auto_fuse;		/* monotonic, the fuses forced a setpoint */
 	time_t bc_written;		/* monotonic, 0: never */
 	double bc_written_d;		/* monotonic_d() of the last write */
 	/* interference: someone else steering the battery inverter */
@@ -1641,8 +1647,39 @@ static void queue_modbus_command(const char *name, modbus_io_t *io,
  *   works while 40151 is Act)
  * everything is written again every keepalive s, below the timeout of
  * the cluster (41195), after which it would use its fallback */
-enum { BC_UNCONTROLLED, BC_SETPOINT, BC_ZERO, BC_IDLE, BC_N };
-static const char *bc_mode_name[BC_N] = { "Not controlled", "Setpoint", "Zero Export", "Idle" };
+enum { BC_UNCONTROLLED, BC_SETPOINT, BC_ZERO, BC_IDLE, BC_AUTO, BC_N };
+static const char *bc_mode_name[BC_N] = { "Not controlled", "Setpoint", "Zero Export", "Idle", "Automatic" };
+
+/* Automatic (only with "battery_plan": {"mode": "on"}): the battery plan
+ * (the commands in the database, the fuses) decides on every evaluation
+ * (about once a second) which of Setpoint, Zero Export and Idle, and the
+ * setpoint; a new mode is written at once, a new setpoint when it moved
+ * BC_AUTO_DEADBAND W or more, or at once when the written one is outside
+ * what the fuses allow; after the fuses forced a setpoint, Zero Export
+ * comes back only after BC_AUTO_FUSE_HOLD s (no flapping between Act and
+ * Ina at the edge); a plan older than BC_AUTO_STALE s is not used */
+#define BC_AUTO_DEADBAND	100	/* W */
+#define BC_AUTO_FUSE_HOLD	30	/* s */
+#define BC_AUTO_STALE		30	/* s */
+
+static int bc_modes(const data_t *d) {
+	return d->cfg.plan_mode == PLAN_MODE_ON ? BC_N : BC_AUTO;
+}
+
+/* what is written in the present mode: for Automatic the mode and the
+ * setpoint of the plan; 0: nothing (yet); with bc_mutex */
+static int bc_effective(const data_t *d, int *mode, double *sp) {
+	if (!d->bc_mode_valid) return 0;
+	if (d->bc_mode != BC_AUTO) {
+		*mode = d->bc_mode;
+		*sp = d->bc_mode == BC_IDLE ? 0 : d->bc_setpoint;
+		return d->bc_mode != BC_SETPOINT || d->bc_setpoint_valid;
+	}
+	if (!d->bc_auto_when || monotonic_s() - d->bc_auto_when > BC_AUTO_STALE) return 0;
+	*mode = d->bc_auto_mode;
+	*sp = d->bc_auto_mode == BC_SETPOINT ? d->bc_auto_setpoint : 0;
+	return 1;
+}
 
 /* interference: someone else steers the battery inverter
  * - through MQTT: a write via domoctopus/<si60>/modbus/<register>
@@ -1712,18 +1749,20 @@ static void bc_write(data_t *d, int addr, const char *payload, char *done, size_
  * written when the mode changes */
 static void bc_apply(data_t *d, const char *why, int keepalive) {
 	char done[256] = "", sp[32], ts[40];
+	int mode;
+	double setpoint;
 
 	if (!d->battery || !d->bc_mode_valid) return;
 	bc_timestamp(ts, sizeof(ts));
-	switch (d->bc_mode) {
+	if (!bc_effective(d, &mode, &setpoint)) {
+		SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s, but no %s yet, nothing written", ts, why,
+				bc_mode_name[d->bc_mode], d->bc_mode == BC_AUTO ? "(fresh) plan" : "setpoint");
+		return;
+	}
+	switch (mode) {
 		case BC_SETPOINT:
-			if (!d->bc_setpoint_valid) {
-				SUBVERBOSE(LOG_BATTERY, "%s %s: mode Setpoint, but no setpoint yet, "
-						"nothing written", ts, why);
-				return;
-			}
 			if (!keepalive) bc_write(d, 40805, "Off", done, sizeof(done));
-			snprintf(sp, sizeof(sp), "%.0f", d->bc_setpoint);
+			snprintf(sp, sizeof(sp), "%.0f", setpoint);
 			bc_write(d, 40149, sp, done, sizeof(done));
 			bc_write(d, 40151, "Act", done, sizeof(done));
 			break;
@@ -1743,10 +1782,46 @@ static void bc_apply(data_t *d, const char *why, int keepalive) {
 	}
 	d->bc_written = monotonic_s();
 	d->bc_written_d = monotonic_d();
-	if (d->bc_setpoint_valid) snprintf(sp, sizeof(sp), "%.0f W", d->bc_setpoint);
+	if (d->bc_mode == BC_AUTO) d->bc_auto_written = setpoint;
+	if (mode == BC_SETPOINT) snprintf(sp, sizeof(sp), "%.0f W", setpoint);
+	else if (d->bc_setpoint_valid) snprintf(sp, sizeof(sp), "%.0f W", d->bc_setpoint);
 	else snprintf(sp, sizeof(sp), "none");
-	SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s, setpoint %s; queued %s", ts, why,
-			bc_mode_name[d->bc_mode], sp, *done ? done : "nothing");
+	SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s%s%s, setpoint %s; queued %s", ts, why,
+			bc_mode_name[d->bc_mode], d->bc_mode == BC_AUTO ? " -> " : "",
+			d->bc_mode == BC_AUTO ? bc_mode_name[mode] : "", sp, *done ? done : "nothing");
+}
+
+/* Automatic: a new plan (mangrid thread); writes what changed */
+static void bc_auto(data_t *d, const bp_plan_t *o) {
+	time_t now = monotonic_s();
+	int mode, old_mode, have_old;
+	double sp = round(o->setpoint), old_sp;
+	char ts[40];
+
+	mode = o->mode == BP_MODE_SETPOINT ? BC_SETPOINT : o->mode == BP_MODE_ZERO ? BC_ZERO : BC_IDLE;
+	pthread_mutex_lock(&d->bc_mutex);
+	if (o->fuse && mode == BC_SETPOINT) d->bc_auto_fuse = now;
+	else if (mode == BC_ZERO && d->bc_auto_fuse && now - d->bc_auto_fuse < BC_AUTO_FUSE_HOLD) {
+		// just after the fuses: stay on a setpoint, at the estimate
+		// of zero export (within the range, or the plan would say so)
+		mode = BC_SETPOINT;
+		if (sp > d->cfg.battery_limit) sp = d->cfg.battery_limit;
+		if (sp < -d->cfg.battery_limit) sp = -d->cfg.battery_limit;
+	}
+	have_old = d->bc_mode == BC_AUTO && bc_effective(d, &old_mode, &old_sp);
+	d->bc_auto_mode = mode;
+	d->bc_auto_setpoint = sp;
+	d->bc_auto_when = now;
+	if (d->bc_mode == BC_AUTO) {
+		if (!have_old || old_mode != mode) {
+			SUBVERBOSE(LOG_BATTERY, "%s plan: %s -> %s", bc_timestamp(ts, sizeof(ts)),
+					have_old ? bc_mode_name[old_mode] : "nothing", bc_mode_name[mode]);
+			bc_apply(d, "plan", 0);
+		} else if (mode == BC_SETPOINT && (fabs(sp - d->bc_auto_written) >= BC_AUTO_DEADBAND ||
+					d->bc_auto_written < o->lo || d->bc_auto_written > o->hi))
+			bc_apply(d, "plan", 1);
+	}
+	pthread_mutex_unlock(&d->bc_mutex);
 }
 
 /* the interference state from the signs; publishes and logs a change;
@@ -1815,9 +1890,9 @@ static void bc_ext_can(data_t *d, inverter_t *inv) {
 		return;
 	}
 
-	if (d->bc_mode_valid && d->bc_written_d &&
-			(d->bc_mode == BC_IDLE || (d->bc_mode == BC_SETPOINT && d->bc_setpoint_valid))) {
-		expect = d->bc_mode == BC_SETPOINT ? d->bc_setpoint : 0;
+	int mode;
+	if (d->bc_written_d && bc_effective(d, &mode, &expect) &&
+			(mode == BC_IDLE || mode == BC_SETPOINT)) {
 		tol = BC_EXT_TOLERANCE + BC_EXT_TOLERANCE_REL*fabs(expect);
 		if (cluster_power_valid(c)) {
 			diff = fabs(cluster_power(c) - expect);
@@ -1826,7 +1901,7 @@ static void bc_ext_can(data_t *d, inverter_t *inv) {
 				snprintf(what, sizeof(what), "power reference %d W, we wrote %.0f W",
 						cluster_power(c), expect);
 			} else if (diff < BC_EXT_HYSTERESIS*tol) mismatch = 0;
-		} else if (d->bc_mode == BC_SETPOINT) {
+		} else if (mode == BC_SETPOINT) {
 			mismatch = 1;	/* energy saving */
 			snprintf(what, sizeof(what), "energy saving is on, we wrote %.0f W "
 					"with 40805 := Off", expect);
@@ -1874,14 +1949,14 @@ static void bc_publish_setpoint(data_t *d) {
 	mq_publishj(d->m, BC_SETPOINT_STATE, "{s: f}", "setpoint", d->bc_setpoint);
 }
 
-static int bc_mode_lookup(const char *name) {
-	for (int m = 0; m < BC_N; m++) if (!strcmp(name, bc_mode_name[m])) return m;
+static int bc_mode_lookup(const data_t *d, const char *name) {
+	for (int m = 0; m < bc_modes(d); m++) if (!strcmp(name, bc_mode_name[m])) return m;
 	return -1;
 }
 
 static void on_battery_init(data_t *d, void *priv) {
 	json_t *options = json_array();
-	for (int m = 0; m < BC_N; m++) json_array_append_new(options, json_string(bc_mode_name[m]));
+	for (int m = 0; m < bc_modes(d); m++) json_array_append_new(options, json_string(bc_mode_name[m]));
 
 	mq_publishj(d->m, "homeassistant/select/battery_mode/config",
 			"{ s: s, s: s, s: s, s: s, s: s, s: o, s: s, s: O }",
@@ -1930,8 +2005,9 @@ static void on_battery_mode_command(data_t *d, const struct mosquitto_message *m
 	if (msg->payloadlen <= 0 || msg->payloadlen >= (int)sizeof(name)) return;
 	memcpy(name, msg->payload, msg->payloadlen);
 	name[msg->payloadlen] = '\0';
-	if ((m = bc_mode_lookup(name)) < 0) {
-		WARNING("%s: unknown battery mode \"%s\"", msg->topic, name);
+	if ((m = bc_mode_lookup(d, name)) < 0) {
+		WARNING("%s: unknown battery mode \"%s\"%s", msg->topic, name, !strcmp(name, "Automatic") ?
+				" (needs \"battery_plan\": {\"mode\": \"on\"})" : "");
 		return;
 	}
 
@@ -1971,8 +2047,13 @@ static void on_battery_mode_state(data_t *d, json_t *j, const char *topic, void 
 	int m;
 
 	pthread_mutex_lock(&d->bc_mutex);
-	if (!d->bc_mode_valid && mq_unpackj(j, topic, "{s: s}", "mode", &name) &&
-			(m = bc_mode_lookup(name)) >= 0) {
+	if (!d->bc_mode_valid && mq_unpackj(j, topic, "{s: s}", "mode", &name)) {
+		if ((m = bc_mode_lookup(d, name)) < 0) {
+			WARNING("battery control: not restoring mode %s%s, Not controlled", name,
+					!strcmp(name, "Automatic") ? " (battery_plan is not \"on\")" : "");
+			pthread_mutex_unlock(&d->bc_mutex);
+			return;
+		}
 		d->bc_mode = m;
 		d->bc_mode_valid = 1;
 		VERBOSE("battery control: restored mode %s", bc_mode_name[m]);
@@ -4631,7 +4712,7 @@ static void plan_manage(data_t *d) {
 	time_t now = monotonic_s();
 	char name[128], reason[512], script[64] = "";
 	time_t script_when;
-	int source;
+	int source, active;
 
 	in.command = plan_command(d, time(NULL), name, sizeof(name));
 
@@ -4653,12 +4734,16 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&bat->mutex);
 
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
+	if (c->plan_mode == PLAN_MODE_ON && c->battery_control) bc_auto(d, &o);
+	pthread_mutex_lock(&d->bc_mutex);
+	active = c->plan_mode == PLAN_MODE_ON && d->bc_mode_valid && d->bc_mode == BC_AUTO;
+	pthread_mutex_unlock(&d->bc_mutex);
 
 	if (!logged_valid || o.mode != logged.mode || strcmp(o.label, logged.label) ||
 			o.fuse != logged.fuse || o.conflict != logged.conflict) {
 		char ts[40];
-		VERBOSE("battery plan (dry run): %s, %s %.0f W: %s", o.label, bp_mode_name(o.mode),
-				o.setpoint, reason);
+		VERBOSE("battery plan (%s): %s, %s %.0f W: %s", active ? "Automatic" : "not used",
+				o.label, bp_mode_name(o.mode), o.setpoint, reason);
 		SUBVERBOSE(LOG_BATTERY, "%s plan: %s %s %.0f W", bc_timestamp(ts, sizeof(ts)),
 				o.label, bp_mode_name(o.mode), o.setpoint);
 		logged = o;
@@ -4672,7 +4757,7 @@ static void plan_manage(data_t *d) {
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
 			"s: o, s: o, s: s, s: b, s: s, s: b, s: f, s: f}",
-			"mode", "dry_run",
+			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
 			"plan", bp_mode_name(o.mode),
@@ -7170,9 +7255,15 @@ static json_t *status_json(data_t *d) {
 	}
 
 	if (c->battery_control && d->battery) {
+		int eff_mode;
+		double eff_sp;
 		pthread_mutex_lock(&d->bc_mutex);
-		json_object_set_new(s, "battery_control", json_pack("{s: s, s: o, s: s, s: i, s: i}",
+		json_object_set_new(s, "battery_control", json_pack("{s: s, s: o, s: o, s: o, s: s, s: i, s: i}",
 				"mode", d->bc_mode_valid ? bc_mode_name[d->bc_mode] : "unknown",
+				"effective", !d->bc_mode_valid ? json_null() : !bc_effective(d, &eff_mode, &eff_sp) ?
+					json_string("nothing") : json_string(bc_mode_name[eff_mode]),
+				"effective_setpoint", d->bc_mode_valid && bc_effective(d, &eff_mode, &eff_sp) &&
+					eff_mode == BC_SETPOINT ? json_real(round(eff_sp)) : json_null(),
 				"setpoint", d->bc_setpoint_valid ? json_real(round(d->bc_setpoint)) : json_null(),
 				"inverter", d->battery->name,
 				"written_ago", d->bc_written ? (int)(monotonic_s() - d->bc_written) : -1,
