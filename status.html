@@ -527,7 +527,8 @@ function renderMangrid() {
 		pill(t < 120 ? t + " s" : t < 7200 ? (t/60).toFixed(0) + " min" : (t/3600).toFixed(1) + " h", t < 600 ? "bad" : "warn");
 	$("mangrid_t").innerHTML = [
 		tile("Grid", num(m.grid, "W", 0), dir(m.grid, "import", "export") +
-			(m.meter_age === null ? " " + pill("no meter data", "bad") : m.meter_age > 5 ? " " + pill("meter " + ago(m.meter_age), "warn") : "")),
+			(m.meter_age === null ? " " + pill("no meter data", "bad") : m.meter_age > 5 ? " " + pill("meter " + ago(m.meter_age), "warn") : "") +
+			(m.grid_source === "p1" ? " " + pill("from P1 (energy meter gone)", "warn") : "")),
 		tile("Solar", num(m.solar, "W", 0), "all solar inverters"),
 		tile("Battery", num(m.battery, "W", 0), dir(m.battery, "discharging", "charging")),
 		tile("Loads", num(m.loads, "W", 0), "grid + solar + battery" + (m.age === null ? "" : " · " + ago(m.age))),

@@ -45,7 +45,6 @@ typedef struct bp_input_s {
 	int meter_valid;	/* fresh data from the energy meter */
 	int battery_valid;	/* fresh data from the battery inverter */
 	double grid[3];		/* W per phase, + import */
-	double reactive[3];	/* var per phase, + import (sign doesn't matter) */
 	double voltage[3];	/* V per phase */
 	double battery[3];	/* W per phase, + delivering (discharging) */
 	double allowed[3];	/* A per phase, what the fuse allows (fuse_max_current) */
@@ -84,10 +83,10 @@ typedef struct bp_plan_s {
  * Then the fuses: the cluster spreads its power evenly over the phases,
  * so with S the total of the cluster, phase k carries
  *   g_k = other_k - S/3, other_k = grid_k + battery_k
- * which must stay within +/- the active power the fuse allows,
- *   P_k = sqrt((V_k allowed_k)^2 - Q_k^2)
- * (as the old commented-out part of the script, with the fuse model
- * instead of 25 A). That gives a range lo <= S <= hi; a plan outside it
+ * which must stay within +/- the power the fuse allows, P_k = V_k allowed_k
+ * (the old commented-out part of the script also took off the reactive
+ * power; P1 doesn't measure it, so it is left out: cos phi = 1, a few %
+ * too much at cos phi 0.95, within the margin of the fuse model). That gives a range lo <= S <= hi; a plan outside it
  * (IDLE is 0, ZERO is the estimate) becomes SETPOINT at the nearest end.
  * A discharge is never forced on an empty battery (conflict). */
 void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,

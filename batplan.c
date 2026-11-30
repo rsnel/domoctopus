@@ -143,8 +143,7 @@ void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 
 	for (int k = 0; k < 3; k++) {
 		double other = in->grid[k] + in->battery[k];
-		double sa = in->voltage[k]*in->allowed[k], q = in->reactive[k];
-		double pk = sa*sa > q*q ? sqrt(sa*sa - q*q) : 0;
+		double pk = in->voltage[k]*in->allowed[k];
 		double lo = 3*(other - pk), hi = 3*(other + pk);
 
 		if (lo > out->lo) out->lo = lo;

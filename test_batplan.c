@@ -239,13 +239,6 @@ static void test_fuse(void) {
 	plan(&in, &o, r);
 	CHECK(o.setpoint == 13800 && o.conflict, "%s %.0f", r, o.setpoint);
 
-	// reactive power: sqrt(5750^2 - 3000^2) = 4905.4
-	house(&in, BP_IDLE, 6000, 300, 300, 0);
-	in.reactive[0] = -3000;
-	plan(&in, &o, r);
-	CHECK(fabs(o.setpoint - 3*(6000 - sqrt(5750.0*5750 - 3000.0*3000))) < 1,
-			"%s %.0f", r, o.setpoint);
-
 	// the fuse is warm: allowed 20 A on L2
 	house(&in, BP_CHARGE, 300, 4000, 300, 0);
 	in.allowed[1] = 20;

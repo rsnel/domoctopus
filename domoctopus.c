@@ -319,7 +319,16 @@ typedef struct obis_phase_s {
 #define MANGRID_P1_OVERCURRENT_L1	0x10
 #define MANGRID_P1_OVERCURRENT_L2	0x20
 #define MANGRID_P1_OVERCURRENT_L3	0x40
-#define MANGRID_EMETER			0x80	/* new grid data (solar control) */
+#define MANGRID_EMETER			0x80	/* new grid data: energy meter, or P1 when
+						   the energy meter is gone */
+
+/* the grid data (and the fuse model) come from the energy meter; P1 takes
+ * over when no datagram came for GRID_EMETER_FRESH s, and is good for
+ * GRID_P1_FRESH s (a DSMR 4 meter sends every 10 s) */
+#define GRID_EMETER_FRESH	5
+#define GRID_P1_FRESH		15
+enum { GRID_NONE, GRID_EMETER, GRID_P1 };
+static const char *const grid_source_names[] = { "none", "emeter", "p1" };
 
 typedef struct mangrid_s {
 	pthread_mutex_t mutex;
@@ -608,6 +617,15 @@ typedef struct data_s {
 	 * thread with every datagram; protected by e.mutex */
 	fuse_t fuse[3];
 	double fuse_heard;		/* monotonic s (fraction), 0: never */
+	double emeter_heard;		/* monotonic s, last valid datagram, 0: never */
+	/* the last complete P1 telegram, the fallback for the grid and the
+	 * fuses when the energy meter is gone (under e.mutex) */
+	struct {
+		double power[3];	/* W, + import */
+		double current[3];	/* A, what the fuse sees */
+		double voltage[3];	/* V */
+		double when;		/* monotonic s, 0: never */
+	} p1g;
 
 	/* solar control: the last state as JSON, for the status page
 	 * (mangrid thread writes, http thread reads) */
@@ -4347,8 +4365,11 @@ static void solar_write(data_t *d, inverter_t *inv, double limit, time_t now) {
 	queue_modbus_command(inv->name, &inv->io, &v, 0);
 }
 
+static int grid_read(data_t *d, double now, double grid[3], double current[3], double voltage[3]);
+
 /* the limits of the solar inverters from the prices and the fuses; on
- * every datagram of the energy meter (about once a second) */
+ * every datagram of the energy meter (or P1 without it, about once a
+ * second) */
 static void solar_manage(data_t *d) {
 	static solar_control_t sc;
 	static int sc_init;
@@ -4377,12 +4398,8 @@ static void solar_manage(data_t *d) {
 	in.regime = solar_regime(have_price, buy, sell);
 
 	pthread_mutex_lock(&d->e.mutex);
-	in.meter_valid = d->fuse_heard && now_d - d->fuse_heard < 5;
-	const obis_phase_t *ph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
+	in.meter_valid = grid_read(d, now_d, in.grid, in.current, in.voltage) != GRID_NONE;
 	for (int k = 0; k < 3; k++) {
-		in.grid[k] = ph[k]->pef.active_power_in.number - ph[k]->pef.active_power_out.number;
-		in.current[k] = ph[k]->va.current.number;
-		in.voltage[k] = ph[k]->va.voltage.number;
 		in.allowed[k] = fuse_max_current(&d->fuse[k], c->solar_horizon, c->solar_margin);
 		load[k] = fuse_load(&d->fuse[k]);
 	}
@@ -4458,8 +4475,11 @@ static struct {
 	long long start[PLAN_CMDS_MAX], end[PLAN_CMDS_MAX];
 	char command[PLAN_CMDS_MAX][32];
 	time_t fetched;			/* monotonic, 0: never */
+	time_t fetched_t;		/* unix time of that */
 	int failed;
 } plan_cmds;
+
+#define PLAN_QUARTER		900	/* s, commands usually change on the quarter */
 
 typedef struct plan_cmd_row_s {
 	long long start, end;
@@ -4482,6 +4502,19 @@ static void plan_cmd_row(void *priv) {
 	plan_cmds.n++;
 }
 
+/* read the commands again: every refresh s, at the start of every
+ * quarter and when a row ends (a new row may have been added late) */
+static int plan_cmds_stale(data_t *d, time_t t, time_t now) {
+	if (!plan_cmds.fetched) return 1;
+	if (now - plan_cmds.fetched >= (plan_cmds.failed ? PLAN_CMDS_RETRY : d->cfg.plan_refresh))
+		return 1;
+	if (plan_cmds.failed) return 0;
+	if (t/PLAN_QUARTER != plan_cmds.fetched_t/PLAN_QUARTER) return 1;
+	for (int i = 0; i < plan_cmds.n; i++)
+		if (plan_cmds.end[i] > plan_cmds.fetched_t && plan_cmds.end[i] <= t) return 1;
+	return 0;
+}
+
 /* the command at t, as readcommand.sh: no row: IDLE, more than one
  * row: the rows joined with a comma (which is not a command); with
  * the database unreachable the last rows are used, as long as they
@@ -4490,8 +4523,7 @@ static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 	time_t now = monotonic_s();
 	int found = 0;
 
-	if (!plan_cmds.fetched || now - plan_cmds.fetched >=
-			(plan_cmds.failed ? PLAN_CMDS_RETRY : d->cfg.plan_refresh)) {
+	if (plan_cmds_stale(d, t, now)) {
 		long long from = t;
 		plan_cmd_row_t r;
 		MYSQL_BIND param[1] = {
@@ -4520,6 +4552,7 @@ static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 			plan_cmds.failed = 1;
 		} else plan_cmds.failed = 0;
 		plan_cmds.fetched = now;
+		plan_cmds.fetched_t = t;
 	}
 
 	if (plan_cmds.failed) {
@@ -4582,18 +4615,16 @@ static void plan_manage(data_t *d) {
 	time_t now = monotonic_s();
 	char name[128], reason[512], script[64] = "";
 	time_t script_when;
+	int source;
 
 	in.command = plan_command(d, time(NULL), name, sizeof(name));
 
+	double cur[3];
 	pthread_mutex_lock(&d->e.mutex);
-	in.meter_valid = d->fuse_heard && now_d - d->fuse_heard < 5;
-	const obis_phase_t *ph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
-	for (int k = 0; k < 3; k++) {
-		in.grid[k] = ph[k]->pef.active_power_in.number - ph[k]->pef.active_power_out.number;
-		in.reactive[k] = ph[k]->pef.reactive_power_in.number - ph[k]->pef.reactive_power_out.number;
-		in.voltage[k] = ph[k]->va.voltage.number;
+	source = grid_read(d, now_d, in.grid, cur, in.voltage);
+	in.meter_valid = source != GRID_NONE;
+	for (int k = 0; k < 3; k++)
 		in.allowed[k] = fuse_max_current(&d->fuse[k], c->plan_horizon, c->plan_margin);
-	}
 	pthread_mutex_unlock(&d->e.mutex);
 
 	pthread_mutex_lock(&bat->mutex);
@@ -4624,7 +4655,7 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: b, s: f, s: f}",
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: f, s: f}",
 			"mode", "dry_run",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
@@ -4638,6 +4669,7 @@ static void plan_manage(data_t *d) {
 			"hi", plan_limit_json(o.hi),
 			"reason", reason,
 			"meter_valid", in.meter_valid,
+			"grid_source", grid_source_names[source],
 			"battery_valid", in.battery_valid,
 			"soc", in.soc,
 			"vbat", in.vbat);
@@ -4685,6 +4717,10 @@ void mangrid_manage(data_t *d, int reason) {
 
 	pthread_mutex_lock(&d->e.mutex);
 	grid_power = d->e.sum_pef.active_power_in.number - d->e.sum_pef.active_power_out.number;
+	{	// without the energy meter: P1
+		double g[3], cur[3], volt[3];
+		if (grid_read(d, monotonic_d(), g, cur, volt) == GRID_P1) grid_power = g[0] + g[1] + g[2];
+	}
 	pthread_mutex_unlock(&d->e.mutex);
 
 	if (reason & 0x7e) SUBVERBOSE(LOG_MANGRID, "%d solar=%5.0lf si=%5.0lf grid=%5.0lf home=%5.0lf", reason, sb40_power, si60_power, grid_power, grid_power + si60_power + sb40_power);
@@ -4702,7 +4738,10 @@ void mangrid_manage(data_t *d, int reason) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
-	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery && (reason & MANGRID_EMETER)) plan_manage(d);
+	// on new grid data (about every second), and on the interval when
+	// there is none (then the plan says IDLE)
+	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery && (reason & MANGRID_EMETER || !reason))
+		plan_manage(d);
 	if (d->cfg.battery_control && d->battery) bc_keepalive(d);
 
 	// the power summary as before: on the interval and on overcurrent,
@@ -5413,6 +5452,84 @@ void check_overcurrent(data_t *d, const double current[3], int flag_l1, const ch
 	pthread_mutex_unlock(&d->g.mutex);
 }
 
+/* the fuses heat with the currents of the phases, then solar control
+ * and the battery plan get new grid data; with e.mutex held */
+static void grid_fuse_step(data_t *d, const double cur[3], double now) {
+	double dt = d->fuse_heard ? now - d->fuse_heard : 0;
+
+	if (dt > 5) dt = 5;	/* a gap: hold the last current, not longer */
+	for (int k = 0; k < 3; k++) if (fuse_step(&d->fuse[k], cur[k], dt)) {
+		// the model trips earlier than the real breaker, which
+		// obviously held: carry on from just below the trip
+		WARNING("fuse model of L%d says it trips (%.1f A), the real "
+				"breaker trips later; continuing as nearly tripped",
+				k + 1, cur[k]);
+		fuse_init(&d->fuse[k], &d->fuse[k].p,
+				0.95*d->fuse[k].p.k_trip*d->fuse[k].p.in);
+	}
+	d->fuse_heard = now;
+	if (d->cfg.solar_mode != SOLAR_MODE_OFF || d->cfg.plan_mode != PLAN_MODE_OFF) {
+		pthread_mutex_lock(&d->g.mutex);
+		d->g.reason |= MANGRID_EMETER;
+		pthread_cond_signal(&d->g.cond);
+		pthread_mutex_unlock(&d->g.mutex);
+	}
+}
+
+/* a complete P1 telegram: kept as fallback, and it heats the fuses when
+ * the energy meter is gone; P1 has the current in whole A (and no
+ * reactive power), so the fuse sees the larger of that and P/U */
+static void grid_p1(data_t *d, const p1_data_t *p) {
+	const double in[3] = { p->power_in_l1, p->power_in_l2, p->power_in_l3 };
+	const double out[3] = { p->power_out_l1, p->power_out_l2, p->power_out_l3 };
+	const double cur[3] = { p->current_l1, p->current_l2, p->current_l3 };
+	const double volt[3] = { p->voltage_l1, p->voltage_l2, p->voltage_l3 };
+	double now = monotonic_d();
+	static int warned;
+
+	pthread_mutex_lock(&d->e.mutex);
+	for (int k = 0; k < 3; k++) {
+		double i = volt[k] > 0 ? fabs(in[k] - out[k])/volt[k] : 0;
+		d->p1g.power[k] = in[k] - out[k];
+		d->p1g.current[k] = cur[k] > i ? cur[k] : i;
+		d->p1g.voltage[k] = volt[k];
+	}
+	d->p1g.when = now;
+	if (!d->emeter_heard || now - d->emeter_heard >= GRID_EMETER_FRESH) {
+		if (!warned) WARNING("no energy meter, the grid data and the fuses come from P1");
+		warned = 1;
+		grid_fuse_step(d, d->p1g.current, now);
+	} else if (warned) {
+		VERBOSE("energy meter back, the grid data and the fuses come from it again");
+		warned = 0;
+	}
+	pthread_mutex_unlock(&d->e.mutex);
+}
+
+/* the grid per phase for solar control and the battery plan, from the
+ * energy meter or else from P1; with e.mutex held */
+static int grid_read(data_t *d, double now, double grid[3], double current[3], double voltage[3]) {
+	if (d->emeter_heard && now - d->emeter_heard < GRID_EMETER_FRESH) {
+		const obis_phase_t *ph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
+		for (int k = 0; k < 3; k++) {
+			grid[k] = ph[k]->pef.active_power_in.number - ph[k]->pef.active_power_out.number;
+			current[k] = ph[k]->va.current.number;
+			voltage[k] = ph[k]->va.voltage.number;
+		}
+		return GRID_EMETER;
+	}
+	if (d->p1g.when && now - d->p1g.when < GRID_P1_FRESH) {
+		for (int k = 0; k < 3; k++) {
+			grid[k] = d->p1g.power[k];
+			current[k] = d->p1g.current[k];
+			voltage[k] = d->p1g.voltage[k];
+		}
+		return GRID_P1;
+	}
+	for (int k = 0; k < 3; k++) grid[k] = current[k] = voltage[k] = 0;
+	return GRID_NONE;
+}
+
 void *emeter_thread(void *priv) {
 	struct timespec clock_realtime_coarse;
 	uint64_t time_ms;
@@ -5514,26 +5631,10 @@ start:
 
 			// the fuses heat with the currents of the phases
 			if (data.e.valid == 1) {
-				double now = monotonic_d(), dt = d->fuse_heard ? now - d->fuse_heard : 0;
-				if (dt > 5) dt = 5;	/* a gap: hold the last current, not longer */
 				const double cur[3] = { data.e.l1.va.current.number,
 					data.e.l2.va.current.number, data.e.l3.va.current.number };
-				for (int k = 0; k < 3; k++) if (fuse_step(&d->fuse[k], cur[k], dt)) {
-					// the model trips earlier than the real breaker, which
-					// obviously held: carry on from just below the trip
-					WARNING("fuse model of L%d says it trips (%.1f A), the real "
-							"breaker trips later; continuing as nearly tripped",
-							k + 1, cur[k]);
-					fuse_init(&d->fuse[k], &d->fuse[k].p,
-							0.95*d->fuse[k].p.k_trip*d->fuse[k].p.in);
-				}
-				d->fuse_heard = now;
-				if (d->cfg.solar_mode != SOLAR_MODE_OFF) {
-					pthread_mutex_lock(&d->g.mutex);
-					d->g.reason |= MANGRID_EMETER;
-					pthread_cond_signal(&d->g.cond);
-					pthread_mutex_unlock(&d->g.mutex);
-				}
+				d->emeter_heard = monotonic_d();
+				grid_fuse_step(d, cur, d->emeter_heard);
 			}
 
 			check_overcurrent(d, (double[]){ data.e.l1.va.current.number,
@@ -5844,6 +5945,7 @@ start:
 						check_overcurrent(d, (double[]){ d->p1.current_l1,
 								d->p1.current_l2, d->p1.current_l3 },
 								MANGRID_P1_OVERCURRENT_L1, "P1");
+						grid_p1(d, &d->p1);
 						if (cvigas.device_id == 0) {
 							cvigas.device_id = get_device_id(d, d->p1.gas_id);
 						}
@@ -6659,10 +6761,11 @@ static json_t *status_json(data_t *d) {
 	a = json_array();
 	json_t *grid = json_array();
 	pthread_mutex_lock(&d->e.mutex);
-	const obis_phase_t *eph[3] = { &d->e.l1, &d->e.l2, &d->e.l3 };
 	double fresh_e = d->fuse_heard ? monotonic_d() - d->fuse_heard : -1;
+	double gp[3], gc[3], gv[3];
+	int source = grid_read(d, monotonic_d(), gp, gc, gv);
 	for (int k = 0; k < 3; k++) {
-		double load = fuse_load(&d->fuse[k]), cur = eph[k]->va.current.number;
+		double load = fuse_load(&d->fuse[k]), cur = gc[k];
 		double ttt = fuse_time_to_trip(&d->fuse[k], cur);
 		json_array_append_new(a, json_pack("{s: o, s: f, s: f, s: f, s: f, s: o}",
 					"load", number_or_null(isfinite(load), round(1000*load)/10),
@@ -6672,9 +6775,9 @@ static json_t *status_json(data_t *d) {
 					"current", round(100*cur)/100,
 					"trips_in", ttt < 0 ? json_null() : json_integer((json_int_t)round(ttt))));
 		json_array_append_new(grid, json_pack("{s: f, s: f, s: f}",
-					"power", round(eph[k]->pef.active_power_in.number - eph[k]->pef.active_power_out.number),
+					"power", round(gp[k]),
 					"current", round(100*cur)/100,
-					"voltage", round(10*eph[k]->va.voltage.number)/10));
+					"voltage", round(10*gv[k])/10));
 	}
 	pthread_mutex_unlock(&d->e.mutex);
 	json_object_set_new(s, "fuses", a);
@@ -6682,7 +6785,7 @@ static json_t *status_json(data_t *d) {
 	// the power summary of mangrid
 	pthread_mutex_lock(&d->solar_mutex);
 	json_object_set_new(s, "mangrid", json_pack("{s: o, s: o, s: f, s: f, s: f, s: f, "
-				"s: [f, f, f], s: [f, f, f], s: o}",
+				"s: [f, f, f], s: [f, f, f], s: o, s: s}",
 				"age", age_json(now, d->mg_when),
 				"meter_age", fresh_e < 0 ? json_null() : json_integer((json_int_t)fresh_e),
 				"loads", round(d->mg_loads), "solar", round(d->mg_solar),
@@ -6691,7 +6794,8 @@ static json_t *status_json(data_t *d) {
 				round(d->mg_solar_phase[2]),
 				"battery_per_phase", round(d->mg_battery_phase[0]), round(d->mg_battery_phase[1]),
 				round(d->mg_battery_phase[2]),
-				"grid_per_phase", grid));
+				"grid_per_phase", grid,
+				"grid_source", grid_source_names[source]));
 	pthread_mutex_unlock(&d->solar_mutex);
 	pthread_mutex_lock(&d->solar_mutex);
 	json_object_set_new(s, "solar_control", d->solar_json ? json_loads(d->solar_json, 0, NULL) :
