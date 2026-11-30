@@ -612,6 +612,26 @@ function renderSolar() {
 		}
 		html += '</div>';
 	}
+	const soc = S.battery_soc;
+	if (soc) {
+		html += '<div class="card"><h3>Battery state of charge ' + pill(soc.mode, "") + '</h3>';
+		if (soc.soc === undefined) html += '<p class="muted">no estimate yet (no rows in batstats)</p>';
+		else {
+			const age = soc.updated ? (Date.now() - Date.parse(soc.updated))/1000 : null;
+			html += kv([["state of charge", H(num(soc.soc, "%", 1) + " ± " + num(soc.soc_sd, "%", 1))],
+				["stored", H(num(soc.kwh_left, "kWh", 1) + ", " + num(soc.kwh_to_full, "kWh", 1) + " to full")],
+				["battery", H(num(soc.voltage, "V", 2) + ", " + num(soc.current, "A", 1) + ", " +
+					num(soc.power, "W", 0) + " (+ discharging)")],
+				["last full charge", soc.last_full ? new Date(soc.last_full).toLocaleString() : "never"],
+				["capacity", H(num(soc.cap_kwh, "kWh", 1) + ", " + num(soc.cap_ah, "Ah", 0) +
+					", state of health " + num(soc.soh, "%", 1))],
+				["learned", H(num(soc.r0, "mΩ", 3) + ", charge factor " + esc(String(soc.eta_chg)) +
+					", drain " + num(soc.i_drain, "A", 2) + ", " + soc.n_learn + " calibrations")],
+				["last row", H(age === null ? "–" : ago(Math.round(age)) +
+					(age > 120 ? " " + pill("old", "warn") : ""))]]);
+		}
+		html += '</div>';
+	}
 	$("solar_g").innerHTML = html;
 }
 

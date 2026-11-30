@@ -899,6 +899,45 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* the state of charge estimator (batsoc.c, a port of batsoc.php and
+ * batstat_program.php): "follow" reads the rows others add to batstats,
+ * "log" adds them itself (as command_from_db did) */
+static int parse_battery_soc(config_t *c, json_t *j) {
+	const char *mode = "off";
+	int bat = 0;
+
+	c->soc_mode = SOC_MODE_OFF;
+	c->soc_interval = 10;
+	c->soc_nominal_ah = 3140;
+	c->soc_base = "batsoc";
+	c->soc_node = "batsoc";
+	c->soc_device_name = "Thuisbatterij";
+	c->soc_expire = 300;
+	if (!j) return 0;
+	if (unpack(j, "battery_soc", "{s?: s, s?: i, s?: F, s?: s, s?: s, s?: s, s?: i}",
+				"mode", &mode, "interval", &c->soc_interval,
+				"nominal_ah", &c->soc_nominal_ah, "base", &c->soc_base,
+				"node", &c->soc_node, "device_name", &c->soc_device_name,
+				"expire", &c->soc_expire)) return -1;
+	if (!strcmp(mode, "off")) c->soc_mode = SOC_MODE_OFF;
+	else if (!strcmp(mode, "follow")) c->soc_mode = SOC_MODE_FOLLOW;
+	else if (!strcmp(mode, "log")) c->soc_mode = SOC_MODE_LOG;
+	else return fail("battery_soc", "mode must be \"off\", \"follow\" or \"log\"");
+	if (c->soc_interval < 1 || c->soc_interval > 3600)
+		return fail("battery_soc", "interval must be between 1 and 3600 (s)");
+	if (c->soc_nominal_ah <= 0)
+		return fail("battery_soc", "nominal_ah must be above 0 (Ah)");
+	if (c->soc_expire < 10)
+		return fail("battery_soc", "expire must be at least 10 (s)");
+	if (!*c->soc_base || strpbrk(c->soc_base, "#+") || !*c->soc_node || strpbrk(c->soc_node, "#+/"))
+		return fail("battery_soc", "base and node must be MQTT topic levels");
+	if (c->soc_mode != SOC_MODE_LOG) return 0;
+	for (int i = 0; i < c->no_inverters; i++)
+		if (c->inverters[i].mangrid && !strcmp(c->inverters[i].mangrid, "battery")) bat = 1;
+	if (!bat) return fail("battery_soc", "\"log\" needs an inverter with \"mangrid\": \"battery\"");
+	return 0;
+}
+
 static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 	const char *id, *right, *password;
 	json_t *v;
@@ -991,7 +1030,7 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL;
+	       *plan = NULL, *soc = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1039,7 +1078,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1051,7 +1090,8 @@ int config_load(config_t *c, const char *path) {
 				"fans", &dummy, "heat_price", &heat_price,
 				"http", &http, "floor_maintenance", &maint,
 				"fuses", &fuses, "solar_control", &solar,
-				"battery_control", &battery, "battery_plan", &plan)) return -1;
+				"battery_control", &battery, "battery_plan", &plan,
+				"battery_soc", &soc)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -1106,7 +1146,8 @@ int config_load(config_t *c, const char *path) {
 	if (parse_heat_price(c, heat_price)) return -1;
 
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
-			parse_battery_control(c, battery) || parse_battery_plan(c, plan)) return -1;
+			parse_battery_control(c, battery) || parse_battery_plan(c, plan) ||
+			parse_battery_soc(c, soc)) return -1;
 
 	return 0;
 }

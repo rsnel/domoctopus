@@ -145,6 +145,10 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
 - battery plan (dry run): the command in the database, the plan, the
   range the fuses allow, the state of the battery, why, and what
   command_from_db published (agrees or differs)
+- battery state of charge (batsoc): state of charge and its
+  uncertainty, energy stored and to full, last full charge, the learned
+  capacity, state of health, resistance, and the age of the last row
+- the grid tile says when the data comes from P1 (energy meter gone)
 - the battery inverter cluster (with "canbus" at the si60): power
   reference (marked as a leftover in energy saving or off the grid),
   state, phase, the frequency and voltage setpoints of the master, the
@@ -389,12 +393,15 @@ Battery plan from the database ("battery_plan", batplan.c)
 The start of a replacement of the script command_from_db, for now only
 as a dry run: domoctopus decides what the cluster should do, publishes
 it and shows it on the status page, and writes nothing. It runs on
-every datagram of the energy meter (about once a second); the commands
-are read from the database every refresh (30) s, with the query of
-readcommand.sh (each row of the table commands runs until the start of
-the row that has it as prev_command_id; no row: IDLE; more than one
-row: not a command, so IDLE). When the database can't be reached the
-rows already read are used as long as they cover the present time.
+every datagram of the energy meter (or P1 when the energy meter is gone,
+about once a second, and on the interval of mangrid when there is no
+grid data at all: then IDLE); the commands are read from the database
+with the query of readcommand.sh (each row of the table commands runs
+until the start of the row that has it as prev_command_id; no row: IDLE;
+more than one row: not a command, so IDLE) every refresh (30) s, at the
+start of every quarter and when a row ends, so a change of command is
+seen within a second. When the database can't be reached the rows
+already read are used as long as they cover the present time.
 
 First the rules of the script:
 
@@ -406,14 +413,15 @@ First the rules of the script:
   NOCHRG     ZERO, but IDLE when the estimate is <= 0 (would charge)
   NODISC     ZERO, but IDLE when the estimate is >= 0 (would discharge)
 
-an unknown command, no energy meter (5 s), or no data of the battery
+an unknown command, no grid data (energy meter 5 s, P1 15 s), or no data of the battery
 inverter (60 s) give IDLE; IDLE also when the plan would discharge with
 the state of charge <= soc_min (11 %) or the battery voltage <= vbat_min
 (44.8 V). The label is the one the script publishes on si60h/command
 ("CHARGE", "NODISC (ZERO)", "NOCHRG (IDLE)", ...). Two differences: the
 script writes 40149 := the estimate (or 9000) when the battery protection
 makes it IDLE (harmless, 40805 On), the plan says 0; and the script uses
-P1, domoctopus the SMA energy meter (faster, the fuse model uses it too).
+P1, domoctopus the SMA energy meter (faster, the fuse model uses it too)
+with P1 as fallback.
 
 Then the fuses (the overcurrent protection). The cluster spreads its
 power evenly over the phases, so with S the total AC power of the
@@ -421,15 +429,15 @@ cluster (+ delivering) phase k carries
 
   g_k = other_k - S/3,  other_k = grid_k + battery_k (loads - solar)
 
-and that must stay within +/- the active power the fuse allows,
+and that must stay within +/- the power the fuse allows,
 
-  P_k = sqrt((V_k allowed_k)^2 - Q_k^2)
+  P_k = V_k allowed_k
 
 with allowed_k from the fuse model (fuse_max_current, margin 0.8 of the
 trip heat, horizon 300 s, as solar_control: a cold fuse allows more than
-25 A for 5 minutes, a warm one less) and Q_k the reactive power of the
-phase from the energy meter (the same formula as the old commented-out
-part of the script, there with a fixed 25 A). That gives a range
+25 A for 5 minutes, a warm one less). The reactive power is left out (P1
+doesn't measure it): at cos phi 0.95 that is a few % too much, within the
+margin. That gives a range
 lo <= S <= hi; a plan outside it (IDLE counts as 0, ZERO as its
 estimate) becomes Setpoint at the nearest end. So CHARGE with a big
 load on one phase charges less (or even discharges), DISCHARGE with
@@ -459,6 +467,46 @@ still agrees). A change of label, plan, fuse or conflict is logged
 writing (mode "on" is refused), the row in batstats and
 batstat_program.php, the limits of the solar inverters at negative
 prices (solar_control does that).
+
+The energy meter and P1
+-----------------------
+
+The grid per phase (power, current, voltage) and the currents that heat
+the fuse model come from the SMA energy meter. When no datagram came for
+5 s, every complete P1 telegram takes over (a warning in the log, and
+back when the energy meter returns): solar control, the battery plan,
+the mangrid summary and the status page keep working (grid_source in
+the status JSON: "emeter", "p1" or "none"). P1 gives the current in whole
+A, so the fuse model gets the larger of that and P/U; P1 counts for 15 s
+(a DSMR 4 meter sends every 10 s).
+
+State of charge of the battery ("battery_soc", batsoc.c)
+---------------------------------------------------------
+
+A port of batsoc.php, batstat_program.php and batsoc_mqtt.php: the same
+estimator (bit for bit, test_batsoc against output of batsoc.php), on
+the same tables with the same names (batstate: the running state,
+batconsts: the constants, stored values win over the defaults), so the
+PHP version can take over again at any moment, and running both does no
+harm (they compute the same, the second finds no new rows). Every
+interval (10) s, in a thread of its own:
+
+  1. "log" only: a row in batstats as command_from_db added it
+     (timestamp, operstat, voltage, current, the command and setpoint of
+     the battery plan, Ah in and out), from the battery inverter, not
+     when its data is older than 60 s
+  2. the rows of batstats after the last one seen (batstate ts), in
+     batches of 5000, through the estimator; state and constants stored
+  3. the values on <base>/state (batsoc/state) for Home Assistant
+
+"follow" leaves adding the rows to another program (command_from_db as
+it is now; there the call of batstat_program.php can go). The sensors in
+Home Assistant keep their unique_ids (batsoc_soc, batsoc_kwh_left, ...)
+and the device (node "batsoc"), so history and dashboards stay; the
+availability is now domoctopus/status (the last will of domoctopus)
+instead of batsoc/status, and expire_after (300 s) still makes them
+unavailable without rows. A full charge, a calibration and a counter
+reset are logged; with "Battery debug" every round.
 
 Model of the main circuit breakers (fuse.c, fuse_sim)
 ----------------------------------------------------

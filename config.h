@@ -246,6 +246,7 @@ typedef struct inverter_config_s {
 
 typedef enum { SOLAR_MODE_OFF, SOLAR_MODE_DRY_RUN, SOLAR_MODE_ON } solar_mode_t;
 typedef enum { PLAN_MODE_OFF, PLAN_MODE_DRY_RUN } plan_mode_t;
+typedef enum { SOC_MODE_OFF, SOC_MODE_FOLLOW, SOC_MODE_LOG } soc_mode_t;
 
 typedef struct config_s {
 	json_t *root;			/* all strings point into this */
@@ -347,6 +348,16 @@ typedef struct config_s {
 	double plan_horizon;		/* s ahead for the fuse */
 	int plan_refresh;		/* s, read the commands again */
 	const char *plan_compare_topic;	/* the script's si60h/command, or NULL */
+
+	/* battery_soc: the state of charge estimator (batsoc.c) on the rows
+	 * of batstats; follow: rows from others, log: domoctopus adds them */
+	soc_mode_t soc_mode;
+	int soc_interval;		/* s, add a row / look for new rows */
+	double soc_nominal_ah;		/* Ah, for the state of health */
+	const char *soc_base;		/* topic prefix of the state */
+	const char *soc_node;		/* device id in Home Assistant */
+	const char *soc_device_name;
+	int soc_expire;			/* s without update: unavailable */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

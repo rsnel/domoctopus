@@ -105,6 +105,9 @@ static void test_good(const char *path) {
 			c.plan_vbat_min == 44.8 && c.plan_bias == 20 && c.plan_margin == 0.8 &&
 			c.plan_horizon == 300 && c.plan_refresh == 30 && c.plan_compare_topic &&
 			!strcmp(c.plan_compare_topic, "si60h/command"), "battery_plan");
+	CHECK(c.soc_mode == SOC_MODE_FOLLOW && c.soc_interval == 10 && c.soc_nominal_ah == 3140 &&
+			!strcmp(c.soc_base, "batsoc") && !strcmp(c.soc_node, "batsoc") &&
+			!strcmp(c.soc_device_name, "Thuisbatterij") && c.soc_expire == 300, "battery_soc");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
 	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
@@ -217,6 +220,10 @@ static void test_broken(void) {
 			"battery_plan: max_power must be between 0 and the limit");
 	broken("plan refresh", "\"refresh\": 30", "\"refresh\": 1",
 			"battery_plan: refresh must be between 5 and 900 (s)");
+	broken("soc mode", "\"mode\": \"follow\"", "\"mode\": \"replay\"",
+			"battery_soc: mode must be \"off\", \"follow\" or \"log\"");
+	broken("soc node", "\"node\": \"batsoc\"", "\"node\": \"bat/soc\"",
+			"battery_soc: base and node must be MQTT topic levels");
 	broken("fuse rated", "\"rated\": 25", "\"rated\": 0",
 			"fuses: rated must be between 1 and 200 (A)");
 	broken("rated_power", "\"canbus\": \"canbus\" }", "\"canbus\": \"canbus\", \"rated_power\": 5 }",

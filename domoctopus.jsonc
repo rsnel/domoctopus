@@ -108,6 +108,17 @@
 		"bias": 20, "margin": 0.8, "horizon": 300, "refresh": 30,
 		"compare_topic": "si60h/command" },
 
+	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
+	// the same tables batstate and batconsts, so the PHP can take over
+	// again at any moment): every interval s the new rows of batstats
+	// go through it and the result goes to Home Assistant (sensors of the
+	// device node, the state on <base>/state); "follow": another program
+	// adds the rows (command_from_db, then drop batstat_program.php
+	// there), "log": domoctopus adds them itself, from the battery
+	// inverter and the battery plan; nominal_ah: for the state of health
+	"battery_soc": { "mode": "follow", "interval": 10, "nominal_ah": 3140,
+		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300 },
+
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {

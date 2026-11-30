@@ -51,6 +51,7 @@
 #include "fuse.h"
 #include "solar.h"
 #include "batplan.h"
+#include "batsoc.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -638,6 +639,12 @@ typedef struct data_s {
 	char *plan_json;
 	char plan_script[64];
 	time_t plan_script_when;	/* monotonic, 0: never */
+	char plan_command[16];		/* what the plan does (IDLE, CHARGE, ...), "": none */
+	double plan_setpoint;		/* W, what the plan asks (ZERO: the estimate) */
+
+	/* battery_soc: the last values for Home Assistant as JSON (batsoc
+	 * thread writes, http thread reads; under solar_mutex) */
+	char *soc_json;
 
 	/* battery_control: the mode and setpoint of the cluster from the
 	 * select and the slider in HA; protected by bc_mutex (the MQTT
@@ -2386,6 +2393,8 @@ typedef struct sensor_topic_s {
 } sensor_topic_t;
 
 static void on_plan_compare(data_t *d, const struct mosquitto_message *msg, void *priv);
+static void on_soc_state(data_t *d, const struct mosquitto_message *msg, void *priv);
+static void on_soc_init(data_t *d, void *priv);
 
 static void add_config_topics(data_t *d) {
 	config_t *c = &d->cfg;
@@ -2456,6 +2465,13 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, BC_SETPOINT_STATE, NULL, on_battery_setpoint_state, NULL, NULL, 1);
 		add_topic(d, BC_MODE_COMMAND, NULL, NULL, on_battery_mode_command, on_battery_init, 0);
 		add_topic(d, BC_SETPOINT_COMMAND, NULL, on_battery_setpoint_command, NULL, NULL, 0);
+	}
+
+	// the state of charge: discovery for Home Assistant on (re)connect
+	if (d->cfg.soc_mode != SOC_MODE_OFF) {
+		static char topic[256];
+		snprintf(topic, sizeof(topic), "%s/state", d->cfg.soc_base);
+		add_topic(d, topic, NULL, NULL, on_soc_state, on_soc_init, 0);
 	}
 
 	// what command_from_db decided, next to the battery plan
@@ -4693,6 +4709,8 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_lock(&d->solar_mutex);
 	free(d->plan_json);
 	d->plan_json = text;
+	snprintf(d->plan_command, sizeof(d->plan_command), "%s", bp_command_name(o.effective));
+	d->plan_setpoint = o.setpoint;
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
@@ -4740,8 +4758,8 @@ void mangrid_manage(data_t *d, int reason) {
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
 	// on new grid data (about every second), and on the interval when
 	// there is none (then the plan says IDLE)
-	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery && (reason & MANGRID_EMETER || !reason))
-		plan_manage(d);
+	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery &&
+			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) plan_manage(d);
 	if (d->cfg.battery_control && d->battery) bc_keepalive(d);
 
 	// the power summary as before: on the interval and on overcurrent,
@@ -4841,6 +4859,336 @@ start:
  * are now reached through the persistent connections of the modbus_io
  * threads (one per inverter, see below) and mangrid doesn't depend on
  * modbus being available anymore */
+/* ---- the state of charge of the battery (batsoc.c) ----------------
+ *
+ * What batstat_program.php did, in its own thread: every interval s the
+ * rows of batstats after the last one seen (batstate ts) go through the
+ * estimator, state and constants are kept in batstate and batconsts (the
+ * same tables and names as batsoc.php), the values go to Home Assistant
+ * (batsoc_mqtt.php). With "log" the row is added first, as command_from_db
+ * did. */
+#define SOC_BATCH		5000	/* rows per query */
+#define SOC_BATTERY_FRESH	60	/* s, data of the battery inverter for a row */
+
+typedef struct soc_kv_s {
+	char name[40];
+	unsigned long length;
+	double value;
+	my_bool null[2];
+	void *target;			/* bs_consts_t or bs_state_t */
+	int consts;
+} soc_kv_t;
+
+static void soc_kv_row(void *priv) {
+	soc_kv_t *r = priv;
+	size_t len = r->length < sizeof(r->name) ? r->length : sizeof(r->name) - 1;
+
+	if (r->null[0] || r->null[1]) return;
+	r->name[len] = '\0';
+	if (r->consts) bs_consts_set(r->target, r->name, r->value);
+	else bs_state_set(r->target, r->name, r->value);
+}
+
+/* the stored values override the defaults, as in batsoc_replay() */
+static int soc_load(data_t *d, const char *query, void *target, int consts) {
+	soc_kv_t r = { .target = target, .consts = consts };
+	MYSQL_BIND result[2] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.name, .buffer_length = sizeof(r.name),
+			.length = &r.length, .is_null = &r.null[0] },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.value, .is_null = &r.null[1] },
+	};
+
+	MYSQL_BIND none[1] = { { .buffer_type = MYSQL_TYPE_LONG } };	// no parameters
+
+	return do_mysql_query_rows(d, result, query, none, soc_kv_row, &r);
+}
+
+typedef struct soc_save_s {
+	int n;
+	char names[96][16];
+	double values[96];
+} soc_save_t;
+
+static void soc_save_add(const char *name, double value, void *priv) {
+	soc_save_t *s = priv;
+	if (s->n == 96) return;
+	snprintf(s->names[s->n], sizeof(s->names[s->n]), "%s", name);
+	s->values[s->n++] = value;
+}
+
+/* REPLACE INTO table (prefix_name, prefix_value) VALUES (?,?),... */
+static int soc_save(data_t *d, const char *table, const char *prefix, soc_save_t *s) {
+	char query[2048];
+	MYSQL_BIND param[2*96];
+	unsigned long len[96];
+	int n;
+
+	n = snprintf(query, sizeof(query), "REPLACE INTO %s (%s_name, %s_value) VALUES ",
+			table, prefix, prefix);
+	for (int k = 0; k < s->n && n < (int)sizeof(query); k++)
+		n += snprintf(query + n, sizeof(query) - n, "%s(?,?)", k ? "," : "");
+	if (n >= (int)sizeof(query)) return -1;
+	memset(param, 0, sizeof(param));
+	for (int k = 0; k < s->n; k++) {
+		len[k] = strlen(s->names[k]);
+		param[2*k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_STRING, .buffer = s->names[k],
+			.buffer_length = len[k], .length = &len[k] };
+		param[2*k + 1] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &s->values[k] };
+	}
+	return do_mysql_query(d, NULL, query, param) < 0 ? -1 : 0;
+}
+
+typedef struct soc_rows_s {
+	bs_state_t *st;
+	bs_consts_t *c;
+	double v[5];
+	my_bool null[5];
+	int n, flags;
+	bs_output_t out;
+} soc_rows_t;
+
+static void soc_row(void *priv) {
+	soc_rows_t *r = priv;
+	bs_row_t row = { .ts = r->v[0], .v = r->v[1], .i = r->v[2], .ahin = r->v[3], .ahout = r->v[4] };
+
+	r->n++;
+	for (int k = 0; k < 5; k++) if (r->null[k]) return;
+	bs_step(r->st, r->c, &row, &r->out);
+	r->flags |= r->out.flags;
+}
+
+/* the row command_from_db added to batstats; 0: added, 1: no fresh data
+ * of the battery inverter, -1: database */
+static int soc_log_row(data_t *d) {
+	inverter_t *b = d->battery;
+	long long ts = time(NULL), parameter;
+	int operstat, fresh;
+	double v, i, ahin, ahout;
+	char command[16];
+	unsigned long command_len;
+
+	pthread_mutex_lock(&b->mutex);
+	fresh = b->data_when && monotonic_d() - b->data_when < SOC_BATTERY_FRESH;
+	operstat = b->operation_opstt;
+	v = b->battery_voltage;
+	i = b->battery_current;
+	ahin = b->battery_chrg_in;
+	ahout = b->battery_chrg_out;
+	pthread_mutex_unlock(&b->mutex);
+	if (!fresh) return 1;
+
+	pthread_mutex_lock(&d->solar_mutex);
+	snprintf(command, sizeof(command), "%s", d->plan_command[0] ? d->plan_command : "IDLE");
+	parameter = d->plan_command[0] ? llround(d->plan_setpoint) : 0;
+	pthread_mutex_unlock(&d->solar_mutex);
+	command_len = strlen(command);
+
+	MYSQL_BIND param[8] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &ts },
+		{ .buffer_type = MYSQL_TYPE_LONG, .buffer = &operstat },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &v },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &i },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = command, .buffer_length = command_len,
+			.length = &command_len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &parameter },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &ahin },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &ahout },
+	};
+	return do_mysql_query(d, NULL, "INSERT INTO batstats ( batstat_timestamp, batstat_operstat, "
+			"batstat_voltage, batstat_current, batstat_command, batstat_parameter, "
+			"batstat_ahin, batstat_ahout ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ? )", param) < 0 ? -1 : 0;
+}
+
+static json_t *soc_time_json(double t) {
+	char buf[32];
+	time_t tt = t;
+	struct tm tm;
+
+	if (t <= 0) return json_null();
+	gmtime_r(&tt, &tm);
+	strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
+	return json_string(buf);
+}
+
+/* the sensors: key in the state message, name, unit, device class, state
+ * class, display precision (-1: none), icon, diagnostic (as batsoc_mqtt.php) */
+static const struct {
+	const char *key, *name, *unit, *class, *sc;
+	int prec;
+	const char *icon;
+	int diag;
+} soc_sensors[] = {
+	{ "soc", "State of charge", "%", "battery", "measurement", 1, NULL, 0 },
+	{ "soc_sd", "State of charge uncertainty", "%", NULL, "measurement", 1, "mdi:plus-minus-variant", 0 },
+	{ "kwh_left", "Stored energy", "kWh", "energy_storage", "measurement", 2, NULL, 0 },
+	{ "kwh_to_full", "Energy to full", "kWh", "energy_storage", "measurement", 2, NULL, 0 },
+	{ "ah_left", "Stored charge", "Ah", NULL, "measurement", 0, "mdi:battery-charging", 0 },
+	{ "voltage", "Voltage", "V", "voltage", "measurement", 2, NULL, 0 },
+	{ "current", "Current", "A", "current", "measurement", 1, NULL, 0 },
+	{ "power", "Power", "W", "power", "measurement", 0, NULL, 0 },
+	{ "last_full", "Last full charge", NULL, "timestamp", NULL, -1, "mdi:battery-check", 0 },
+	{ "cap_kwh", "Usable capacity", "kWh", "energy_storage", "measurement", 1, NULL, 1 },
+	{ "cap_ah", "Usable capacity (Ah)", "Ah", NULL, "measurement", 0, "mdi:battery-high", 1 },
+	{ "soh", "State of health", "%", NULL, "measurement", 1, "mdi:heart-pulse", 1 },
+	{ "r0", "Internal resistance", "m\u03a9", NULL, "measurement", 3, "mdi:omega", 1 },
+	{ "eta_chg", "Charge counter factor", NULL, NULL, "measurement", 4, "mdi:counter", 1 },
+	{ "i_drain", "Standing drain", "A", "current", "measurement", 2, NULL, 1 },
+	{ "hysteresis", "Hysteresis state", NULL, NULL, "measurement", 2, "mdi:swap-vertical", 1 },
+	{ "polarisation", "Polarisation voltage", "V", "voltage", "measurement", 3, NULL, 1 },
+	{ "rest_min", "Resting for", "min", "duration", "measurement", 0, NULL, 1 },
+	{ "n_learn", "Calibrations", NULL, NULL, "total_increasing", -1, "mdi:tune", 1 },
+	{ "updated", "Last data", NULL, "timestamp", NULL, -1, NULL, 1 },
+};
+
+/* Home Assistant discovery, the same unique_ids as batsoc_mqtt.php (the
+ * entities stay), availability now from domoctopus itself */
+static void on_soc_init(data_t *d, void *priv) {
+	config_t *c = &d->cfg;
+	char topic[256], uid[128], eid[160], state[192], tmpl[96];
+	json_t *device = json_pack("{s: [s], s: s, s: s, s: s}", "identifiers", c->soc_node,
+			"name", c->soc_device_name, "manufacturer", "domoctopus (batsoc)",
+			"model", "LiFePO4 16s state of charge estimator");
+
+	if (!device) return;
+	snprintf(state, sizeof(state), "%s/state", c->soc_base);
+	for (size_t k = 0; k < sizeof(soc_sensors)/sizeof(soc_sensors[0]); k++) {
+		json_t *conf;
+
+		snprintf(uid, sizeof(uid), "%s_%s", c->soc_node, soc_sensors[k].key);
+		snprintf(eid, sizeof(eid), "sensor.%s_%s", c->soc_node, soc_sensors[k].key);
+		snprintf(tmpl, sizeof(tmpl), "{{ value_json.%s }}", soc_sensors[k].key);
+		conf = json_pack("{s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: O}",
+				"name", soc_sensors[k].name, "unique_id", uid, "default_entity_id", eid,
+				"state_topic", state, "value_template", tmpl,
+				"availability_topic", "domoctopus/status",
+				"expire_after", c->soc_expire, "device", device);
+		if (!conf) continue;
+		if (soc_sensors[k].unit) json_object_set_new(conf, "unit_of_measurement",
+				json_string(soc_sensors[k].unit));
+		if (soc_sensors[k].class) json_object_set_new(conf, "device_class",
+				json_string(soc_sensors[k].class));
+		if (soc_sensors[k].sc) json_object_set_new(conf, "state_class",
+				json_string(soc_sensors[k].sc));
+		if (soc_sensors[k].prec >= 0) json_object_set_new(conf, "suggested_display_precision",
+				json_integer(soc_sensors[k].prec));
+		if (soc_sensors[k].icon) json_object_set_new(conf, "icon", json_string(soc_sensors[k].icon));
+		if (soc_sensors[k].diag) json_object_set_new(conf, "entity_category", json_string("diagnostic"));
+		snprintf(topic, sizeof(topic), "homeassistant/sensor/%s/%s/config", c->soc_node,
+				soc_sensors[k].key);
+		mq_publishj(d->m, topic, "o", conf);
+	}
+	json_decref(device);
+}
+
+/* our own retained state comes back: nothing to do */
+static void on_soc_state(data_t *d, const struct mosquitto_message *msg, void *priv) {
+}
+
+static json_t *soc_values_json(const bs_values_t *v) {
+	return json_pack("{s: f, s: f, s: f, s: f, s: f, s: f, s: f, s: f, s: o, s: f, s: f, s: f, "
+			"s: f, s: f, s: f, s: f, s: f, s: f, s: I, s: o}",
+			"soc", v->soc, "soc_sd", v->soc_sd, "kwh_left", v->kwh_left,
+			"kwh_to_full", v->kwh_to_full, "ah_left", v->ah_left, "voltage", v->voltage,
+			"current", v->current, "power", v->power, "last_full", soc_time_json(v->last_full),
+			"cap_kwh", v->cap_kwh, "cap_ah", v->cap_ah, "soh", v->soh, "r0", v->r0,
+			"eta_chg", v->eta_chg, "i_drain", v->i_drain, "hysteresis", v->hysteresis,
+			"polarisation", v->polarisation, "rest_min", v->rest_min,
+			"n_learn", (json_int_t)v->n_learn, "updated", soc_time_json(v->updated));
+}
+
+/* one round: add a row (log), feed the new rows, store, publish */
+static void soc_tick(data_t *d) {
+	config_t *c = &d->cfg;
+	static bs_consts_t consts;
+	static bs_state_t st;
+	static int warned_log, warned_db;
+	soc_rows_t r = { .st = &st, .c = &consts };
+	MYSQL_BIND result[5];
+	double from;
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &from } };
+	soc_save_t save;
+	bs_values_t v;
+	int total = 0, ret;
+	char flags[96], topic[256];
+
+	if (c->soc_mode == SOC_MODE_LOG) {
+		ret = soc_log_row(d);
+		if (ret == 1 && !warned_log) WARNING("battery soc: no fresh data of the battery "
+				"inverter, no row for batstats");
+		warned_log = ret == 1;
+	}
+
+	// as batsoc_replay(): stored values override the defaults, read every
+	// time, so the PHP version can share the tables
+	bs_consts_default(&consts);
+	bs_state_new(&st);
+	if (soc_load(d, "SELECT batconst_name, batconst_value FROM batconsts", &consts, 1) ||
+			soc_load(d, "SELECT batstate_name, batstate_value FROM batstate", &st, 0)) {
+		if (!warned_db) WARNING("battery soc: unable to read batconsts/batstate");
+		warned_db = 1;
+		return;
+	}
+
+	for (int k = 0; k < 5; k++) result[k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE,
+		.buffer = &r.v[k], .is_null = &r.null[k] };
+	do {
+		r.n = 0;
+		from = st.ts;
+		if (do_mysql_query_rows(d, result, "SELECT batstat_timestamp, batstat_voltage, "
+					"batstat_current, batstat_ahin, batstat_ahout FROM batstats "
+					"WHERE batstat_timestamp > ? ORDER BY batstat_id LIMIT 5000",
+					param, soc_row, &r)) {
+			if (!warned_db) WARNING("battery soc: unable to read batstats");
+			warned_db = 1;
+			break;
+		}
+		total += r.n;
+	} while (r.n == SOC_BATCH && st.ts > from && keep_running);
+
+	if (total) {
+		save.n = 0;
+		bs_consts_foreach(&consts, soc_save_add, &save);
+		ret = soc_save(d, "batconsts", "batconst", &save);
+		save.n = 0;
+		bs_state_foreach(&st, soc_save_add, &save);
+		if (ret || soc_save(d, "batstate", "batstate", &save)) {
+			if (!warned_db) WARNING("battery soc: unable to store batconsts/batstate");
+			warned_db = 1;
+			return;
+		}
+		warned_db = 0;
+		bs_flags(r.flags, flags, sizeof(flags));
+		SUBVERBOSE(LOG_BATTERY, "soc: %d rows, %.2f %% (sd %.2f %%), %.1f Ah%s%s", total,
+				r.out.soc, r.out.soc_sd, r.out.ah, flags[0] ? ", " : "", flags);
+		if (r.flags & (BS_FULL|BS_LEARN|BS_COUNTER))
+			VERBOSE("battery soc: %s, %.2f %%, capacity %.1f Ah", flags, r.out.soc, r.out.cap_ah);
+	}
+
+	// batsoc_mqtt_publish(): the state, also without new rows
+	if (!st.init) return;
+	bs_values(&st, &consts, c->soc_nominal_ah, &v);
+	json_t *j = soc_values_json(&v);
+	if (!j) return;
+	char *text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(12));
+	snprintf(topic, sizeof(topic), "%s/state", c->soc_base);
+	mq_publishj(d->m, topic, "o", j);
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->soc_json);
+	d->soc_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
+void *soc_thread(void *priv) {
+	data_t *d = priv;
+
+	verbose_set_thread_name("batsoc");
+	while (keep_running) {
+		soc_tick(d);
+		if (interruptible_sleep(1000*d->cfg.soc_interval)) break;
+	}
+	return NULL;
+}
+
 void *mangrid_thread(void *priv) {
 	data_t *d = priv;
 
@@ -6810,6 +7158,17 @@ static json_t *status_json(data_t *d) {
 		pthread_mutex_unlock(&d->solar_mutex);
 	}
 
+	if (c->soc_mode != SOC_MODE_OFF) {
+		pthread_mutex_lock(&d->solar_mutex);
+		json_t *soc = d->soc_json ? json_loads(d->soc_json, 0, NULL) : json_object();
+		pthread_mutex_unlock(&d->solar_mutex);
+		if (soc) {
+			json_object_set_new(soc, "mode", json_string(c->soc_mode == SOC_MODE_LOG ?
+						"log" : "follow"));
+			json_object_set_new(s, "battery_soc", soc);
+		}
+	}
+
 	if (c->battery_control && d->battery) {
 		pthread_mutex_lock(&d->bc_mutex);
 		json_object_set_new(s, "battery_control", json_pack("{s: s, s: o, s: s, s: i, s: i}",
@@ -7101,6 +7460,7 @@ int main(int argc, char *argv[]) {
 	pthread_t mysql;
 	pthread_t emeter;
 	pthread_t mangrid; //, hitachi;
+	pthread_t soc;
 	pthread_t *inverter_threads, *modbus_io;
 	const char *config_path = CONFIG_DEFAULT_PATH;
 	int check_only = 0;
@@ -7274,6 +7634,9 @@ int main(int argc, char *argv[]) {
 
 	pthread_create(&mysql, NULL, &mysql_thread, &data);
 
+	if (data.cfg.soc_mode != SOC_MODE_OFF)
+		pthread_create(&soc, NULL, &soc_thread, &data);
+
 	for (int i = 0; i < data.no_inverters; i++) {
 		pthread_create(&inverter_threads[i], NULL, inverter_thread, &data.inverters[i]);
 		if (data.inverters[i].io.host)
@@ -7325,6 +7688,10 @@ int main(int argc, char *argv[]) {
 	VERBOSE("arduino thread exited");
 
 	VERBOSE("waiting on mysql thread");
+	if (data.cfg.soc_mode != SOC_MODE_OFF) {
+		VERBOSE("waiting on batsoc thread");
+		pthread_join(soc, NULL);
+	}
 	pthread_join(mysql, NULL);
 	VERBOSE("mysql thread exited");
 
