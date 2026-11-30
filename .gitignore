@@ -13,3 +13,4 @@ test_fuse
 fuse_sim
 test_solar
 test_batplan
+test_batsoc
