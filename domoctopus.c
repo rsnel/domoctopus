@@ -4625,6 +4625,10 @@ static void solar_manage(data_t *d) {
 #define DAYPLAN_GAP		10	/* s, a longer gap in the measurement counts this long */
 #define DAYPLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
 #define DAYPLAN_AIRCO_FRESH	120	/* s, the state of a Faikin */
+#define DAYPLAN_GAS_MAX		16	/* gas days */
+#define DAYPLAN_KWH_PER_M3	9.7694	/* upper calorific value, as the heat price */
+#define DAYPLAN_HP_KWH		0.25	/* the heat pump at 1 kW for a quarter, to price it */
+#define DAYPLAN_HEAT_LOAD	0.5	/* the load of the indoor units for the COP */
 
 static struct {
 	/* the net load per quarter, by quarter number modulo DAYPLAN_HIST */
@@ -4635,8 +4639,8 @@ static struct {
 	/* the quarter being measured */
 	long long acc_start;
 	double acc_kwh, acc_s, acc_last;
-	double hp_wh_start;		/* Wh counter of the heat pump at its start */
-	int hp_wh_valid;
+	double cnt_start[3];		/* the counters at its start (dayplan_counters) */
+	int cnt_valid[3];
 	/* the prices from the start of the quarter of fetched_t */
 	int n;
 	long long start[DAYPLAN_MAX];
@@ -4654,7 +4658,21 @@ static struct {
 	long long cmd_start;		/* 0: none */
 	int cmd;
 	double cmd_e;
-	int warned_store, warned_net, warned_hist, warned_soc, warned_prices;
+	/* the gas price per gas day, EUR/m3 */
+	int gn;
+	long long gstart[DAYPLAN_GAS_MAX];
+	double gas[DAYPLAN_GAS_MAX];
+	char gvalid[DAYPLAN_GAS_MAX];
+	/* heat pump or gas per quarter of the plan: 1 heat pump, 0 gas, -1
+	 * unknown; what a kWh of electricity costs at the margin (EUR/kWh,
+	 * the battery included), a kWh of heat from gas */
+	signed char heat[DAYPLAN_MAX];
+	double eprice[DAYPLAN_MAX], gas_heat[DAYPLAN_MAX];
+	double cop, t_out;		/* of the plan, NAN: unknown */
+	/* of this quarter */
+	int cmd_heat;
+	double cmd_eprice, cmd_gas_heat;
+	int warned_store, warned_net, warned_hist, warned_soc, warned_prices, warned_gas;
 } dayplan;
 
 typedef struct dayplan_row_s {
@@ -4708,29 +4726,67 @@ static void dayplan_hist_load(data_t *d, time_t now) {
 	dayplan.hist_loaded = 1;
 }
 
-/* the energy counter (Wh) of the heat pump: every Faikin reports the
- * consumption of the whole system (the outdoor unit and all indoor
- * units), the highest fresh one counts; -1 if none */
-static double dayplan_hp_wh(data_t *d) {
+/* the counters of a quarter: what the heat pump used (kWh, the Wh of
+ * the Faikins: every Faikin reports the consumption of the whole system,
+ * the outdoor unit and all indoor units, the highest fresh one counts),
+ * the energy of the boiler for heating and for hot water (kWh, EMS-ESP
+ * nrgheat and dhw.nrg); -1 if not known */
+#define DAYPLAN_HP		0
+#define DAYPLAN_HEAT		1
+#define DAYPLAN_DHW		2
+#define DAYPLAN_COUNTERS	3
+#define DAYPLAN_BOILER_FRESH	300	/* s, boiler_data */
+
+static void dayplan_counters(data_t *d, double *v) {
 	config_t *c = &d->cfg;
 	time_t now = monotonic_s();
-	double wh = -1;
 
+	for (int k = 0; k < DAYPLAN_COUNTERS; k++) v[k] = -1;
 	pthread_mutex_lock(&d->mutex);
 	for (int i = 0; i < c->no_aircos; i++) {
-		json_t *v = json_object_get(c->aircos[i].state, "Wh");
+		json_t *w = json_object_get(c->aircos[i].state, "Wh");
 		if (!c->aircos[i].state || now - c->aircos[i].heard > DAYPLAN_AIRCO_FRESH ||
-				!json_is_number(v)) continue;
-		if (json_number_value(v) > wh) wh = json_number_value(v);
+				!json_is_number(w)) continue;
+		if (json_number_value(w)/1000 > v[DAYPLAN_HP]) v[DAYPLAN_HP] = json_number_value(w)/1000;
+	}
+	if (d->boiler_json && now - d->boiler_heard <= DAYPLAN_BOILER_FRESH) {
+		if (json_path_number(d->boiler_json, "nrgheat", &v[DAYPLAN_HEAT])) v[DAYPLAN_HEAT] = -1;
+		if (json_path_number(d->boiler_json, "dhw.nrg", &v[DAYPLAN_DHW])) v[DAYPLAN_DHW] = -1;
 	}
 	pthread_mutex_unlock(&d->mutex);
+}
 
-	return wh;
+/* the outdoor temperature: the median of the fresh outdoor sensors (as
+ * the heat price on the status page), else the highest fresh "outside"
+ * of the Faikins; NAN if nothing is known */
+static double dayplan_t_out(data_t *d) {
+	config_t *c = &d->cfg;
+	double t[16], out = NAN;
+	int n = 0;
+	time_t now = monotonic_s();
+
+	pthread_mutex_lock(&d->mutex);
+	for (int i = 0; i < c->no_outdoor && n < 16; i++)
+		if (c->outdoor[i]->valid && now - c->outdoor[i]->when <= 3600)
+			t[n++] = c->outdoor[i]->temp;
+	if (!n) for (int i = 0; i < c->no_aircos; i++) {
+		json_t *o = json_object_get(c->aircos[i].state, "outside");
+		if (!c->aircos[i].state || now - c->aircos[i].heard > DAYPLAN_AIRCO_FRESH ||
+				!json_is_number(o)) continue;
+		if (isnan(out) || json_number_value(o) > out) out = json_number_value(o);
+	}
+	pthread_mutex_unlock(&d->mutex);
+	if (!n) return out;
+	for (int i = 1; i < n; i++)
+		for (int k = i; k > 0 && t[k - 1] > t[k]; k--) {
+			double x = t[k]; t[k] = t[k - 1]; t[k - 1] = x;
+		}
+	return n%2 ? t[n/2] : (t[n/2 - 1] + t[n/2])/2;
 }
 
 /* the net load of this quarter, on every round of mangrid; a finished
- * quarter goes to the table netload, with what the heat pump used (part
- * of the net load; NULL if the counter is not known at both ends) */
+ * quarter goes to the table netload, with the counters (NULL if a
+ * counter is not known at both ends) and the outdoor temperature */
 static void dayplan_measure(data_t *d, time_t t) {
 	long long q = t - t%DAYPLAN_QUARTER;
 	double now = monotonic_d(), dt = dayplan.acc_last ? now - dayplan.acc_last : 0;
@@ -4740,34 +4796,56 @@ static void dayplan_measure(data_t *d, time_t t) {
 
 	dayplan.acc_last = now;
 	if (q != dayplan.acc_start) {
-		double wh = d->cfg.no_aircos ? dayplan_hp_wh(d) : -1;
+		double v[DAYPLAN_COUNTERS], diff[DAYPLAN_COUNTERS], t_out = dayplan_t_out(d);
+		my_bool null[DAYPLAN_COUNTERS], t_null = isnan(t_out);
+
+		dayplan_counters(d, v);
+		for (int k = 0; k < DAYPLAN_COUNTERS; k++) {
+			diff[k] = v[k] - dayplan.cnt_start[k];
+			// a counter that was reset or jumps more than a quarter can do
+			null[k] = !dayplan.cnt_valid[k] || v[k] < 0 || diff[k] < 0 || diff[k] > 20;
+		}
 		if (dayplan.acc_start && dayplan.acc_s >= DAYPLAN_COVER) {
 			double kwh = dayplan.acc_kwh*DAYPLAN_QUARTER/dayplan.acc_s;
-			double hp = (wh - dayplan.hp_wh_start)/1000;
-			my_bool hp_null = !dayplan.hp_wh_valid || wh < 0 || hp < 0 || hp > 10;
 			long long start = dayplan.acc_start;
-			MYSQL_BIND param[3] = {
+			MYSQL_BIND param[6] = {
 				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &kwh },
-				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &hp, .is_null = &hp_null },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_HP],
+					.is_null = &null[DAYPLAN_HP] },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_HEAT],
+					.is_null = &null[DAYPLAN_HEAT] },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_DHW],
+					.is_null = &null[DAYPLAN_DHW] },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_out, .is_null = &t_null },
 			};
 			dayplan_hist_put(start, kwh);
 			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
-						"netload_hp_kwh ) VALUES ( ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out ) "
+						"VALUES ( ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
 						"netload_kwh = VALUES(netload_kwh), "
-						"netload_hp_kwh = VALUES(netload_hp_kwh)", param) < 0) {
+						"netload_hp_kwh = VALUES(netload_hp_kwh), "
+						"netload_heat_kwh = VALUES(netload_heat_kwh), "
+						"netload_dhw_kwh = VALUES(netload_dhw_kwh), "
+						"netload_t_out = VALUES(netload_t_out)", param) < 0) {
 				if (!dayplan.warned_net) WARNING("day planner: unable to store "
 						"the net load in netload (see dayplan.sql)");
 				dayplan.warned_net = 1;
 			} else dayplan.warned_net = 0;
 			SUBVERBOSE(LOG_BATTERY, "dayplan: net load %.3f kWh in the quarter of %lld "
-					"(%.0f s measured)", kwh, start, dayplan.acc_s);
+					"(%.0f s measured), heat pump %.3f, boiler heating %.3f, hot "
+					"water %.3f kWh", kwh, start, dayplan.acc_s,
+					null[DAYPLAN_HP] ? NAN : diff[DAYPLAN_HP],
+					null[DAYPLAN_HEAT] ? NAN : diff[DAYPLAN_HEAT],
+					null[DAYPLAN_DHW] ? NAN : diff[DAYPLAN_DHW]);
 		}
 		dayplan.acc_start = q;
 		dayplan.acc_kwh = dayplan.acc_s = 0;
-		// the counter at the start of a quarter that is measured from its start
-		dayplan.hp_wh_start = wh;
-		dayplan.hp_wh_valid = wh >= 0 && t - q < DAYPLAN_GAP;
+		// the counters at the start of a quarter that is measured from its start
+		for (int k = 0; k < DAYPLAN_COUNTERS; k++) {
+			dayplan.cnt_start[k] = v[k];
+			dayplan.cnt_valid[k] = v[k] >= 0 && t - q < DAYPLAN_GAP;
+		}
 	}
 	if (dt <= 0) return;
 	if (dt > DAYPLAN_GAP) dt = DAYPLAN_GAP;
@@ -4794,6 +4872,72 @@ static void dayplan_price_row(void *priv) {
 	dayplan.sell[n] = r->sell/1e5;
 	dayplan.valid[n] = !r->buy_null && !r->sell_null;
 	dayplan.n++;
+}
+
+static void dayplan_gas_row(void *priv) {
+	dayplan_row_t *r = priv;
+	int n = dayplan.gn;
+
+	if (n == DAYPLAN_GAS_MAX) return;
+	dayplan.gstart[n] = r->start;
+	dayplan.gas[n] = r->buy/1e5;	/* millicent/m3 */
+	dayplan.gvalid[n] = !r->buy_null;
+	dayplan.gn++;
+}
+
+/* the gas prices from the gas day that covers q on (v_gas_price, as the
+ * status page); on an error the old ones are kept */
+static void dayplan_gas(data_t *d, long long q) {
+	long long since = q - 86400, from = q;
+	int old_n = dayplan.gn;
+	dayplan_row_t r;
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+	};
+	MYSQL_BIND result[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.buy, .is_null = &r.buy_null },
+	};
+
+	dayplan.gn = 0;
+	if (do_mysql_query_rows(d, result, "SELECT egsi_start, CAST(gas AS SIGNED) "
+				"FROM v_gas_price WHERE egsi_start >= ("
+				"SELECT COALESCE(MAX(egsi_start), ?) FROM egsi WHERE egsi_start <= ?) "
+				"ORDER BY egsi_start", param, dayplan_gas_row, &r)) {
+		if (!dayplan.warned_gas) WARNING("day planner: unable to get the gas prices");
+		dayplan.warned_gas = 1;
+		dayplan.gn = old_n;
+		return;
+	}
+	dayplan.warned_gas = 0;
+}
+
+/* the gas price (EUR/m3) at s: of the gas day that covers it, after the
+ * last known one the last known one (gas changes slowly); NAN if none */
+static double dayplan_gas_price(long long s) {
+	double g = NAN;
+
+	for (int i = 0; i < dayplan.gn && dayplan.gstart[i] <= s; i++)
+		if (dayplan.gvalid[i]) g = dayplan.gas[i];
+	return g;
+}
+
+/* the COP of the heat pump at t_out: the indoor units that heat a room
+ * all running (cop.c); NAN if nothing heats a room or t_out is unknown */
+static double dayplan_cop(config_t *c, double t_out) {
+	int n = 0, ftxp25 = 0;
+	double cop;
+
+	for (int i = 0; i < c->no_aircos; i++)
+		if (c->aircos[i].no_rooms) {
+			n++;
+			if (c->aircos[i].ftxp25) ftxp25 = 1;
+		}
+	if (!n || isnan(t_out)) return NAN;
+	if (n > 5) n = 5;
+	cop = cop_5mxm90n(n, t_out, DAYPLAN_HEAT_LOAD, ftxp25, NULL, NULL);
+	return cop > 0 ? cop : NAN;
 }
 
 /* the prices from quarter q on; 1 if they changed (a new plan is due) */
@@ -4825,6 +4969,7 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 	}
 	dayplan.failed = 0;
 	dayplan.fetched = now;
+	if (d->cfg.dayplan_heat_pump) dayplan_gas(d, q);
 	return dayplan.n != old_n || (dayplan.n && dayplan.start[dayplan.n - 1] != old_last);
 }
 
@@ -4856,6 +5001,39 @@ static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
 	p->modes = c->dayplan_modes;
 }
 
+/* heat pump or gas for every quarter of the plan: along the expected
+ * path of the battery, what an extra kWh costs at the margin (the battery
+ * included: from the grid, not exported, or out of the battery) divided
+ * by the COP against the gas price per kWh of heat; the heat pump when it
+ * is cheaper (the rooms with an airco; the others always gas) */
+static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
+	config_t *c = &d->cfg;
+	dp_params_t p;
+
+	dayplan.t_out = dayplan_t_out(d);
+	dayplan.cop = dayplan_cop(c, dayplan.t_out);
+	dayplan_params(d, emax, &p);
+	for (int k = 0; k < known; k++) {
+		double g, gas = dayplan_gas_price(dayplan.plan_start + (long long)k*DAYPLAN_QUARTER);
+		double e2 = dp_step(&p, dp_command(&dayplan.plan, k, e), e, dayplan.q[k].net, &g);
+
+		dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e,
+				DAYPLAN_HP_KWH)/DAYPLAN_HP_KWH;
+		dayplan.gas_heat[k] = gas/(DAYPLAN_KWH_PER_M3*c->boiler_efficiency);
+		dayplan.heat[k] = isnan(dayplan.cop) || isnan(gas) || isnan(dayplan.eprice[k]) ? -1 :
+			dayplan.eprice[k]/dayplan.cop < dayplan.gas_heat[k];
+		e = e2 < 0 ? 0 : e2 > emax ? emax : e2;
+	}
+}
+
+static const char *dayplan_heat_name(int heat) {
+	return heat < 0 ? NULL : heat ? "heat_pump" : "gas";
+}
+
+static json_t *dayplan_price_json(double x) {
+	return isfinite(x) ? json_real(round(10000*x)/10000) : json_null();
+}
+
 /* store the command of the quarter in the table dayplan */
 static void dayplan_store(data_t *d, double soc) {
 	long long start = dayplan.cmd_start, until = dayplan.plan_until;
@@ -4863,8 +5041,13 @@ static void dayplan_store(data_t *d, double soc) {
 	unsigned long len = strlen(name);
 	int k = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER;
 	double e = dayplan.cmd_e, buy = dayplan.q[k].buy, sell = dayplan.q[k].sell;
-	double fc = dayplan.q[k].net;
-	MYSQL_BIND param[8] = {
+	double fc = dayplan.q[k].net, eprice = dayplan.cmd_eprice, gas_heat = dayplan.cmd_gas_heat;
+	double cop = dayplan.cop;
+	const char *heat = dayplan_heat_name(dayplan.cmd_heat);
+	unsigned long heat_len = heat ? strlen(heat) : 0;
+	my_bool heat_null = !heat, eprice_null = !isfinite(eprice), gas_null = !isfinite(gas_heat);
+	my_bool cop_null = !isfinite(cop);
+	MYSQL_BIND param[12] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
 		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char *)name, .buffer_length = len,
 			.length = &len },
@@ -4874,11 +5057,19 @@ static void dayplan_store(data_t *d, double soc) {
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &sell },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &fc },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &until },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char *)heat, .buffer_length = heat_len,
+			.length = &heat_len, .is_null = &heat_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &eprice, .is_null = &eprice_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &gas_heat, .is_null = &gas_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &cop, .is_null = &cop_null },
 	};
 
 	if (do_mysql_query(d, NULL, "INSERT INTO dayplan ( dayplan_start, dayplan_command, "
 				"dayplan_kwh, dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, "
-				"dayplan_until ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+				"dayplan_until, dayplan_heat, dayplan_eprice, dayplan_gas_heat, dayplan_cop ) "
+				"VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+				"dayplan_heat = VALUES(dayplan_heat), dayplan_eprice = VALUES(dayplan_eprice), "
+				"dayplan_gas_heat = VALUES(dayplan_gas_heat), dayplan_cop = VALUES(dayplan_cop), "
 				"dayplan_command = VALUES(dayplan_command), dayplan_kwh = VALUES(dayplan_kwh), "
 				"dayplan_soc = VALUES(dayplan_soc), dayplan_buy = VALUES(dayplan_buy), "
 				"dayplan_sell = VALUES(dayplan_sell), dayplan_forecast = VALUES(dayplan_forecast), "
@@ -4896,22 +5087,27 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	json_t *j, *runs = json_array();
 	double with = 0, without = 0, moved = 0;
 	int k0 = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER, last = -1, unknown = 0;
+	int last_heat = -2;
 	char *text;
 
 	dayplan_params(d, emax, &p);
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
 		int cmd = k == k0 ? dayplan.cmd : dp_command(&dayplan.plan, k, e);
+		int heat = k == k0 ? dayplan.cmd_heat : dayplan.heat[k];
 		double g, e2 = dp_step(&p, cmd, e, q->net, &g);
 
 		if (e2 < 0) e2 = 0;
 		if (e2 > emax) e2 = emax;
-		if (cmd != last) {
-			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f}",
+		if (cmd != last || heat != last_heat) {
+			const char *h = dayplan_heat_name(heat);
+			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f, s: o}",
 						"start", dayplan.plan_start + (long long)k*DAYPLAN_QUARTER,
 						"command", bp_command_name(cmd), "kwh", round(10*e)/10,
-						"buy", round(10000*q->buy)/10000));
+						"buy", round(10000*q->buy)/10000,
+						"heat", h ? json_string(h) : json_null()));
 			last = cmd;
+			last_heat = heat;
 		}
 		with += dp_cost(g, q->buy, q->sell);
 		without += dp_cost(q->net, q->buy, q->sell);
@@ -4936,6 +5132,17 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"quarters", known,
 			"forecast_unknown", unknown,
 			"runs", runs);
+	if (c->dayplan_heat_pump) {
+		const char *h = dayplan_heat_name(dayplan.cmd_heat);
+		json_object_set_new(j, "heat", h ? json_string(h) : json_null());
+		json_object_set_new(j, "cop", isfinite(dayplan.cop) ?
+				json_real(round(100*dayplan.cop)/100) : json_null());
+		json_object_set_new(j, "t_out", isfinite(dayplan.t_out) ?
+				json_real(round(10*dayplan.t_out)/10) : json_null());
+		json_object_set_new(j, "electricity_price", dayplan_price_json(dayplan.cmd_eprice));
+		json_object_set_new(j, "hp_heat_price", dayplan_price_json(dayplan.cmd_eprice/dayplan.cop));
+		json_object_set_new(j, "gas_heat_price", dayplan_price_json(dayplan.cmd_gas_heat));
+	}
 	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(j);
 	return text;
@@ -5000,12 +5207,22 @@ static void dayplan_manage(data_t *d) {
 	}
 	dayplan.plan_start = q;
 	dayplan.plan_until = q + (long long)known*DAYPLAN_QUARTER;
+	for (int k = 0; k < known; k++) dayplan.heat[k] = -1;
+	if (c->dayplan_heat_pump) dayplan_heat_decide(d, e, emax, known);
 
 	if (newq) {
 		// the command of this quarter, kept until the next
 		dayplan.cmd_start = q;
 		dayplan.cmd = dp_command(&dayplan.plan, 0, e);
 		dayplan.cmd_e = e;
+		dayplan.cmd_heat = dayplan.heat[0];
+		dayplan.cmd_eprice = c->dayplan_heat_pump ? dayplan.eprice[0] : NAN;
+		dayplan.cmd_gas_heat = c->dayplan_heat_pump ? dayplan.gas_heat[0] : NAN;
+		if (c->dayplan_heat_pump) VERBOSE("day planner: heating with %s this quarter "
+				"(electricity %.4f EUR/kWh, COP %.2f at %.1f C: %.4f EUR/kWh heat, "
+				"gas %.4f EUR/kWh heat)", dayplan.cmd_heat < 0 ? "? (unknown)" :
+				dayplan_heat_name(dayplan.cmd_heat), dayplan.cmd_eprice, dayplan.cop,
+				dayplan.t_out, dayplan.cmd_eprice/dayplan.cop, dayplan.cmd_gas_heat);
 		VERBOSE("day planner: %s this quarter (%.1f of %.1f kWh above the reserve, "
 				"buy %.4f sell %.4f EUR/kWh, forecast %.2f kWh, planned until %lld)",
 				bp_command_name(dayplan.cmd), e, emax, dayplan.q[0].buy, dayplan.q[0].sell,

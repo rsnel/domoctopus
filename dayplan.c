@@ -110,8 +110,13 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 	double *v, *nv;
 
 	memset(out, 0, sizeof(*out));
-	if (L < 2 || n < 0 || p->emax <= 0 || p->eta <= 0 || !(p->modes & DP_MODES_ALL))
+	if (L >= 2 && n >= 0 && !(out->value = malloc((size_t)(n + 1)*L*sizeof(double))))
 		return -1;
+	if (L < 2 || n < 0 || p->emax <= 0 || p->eta <= 0 || !(p->modes & DP_MODES_ALL)) {
+		free(out->value);
+		out->value = NULL;
+		return -1;
+	}
 	v = malloc(L*sizeof(*v));
 	nv = malloc(L*sizeof(*nv));
 	out->policy = malloc(n ? (size_t)n*L : 1);
@@ -119,7 +124,9 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 		free(v);
 		free(nv);
 		free(out->policy);
+		free(out->value);
 		out->policy = NULL;
+		out->value = NULL;
 		return -1;
 	}
 	out->n = n;
@@ -127,6 +134,7 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 	out->emax = p->emax;
 
 	for (int i = 0; i < L; i++) v[i] = -(p->emax*i/(L - 1))*term_price;
+	memcpy(out->value + (size_t)n*L, v, L*sizeof(*v));
 
 	for (int t = n - 1; t >= 0; t--) {
 		double buy = q[t].buy + p->margin/2, sell = q[t].sell - p->margin/2;
@@ -153,6 +161,7 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 			out->policy[(size_t)t*L + i] = arg;
 		}
 		memcpy(v, nv, L*sizeof(*v));
+		memcpy(out->value + (size_t)t*L, v, L*sizeof(*v));
 	}
 	out->value0 = v[0];
 	free(v);
@@ -172,8 +181,37 @@ int dp_command(const dp_plan_t *pl, int t, double e) {
 	return pl->policy[(size_t)t*pl->levels + i];
 }
 
+/* the cheapest command at e with net load net in quarter t, the plan
+ * after it */
+static double dp_best(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t,
+		double e, double net) {
+	const double *v = pl->value + (size_t)(t + 1)*pl->levels;
+	double best = INFINITY;
+
+	for (int k = 0; k < DP_ORDER_N; k++) {
+		int cmd = dp_order[k];
+		double g, e2, c;
+
+		if (!(p->modes & (1u << cmd))) continue;
+		e2 = dp_step(p, cmd, e, net, &g);
+		if (e2 < 0) e2 = 0;
+		if (e2 > p->emax) e2 = p->emax;
+		c = dp_cost(g, q[t].buy, q[t].sell) + dp_interp(v, pl->levels, p->emax, e2);
+		if (c < best) best = c;
+	}
+	return best;
+}
+
+double dp_marginal(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t,
+		double e, double extra) {
+	if (!pl->value || t < 0 || t >= pl->n) return NAN;
+	return dp_best(p, pl, q, t, e, q[t].net + extra) - dp_best(p, pl, q, t, e, q[t].net);
+}
+
 void dp_free(dp_plan_t *pl) {
 	free(pl->policy);
+	free(pl->value);
+	pl->value = NULL;
 	pl->policy = NULL;
 	pl->n = 0;
 }

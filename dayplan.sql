@@ -7,7 +7,10 @@
 CREATE TABLE IF NOT EXISTS netload (
 	netload_start BIGINT NOT NULL PRIMARY KEY,	-- unix time of the quarter
 	netload_kwh DOUBLE NOT NULL,
-	netload_hp_kwh DOUBLE NULL			-- of it the heat pump (the Wh of the Faikins)
+	netload_hp_kwh DOUBLE NULL,			-- of it the heat pump (the Wh of the Faikins)
+	netload_heat_kwh DOUBLE NULL,			-- the boiler for heating (EMS-ESP nrgheat)
+	netload_dhw_kwh DOUBLE NULL,			-- the boiler for hot water (dhw.nrg)
+	netload_t_out DOUBLE NULL			-- C outside at the end of the quarter
 );
 
 -- the command the planner chose for every quarter, at its start (next to
@@ -20,7 +23,11 @@ CREATE TABLE IF NOT EXISTS dayplan (
 	dayplan_buy DOUBLE NOT NULL,			-- EUR/kWh
 	dayplan_sell DOUBLE NOT NULL,
 	dayplan_forecast DOUBLE NOT NULL,		-- kWh net load expected
-	dayplan_until BIGINT NOT NULL			-- the prices were known until
+	dayplan_until BIGINT NOT NULL,			-- the prices were known until
+	dayplan_heat VARCHAR(10) NULL,			-- heat_pump or gas (the rooms with an airco)
+	dayplan_eprice DOUBLE NULL,			-- EUR/kWh electricity at the margin
+	dayplan_gas_heat DOUBLE NULL,			-- EUR/kWh heat from gas
+	dayplan_cop DOUBLE NULL
 );
 
 -- the planner next to the commands, per quarter (with the net load)
@@ -28,5 +35,7 @@ CREATE OR REPLACE VIEW v_dayplan AS
 SELECT dayplan_start, FROM_UNIXTIME(dayplan_start) AS quarter, dayplan_command,
 	(SELECT command FROM commands WHERE command_start <= dayplan_start
 		ORDER BY command_start DESC, command_id DESC LIMIT 1) AS command,
-	dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, netload_kwh, netload_hp_kwh
+	dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, dayplan_heat,
+	dayplan_eprice/dayplan_cop AS hp_heat_price, dayplan_gas_heat,
+	netload_kwh, netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh
 FROM dayplan LEFT JOIN netload ON netload_start = dayplan_start;

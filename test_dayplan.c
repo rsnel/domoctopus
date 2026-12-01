@@ -169,8 +169,45 @@ static void test_step(void) {
 	CHECK(fabs(g - (10 - p.pmax)) < 1e-12, "ZERO at most pmax");
 }
 
+/* what an extra kWh costs */
+static void test_marginal(void) {
+	dp_params_t p = params();
+	dp_quarter_t q[192];
+	dp_plan_t pl;
+	double m;
+
+	p.margin = 0.05;
+	// flat 30 ct, sell 20 ct: empty, it comes from the grid
+	for (int t = 0; t < 192; t++) {
+		q[t].buy = 0.30; q[t].sell = 0.20; q[t].net = 0.2;
+	}
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	m = dp_marginal(&p, &pl, q, 10, 0, 0.25);
+	CHECK(fabs(m - 0.25*0.30) < 1e-9, "empty: buy, %.6f", m/0.25);
+	// a surplus of 3 kWh and a full battery: it is not exported
+	q[10].net = -3;
+	m = dp_marginal(&p, &pl, q, 10, p.emax, 0.25);
+	CHECK(fabs(m - 0.25*0.20) < 1e-9, "full, exporting: sell, %.6f", m/0.25);
+	dp_free(&pl);
+
+	// a cheap night (15 ct) and a dear evening (40 ct), selling 11 ct
+	// lower: in the evening with energy in the battery an extra kWh costs
+	// less than buying it, but more than the night price (losses); with
+	// sell = buy it would be 40 ct, the battery sells at that anyway
+	day(q, 192, 0.15, 0.40, 0.2);
+	for (int t = 0; t < 192; t++) q[t].sell -= 0.11;
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	m = dp_marginal(&p, &pl, q, 72, 60, 0.25)/0.25;
+	CHECK(m < 0.40 - 1e-6 && m > 0.15, "the evening from the battery: %.4f EUR/kWh", m);
+	m = dp_marginal(&p, &pl, q, 72, 0, 0.25)/0.25;
+	CHECK(fabs(m - 0.40) < 1e-9, "the evening, empty: the buy price, %.4f", m);
+	CHECK(isnan(dp_marginal(&p, &pl, q, 192, 0, 0.25)), "after the plan: NAN");
+	dp_free(&pl);
+}
+
 int main(void) {
 	test_step();
+	test_marginal();
 	test_arbitrage();
 	test_reference();
 	printf("test_dayplan: %d checks, %d failures\n", checks, failures);

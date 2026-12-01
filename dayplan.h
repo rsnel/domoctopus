@@ -61,6 +61,8 @@ typedef struct dp_plan_s {
 	int n, levels;
 	double emax;
 	unsigned char *policy;	/* n x levels commands */
+	double *value;		/* (n + 1) x levels: the expected cost from quarter
+				   t at level i, with the margin; row n: the end */
 	double value0;		/* the expected cost (EUR, with the margin) from
 				   E = 0 at the start, for the tests */
 } dp_plan_t;
@@ -83,6 +85,15 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 
 /* the command of quarter t at E (the nearest level) */
 int dp_command(const dp_plan_t *pl, int t, double e);
+
+/* what extra kWh (AC, extra > 0) of net load in quarter t cost at E,
+ * EUR: the best command for the extra load and what is left after it
+ * (the value of the plan from quarter t + 1 on); the prices of the
+ * quarter without the margin, so this is the price the house pays at
+ * the margin: buy when it comes from the grid, sell when it is not
+ * exported, what it is worth in the battery when it comes from there */
+double dp_marginal(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t,
+		double e, double extra);
 
 void dp_free(dp_plan_t *pl);
 

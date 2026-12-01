@@ -917,12 +917,14 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_levels = 121;
 	c->dayplan_modes = DP_MODES_ALL;
 	c->dayplan_days = 7;
+	c->dayplan_heat_pump = 1;
 	if (!j) return 0;
-	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i}",
+	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
-				"modes", &modes, "days", &c->dayplan_days)) return -1;
+				"modes", &modes, "days", &c->dayplan_days,
+				"heat_pump", &c->dayplan_heat_pump)) return -1;
 	if (!strcmp(mode, "off")) c->dayplan_mode = PLAN_MODE_OFF;
 	else if (!strcmp(mode, "dry_run")) c->dayplan_mode = PLAN_MODE_DRY_RUN;
 	else if (!strcmp(mode, "on")) c->dayplan_mode = PLAN_MODE_ON;

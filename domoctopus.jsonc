@@ -157,9 +157,16 @@
 	// (next to commands), the plan to domoctopus/battery/dayplan and the
 	// status page; "on": battery_plan takes the command from the planner
 	// instead of the table commands (the fuses and the reserve still
-	// apply; without a plan: the table commands); the tables: dayplan.sql
+	// apply; without a plan: the table commands); the tables: dayplan.sql;
+	// heat_pump: also decide per quarter between the heat pump (the
+	// aircos that heat a room) and gas: what a kWh of electricity costs at
+	// the margin then (the battery included) divided by the COP (cop.c at
+	// the outdoor temperature, all those indoor units running) against the
+	// gas price of v_gas_price / (9.7694 kWh/m3 x boiler_efficiency of
+	// heat_price); the heat pump whenever it is cheaper (the other rooms
+	// always gas); for now only decided and shown (dry run)
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
-		"standby": 100, "levels": 121, "days": 7,
+		"standby": 100, "levels": 121, "days": 7, "heat_pump": true,
 		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
