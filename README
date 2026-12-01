@@ -494,6 +494,47 @@ with a warning). The SoC limit stays the one of the BMS (soc_min 11 %,
 the Sunny Island misbehaves below it); the reserve for backup is up to
 the commands in the database.
 
+The transformer temperature of the Sunny Island (trafo.c)
+---------------------------------------------------------
+
+The PTC on the master's transformer has a bad contact: the reading jumps
+tens of kelvin within seconds and can stay off for half an hour, mostly
+when it is warm (above 40 degrees C a hundred times as often as below),
+while the transformer itself (tens of kg) changes at most about 0.5 K
+per minute; its real maximum is about 80 degrees C. The Sunny Island
+acts on the reading: on 10 Nov 2026 at 18:09 it read 75 -> 128 degrees
+C from one reading to the next at 300 A, and the cluster stopped for
+more than 40 minutes, while the transformer cooled down.
+
+domoctopus makes a plausible value of it for every si60: a jump (more
+than 3 K between readings less than a minute apart) or more than 15 K
+from the transformers of the slaves (0x191/0x192 on the CAN bus, the
+same load; the offset of the master against them is learned slowly from
+good readings) makes the reading suspect; then the value is that of the
+slaves (with the offset) or, without them, the last good one. It is
+trusted again within 5 K of the slaves, or without slaves after 10
+minutes without a jump and within what the transformer could have done
+(3 K + 1 K/min); after 6 hours without slaves the reading is followed
+again. A reading of exactly 0.0 is a dropout. On the readings of 5 Oct -
+1 Dec 2026 (without slaves): 37 suspect stretches, 9 of 1380 hours, the
+highest plausible value 82.9 degrees C against 146.8 read.
+
+On domoctopus/<name>/transformer (on a change and once a minute):
+
+  {"raw": 128.0, "value": 41.0, "suspect": true, "reason": "a jump of
+   +87.0 K in 7 s", "jumps": 132, "slaves": 37.4, "offset": 3.6,
+   "false_stop": true}
+
+false_stop: suspect, the reading at least 80 degrees C and the cluster
+doing nothing (less than 200 W): the Sunny Island probably stopped on
+the reading. A warning in the log when the reading becomes suspect and
+on a false stop; in Home Assistant "<name> transformer temperature
+(plausible)", "<name> transformer sensor" (ok or why suspect) and the
+binary sensor "<name> stopped on a false transformer temperature"; on
+the status page; and the battery plan says it (trafo_false_stop, and in
+its reason), because the cluster won't do what the plan says then. The
+real repair is the contact: the Sunny Island keeps using the reading.
+
 The energy meter and P1
 -----------------------
 

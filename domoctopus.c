@@ -52,6 +52,7 @@
 #include "solar.h"
 #include "batplan.h"
 #include "batsoc.h"
+#include "trafo.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -505,6 +506,16 @@ typedef struct inverter_s {
 	 * published on domoctopus/<name>/cluster; protected by data.mutex
 	 * (the MQTT handlers) */
 	char *can_cmd_topic, *can_ref_topic, *can_temp_topic[CLUSTER_SLAVES], *cluster_topic;
+	/* the transformer temperature of a Sunny Island: the PTC has a bad
+	 * contact, trafo.c makes a plausible value of it with the slaves'
+	 * temperatures from the CAN bus; under trafo_mutex */
+	pthread_mutex_t trafo_mutex;
+	trafo_t trafo;
+	double slave_tr[CLUSTER_SLAVES];	/* degrees C */
+	double slave_tr_when[CLUSTER_SLAVES];	/* monotonic, 0: never */
+	int trafo_false_stop;			/* probably stopped on a false reading */
+	char *trafo_topic;
+	time_t trafo_published;
 	cluster_t cluster;
 	char cluster_last[512];		/* last published, without setpoints */
 	time_t cluster_published;	/* monotonic */
@@ -2172,6 +2183,15 @@ static void on_canbus(data_t *d, json_t *j, const char *topic, void *priv) {
 	inv->cluster_heard = monotonic_s();
 	if (d->cfg.battery_control) bc_ext_can(d, inv);
 
+	// the transformer temperatures of the slaves, for the master's reading
+	unsigned id = strtoul(slash + 1, NULL, 16);
+	if ((id == 0x191 || id == 0x192) && inv->cluster.have_temp[id - 0x191]) {
+		pthread_mutex_lock(&inv->trafo_mutex);
+		inv->slave_tr[id - 0x191] = inv->cluster.temp_tr[id - 0x191]/1000.0;
+		inv->slave_tr_when[id - 0x191] = monotonic_d();
+		pthread_mutex_unlock(&inv->trafo_mutex);
+	}
+
 	// state changes in the log (Inverters debug)
 	const uint8_t *cmd = inv->cluster.cmd;
 	if (inv->cluster.have_cmd && (!inv->cluster_have_logged ||
@@ -2483,6 +2503,8 @@ typedef struct sensor_topic_s {
 } sensor_topic_t;
 
 static void on_plan_compare(data_t *d, const struct mosquitto_message *msg, void *priv);
+static void on_trafo_state(data_t *d, const struct mosquitto_message *msg, void *priv);
+static void on_trafo_init(data_t *d, void *priv);
 static void on_soc_state(data_t *d, const struct mosquitto_message *msg, void *priv);
 static void on_soc_init(data_t *d, void *priv);
 
@@ -2564,6 +2586,12 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, topic, NULL, NULL, on_soc_state, on_soc_init, 0);
 	}
 
+	// the plausible transformer temperatures: discovery on (re)connect
+	for (int i = 0; i < d->no_inverters; i++)
+		if (d->inverters[i].trafo_topic)
+			add_topic(d, d->inverters[i].trafo_topic, &d->inverters[i], NULL,
+					on_trafo_state, on_trafo_init, 0);
+
 	// what command_from_db decided, next to the battery plan
 	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->cfg.plan_compare_topic)
 		add_topic(d, d->cfg.plan_compare_topic, NULL, NULL, on_plan_compare, NULL, 0);
@@ -2623,6 +2651,10 @@ static void setup_inverters(data_t *d) {
 				asprintf((char**)&inv->status_topic, "domoctopus/%s/status", ic->name) == -1)
 			FATAL("out of memory");
 		pthread_mutex_init(&inv->mutex, NULL);
+		pthread_mutex_init(&inv->trafo_mutex, NULL);
+		trafo_init(&inv->trafo);
+		if (inv->target == SIXH13 && asprintf(&inv->trafo_topic, "domoctopus/%s/transformer",
+					ic->name) == -1) FATAL("out of memory");
 
 		if (ic->canbus && (asprintf(&inv->can_cmd_topic, "%s/010", ic->canbus) == -1 ||
 				asprintf(&inv->can_ref_topic, "%s/070", ic->canbus) == -1 ||
@@ -4749,6 +4781,13 @@ static void plan_manage(data_t *d) {
 	}
 	in.est_low = reserve_low;
 
+	int false_stop = 0;
+	if (bat->trafo_topic) {
+		pthread_mutex_lock(&bat->trafo_mutex);
+		false_stop = bat->trafo_false_stop;
+		pthread_mutex_unlock(&bat->trafo_mutex);
+	}
+
 	pthread_mutex_lock(&bat->mutex);
 	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
 	in.battery[0] = bat->l1.power;
@@ -4759,6 +4798,11 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&bat->mutex);
 
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
+	if (false_stop) {
+		size_t len = strlen(reason);
+		snprintf(reason + len, sizeof(reason) - len, "; the cluster probably stopped on a "
+				"false transformer temperature, it won't do this now");
+	}
 	if (c->plan_mode == PLAN_MODE_ON && c->battery_control) bc_auto(d, &o);
 	pthread_mutex_lock(&d->bc_mutex);
 	active = c->plan_mode == PLAN_MODE_ON && d->bc_mode_valid && d->bc_mode == BC_AUTO;
@@ -4781,7 +4825,7 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: f, s: f}",
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
@@ -4800,6 +4844,7 @@ static void plan_manage(data_t *d) {
 			"est_soc", in.est_valid ? json_real(round(100*in.est_soc)/100) : json_null(),
 			"reserve", c->soc_reserve,
 			"at_reserve", in.est_valid && in.est_low,
+			"trafo_false_stop", false_stop,
 			"soc", in.soc,
 			"vbat", in.vbat);
 	if (c->plan_compare_topic) {
@@ -6814,6 +6859,98 @@ int print_smajson(bufout_t *b, inverter_t *i) {
         return 0;
 }
 
+/* the transformer temperature of a Sunny Island after new data: a
+ * plausible value (trafo.c), a warning when the reading becomes suspect,
+ * domoctopus/<name>/transformer when something changes and once a minute */
+#define TRAFO_SLAVES_FRESH	60	/* s: the slaves send every 2.5 s */
+#define TRAFO_STOPPED_W		200	/* W: the cluster does nothing */
+
+static void trafo_check(data_t *d, inverter_t *i) {
+	double raw, power, now = monotonic_d(), sum = 0, slaves;
+	int n = 0, r, stop, changed;
+	trafo_t f;
+
+	pthread_mutex_lock(&i->mutex);
+	raw = i->transformer_temp;
+	power = i->total_power;
+	pthread_mutex_unlock(&i->mutex);
+
+	pthread_mutex_lock(&i->trafo_mutex);
+	for (int k = 0; k < CLUSTER_SLAVES; k++)
+		if (i->slave_tr_when[k] && now - i->slave_tr_when[k] < TRAFO_SLAVES_FRESH) {
+			sum += i->slave_tr[k];
+			n++;
+		}
+	slaves = n ? sum/n : NAN;
+	r = trafo_update(&i->trafo, now, raw, slaves);
+	// a suspect high reading with the cluster doing nothing: the Sunny
+	// Island (which uses the raw reading) has probably stopped on it
+	stop = i->trafo.suspect && raw >= TRAFO_STOP && fabs(power) < TRAFO_STOPPED_W;
+	changed = r || stop != i->trafo_false_stop;
+	i->trafo_false_stop = stop;
+	f = i->trafo;
+	pthread_mutex_unlock(&i->trafo_mutex);
+
+	if (r == 1) WARNING("%s: transformer temperature %.1f degrees C is not plausible (%s), "
+			"%s %.1f", i->name, raw, f.reason, isnan(slaves) ? "holding" : "from the slaves:",
+			f.value);
+	else if (r == -1) VERBOSE("%s: transformer temperature plausible again: %.1f degrees C "
+			"(%ld jumps so far)", i->name, raw, f.jumps);
+	if (changed && stop) WARNING("%s: the cluster probably stopped on a false transformer "
+			"temperature (reading %.1f, plausible %.1f degrees C)", i->name, raw, f.value);
+
+	if (!changed && now - i->trafo_published < 60) return;
+	i->trafo_published = now;
+	json_t *j = json_pack("{s: f, s: f, s: b, s: o, s: I, s: o, s: o, s: b}",
+			"raw", round(10*raw)/10, "value", round(10*f.value)/10,
+			"suspect", f.suspect, "reason", f.suspect ? json_string(f.reason) : json_null(),
+			"jumps", (json_int_t)f.jumps,
+			"slaves", isnan(slaves) ? json_null() : json_real(round(10*slaves)/10),
+			"offset", f.offset_n >= TRAFO_OFFSET_N ? json_real(round(10*f.offset)/10) : json_null(),
+			"false_stop", stop);
+	if (j) mq_publishj(d->m, i->trafo_topic, "o", j);
+}
+
+/* Home Assistant: the plausible transformer temperature and the state of
+ * the sensor */
+static void on_trafo_init(data_t *d, void *priv) {
+	inverter_t *inv = priv;
+	char config[160], uid[96], name[128];
+
+	snprintf(uid, sizeof(uid), "%s_transformer_plausible", inv->name);
+	snprintf(name, sizeof(name), "%s transformer temperature (plausible)", inv->name);
+	snprintf(config, sizeof(config), "homeassistant/sensor/%s/config", uid);
+	mq_publishj(d->m, config, "{ s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: O }",
+			"name", name, "state_topic", inv->trafo_topic,
+			"availability_topic", "domoctopus/status", "unique_id", uid,
+			"device_class", "temperature", "state_class", "measurement",
+			"unit_of_measurement", "°C", "value_template", "{{ value_json.value }}",
+			"expire_after", 180, "device", d->device);
+	snprintf(uid, sizeof(uid), "%s_transformer_sensor", inv->name);
+	snprintf(name, sizeof(name), "%s transformer sensor", inv->name);
+	snprintf(config, sizeof(config), "homeassistant/sensor/%s/config", uid);
+	mq_publishj(d->m, config, "{ s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: O }",
+			"name", name, "state_topic", inv->trafo_topic,
+			"availability_topic", "domoctopus/status", "unique_id", uid,
+			"icon", "mdi:thermometer-alert",
+			"value_template", "{{ ('suspect: ' ~ value_json.reason) if value_json.suspect "
+				"else ('ok (' ~ value_json.jumps ~ ' jumps)') }}",
+			"expire_after", 180, "device", d->device);
+	snprintf(uid, sizeof(uid), "%s_transformer_false_stop", inv->name);
+	snprintf(name, sizeof(name), "%s stopped on a false transformer temperature", inv->name);
+	snprintf(config, sizeof(config), "homeassistant/binary_sensor/%s/config", uid);
+	mq_publishj(d->m, config, "{ s: s, s: s, s: s, s: s, s: s, s: s, s: i, s: O }",
+			"name", name, "state_topic", inv->trafo_topic,
+			"availability_topic", "domoctopus/status", "unique_id", uid,
+			"device_class", "problem",
+			"value_template", "{{ 'ON' if value_json.false_stop else 'OFF' }}",
+			"expire_after", 180, "device", d->device);
+}
+
+/* our own retained state comes back: nothing to do */
+static void on_trafo_state(data_t *d, const struct mosquitto_message *msg, void *priv) {
+}
+
 void smajson_loop(curl_t *c, inverter_t *i, data_t *d, int *backoff) {
 	char output[2048];
 	common_value_info_t cvi = {
@@ -6958,6 +7095,7 @@ start:
 		}
 		i->data_when = monotonic_d();
 		pthread_mutex_unlock(&i->mutex);
+		if (i->trafo_topic) trafo_check(d, i);
 
 		*backoff = 1;
 
@@ -7378,6 +7516,17 @@ static json_t *status_json(data_t *d) {
 		json_object_set_new(s, "battery_plan", d->plan_json ? json_loads(d->plan_json, 0, NULL) :
 				json_pack("{s: s}", "mode", "dry_run"));
 		pthread_mutex_unlock(&d->solar_mutex);
+	}
+
+	if (d->battery && d->battery->trafo_topic && d->battery->trafo.init) {
+		inverter_t *b = d->battery;
+		pthread_mutex_lock(&b->trafo_mutex);
+		json_object_set_new(s, "transformer", json_pack("{s: s, s: f, s: f, s: b, s: o, s: I, s: b}",
+				"inverter", b->name, "raw", round(10*b->trafo.raw)/10,
+				"value", round(10*b->trafo.value)/10, "suspect", b->trafo.suspect,
+				"reason", b->trafo.suspect ? json_string(b->trafo.reason) : json_null(),
+				"jumps", (json_int_t)b->trafo.jumps, "false_stop", b->trafo_false_stop));
+		pthread_mutex_unlock(&b->trafo_mutex);
 	}
 
 	if (c->soc_mode != SOC_MODE_OFF) {
