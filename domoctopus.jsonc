@@ -118,8 +118,21 @@
 	// adds the rows (command_from_db, then drop batstat_program.php
 	// there), "log": domoctopus adds them itself, from the battery
 	// inverter and the battery plan; nominal_ah: for the state of health
+	//
+	// also the energy that can still be delivered to the house/grid in
+	// the worst case: at worst_power W AC down to the reserve (% of the
+	// estimated state of charge), ending earlier below vbat_cutoff V, at
+	// most i_max A from the battery, with a loss per inverter of
+	// loss[0] + loss[1] P + loss[2] P^2 W (P W AC per inverter; the
+	// defaults: 25.8 W no-load and 95.8 % at best from the data sheet,
+	// 93.6 % at 4600 W); and its cost price: what charging cost (at the
+	// price of the quarter in v_electricity_price: buy when it is
+	// imported, sell when it would otherwise have been exported) by
+	// average cost; initial_price: EUR/kWh of what is in it at the start
 	"battery_soc": { "mode": "follow", "interval": 10, "nominal_ah": 3140,
-		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300 },
+		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300,
+		"reserve": 20, "worst_power": 13800, "vbat_cutoff": 44.8, "i_max": 456,
+		"inverters": 3, "loss": [ 25.8, 0.0094, 1.15e-5 ], "initial_price": 0.25 },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>

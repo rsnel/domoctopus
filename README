@@ -520,6 +520,38 @@ interval (10) s, in a thread of its own:
      batches of 5000, through the estimator; state and constants stored
   3. the values on <base>/state (batsoc/state) for Home Assistant
 
+Besides the values of batsoc_mqtt.php, two things for steering the
+battery later (Automatic), on batsoc/state, the status page and in Home
+Assistant:
+
+- kwh_extractable: the energy that can still be delivered to the house
+  or the grid (AC) in the worst case: at worst_power (13800 W) down to
+  the reserve (20 % of the estimated state of charge). A simulation with
+  the battery model (OCV, hysteresis, series resistance, polarisation,
+  the standing drain), a loss per inverter of a + b P + c P^2 (defaults
+  25.8 W, 0.0094, 1.15e-5/W: the no-load consumption and the best
+  efficiency of 95.8 % of the data sheet, 93.6 % at 4600 W; SMA gives
+  the curve only as a graph), at most i_max A (456, the BMS) and ending
+  earlier when the pack voltage would fall below vbat_cutoff (44.8 V);
+  extract_hours and extract_limit (reserve or voltage) with it. Note: a
+  very low power is hardly better than the full power, the drain and the
+  no-load consumption over the long time cost about as much.
+- cost_price (EUR/kWh) and cost_value (EUR): the average cost of that
+  energy. On every round of mangrid (about once a second) charging is
+  priced with the quarter in v_electricity_price: the cost of the grid
+  with the battery charging minus the cost without it, so buy for what
+  is imported and sell for what would otherwise have been exported (a
+  negative price lowers the value); only real charging counts (AC in and
+  DC into the battery), not the inverters at rest. Every 10 s that is
+  added to the value, delivered AC energy takes the average cost out,
+  and everything else that changes the extractable energy (losses,
+  drain, a correction of the estimate, learning) leaves the value and so
+  moves the cost price. The start (or after a reset) is the extractable
+  energy at initial_price (0.25 EUR/kWh); it washes out in a cycle. At
+  the reserve there is nothing and the value is 0. Kept in batstate
+  (cost_init, cost_value, cost_kwh; batsoc.php leaves them alone, but
+  doesn't update them either: don't run both).
+
 "follow" leaves adding the rows to another program (command_from_db as
 it is now; there the call of batstat_program.php can go). The sensors in
 Home Assistant keep their unique_ids (batsoc_soc, batsoc_kwh_left, ...)

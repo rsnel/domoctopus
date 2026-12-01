@@ -915,12 +915,26 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 	c->soc_node = "batsoc";
 	c->soc_device_name = "Thuisbatterij";
 	c->soc_expire = 300;
+	c->soc_reserve = 20;
+	c->soc_worst_power = 13800;
+	c->soc_vbat_cutoff = 44.8;
+	c->soc_i_max = 456;
+	c->soc_inverters = 3;
+	c->soc_loss[0] = 25.8;		/* no-load consumption (data sheet) */
+	c->soc_loss[1] = 0.0094;	/* with 25.8 W: 95.8 % at best (data sheet) */
+	c->soc_loss[2] = 1.15e-5;	/* the best at about 1.5 kW */
+	c->soc_initial_price = 0.25;
 	if (!j) return 0;
-	if (unpack(j, "battery_soc", "{s?: s, s?: i, s?: F, s?: s, s?: s, s?: s, s?: i}",
+	if (unpack(j, "battery_soc", "{s?: s, s?: i, s?: F, s?: s, s?: s, s?: s, s?: i, s?: F, s?: F, "
+				"s?: F, s?: F, s?: i, s?: [F, F, F], s?: F}",
 				"mode", &mode, "interval", &c->soc_interval,
 				"nominal_ah", &c->soc_nominal_ah, "base", &c->soc_base,
 				"node", &c->soc_node, "device_name", &c->soc_device_name,
-				"expire", &c->soc_expire)) return -1;
+				"expire", &c->soc_expire, "reserve", &c->soc_reserve,
+				"worst_power", &c->soc_worst_power, "vbat_cutoff", &c->soc_vbat_cutoff,
+				"i_max", &c->soc_i_max, "inverters", &c->soc_inverters,
+				"loss", &c->soc_loss[0], &c->soc_loss[1], &c->soc_loss[2],
+				"initial_price", &c->soc_initial_price)) return -1;
 	if (!strcmp(mode, "off")) c->soc_mode = SOC_MODE_OFF;
 	else if (!strcmp(mode, "follow")) c->soc_mode = SOC_MODE_FOLLOW;
 	else if (!strcmp(mode, "log")) c->soc_mode = SOC_MODE_LOG;
@@ -931,6 +945,18 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 		return fail("battery_soc", "nominal_ah must be above 0 (Ah)");
 	if (c->soc_expire < 10)
 		return fail("battery_soc", "expire must be at least 10 (s)");
+	if (c->soc_reserve < 0 || c->soc_reserve >= 100)
+		return fail("battery_soc", "reserve must be between 0 and 100 (%%)");
+	if (c->soc_worst_power <= 0 || c->soc_worst_power > 100000)
+		return fail("battery_soc", "worst_power must be between 0 and 100000 (W)");
+	if (c->soc_vbat_cutoff < 0 || c->soc_i_max <= 0)
+		return fail("battery_soc", "vbat_cutoff must be at least 0 (V), i_max above 0 (A)");
+	if (c->soc_inverters < 1 || c->soc_inverters > 12)
+		return fail("battery_soc", "inverters must be between 1 and 12");
+	if (c->soc_loss[0] < 0 || c->soc_loss[1] < 0 || c->soc_loss[2] < 0)
+		return fail("battery_soc", "loss: three numbers of at least 0 (W, -, 1/W)");
+	if (fabs(c->soc_initial_price) > 10)
+		return fail("battery_soc", "initial_price must be between -10 and 10 (EUR/kWh)");
 	if (!*c->soc_base || strpbrk(c->soc_base, "#+") || !*c->soc_node || strpbrk(c->soc_node, "#+/"))
 		return fail("battery_soc", "base and node must be MQTT topic levels");
 	if (c->soc_mode != SOC_MODE_LOG) return 0;

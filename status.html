@@ -628,6 +628,11 @@ function renderSolar() {
 				["stored", H(num(soc.kwh_left, "kWh", 1) + ", " + num(soc.kwh_to_full, "kWh", 1) + " to full")],
 				["battery", H(num(soc.voltage, "V", 2) + ", " + num(soc.current, "A", 1) + ", " +
 					num(soc.power, "W", 0) + " (+ discharging)")],
+				["extractable (worst case)", soc.kwh_extractable === undefined ? "–" :
+					H(num(soc.kwh_extractable, "kWh", 1) + " AC in " + num(soc.extract_hours, "h", 1) +
+					" at full power" + (soc.extract_limit === "voltage" ? " " + pill("voltage limits", "warn") : ""))],
+				["cost price", soc.cost_price === undefined ? "–" : soc.cost_price === null ? "– (nothing extractable)" :
+					H(num(soc.cost_price, "€/kWh", 3) + ", value " + num(soc.cost_value, "€", 2))],
 				["last full charge", soc.last_full ? new Date(soc.last_full).toLocaleString() : "never"],
 				["capacity", H(num(soc.cap_kwh, "kWh", 1) + ", " + num(soc.cap_ah, "Ah", 0) +
 					", state of health " + num(soc.soh, "%", 1))],

@@ -359,6 +359,14 @@ typedef struct config_s {
 	const char *soc_node;		/* device id in Home Assistant */
 	const char *soc_device_name;
 	int soc_expire;			/* s without update: unavailable */
+	/* the extractable energy (worst case) and its cost price */
+	double soc_reserve;		/* %, the state of charge that is kept */
+	double soc_worst_power;		/* W AC, the discharge power of the worst case */
+	double soc_vbat_cutoff;		/* V, the discharge ends below */
+	double soc_i_max;		/* A, discharge current limit of the BMS */
+	int soc_inverters;		/* that share the power */
+	double soc_loss[3];		/* W, -, 1/W: loss per inverter a + b P + c P^2 */
+	double soc_initial_price;	/* EUR/kWh, the first value of what is in it */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

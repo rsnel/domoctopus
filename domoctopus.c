@@ -645,6 +645,12 @@ typedef struct data_s {
 	/* battery_soc: the last values for Home Assistant as JSON (batsoc
 	 * thread writes, http thread reads; under solar_mutex) */
 	char *soc_json;
+	/* what the cluster took and gave since the last round of the batsoc
+	 * thread (mangrid thread adds, batsoc thread takes; solar_mutex) */
+	double soc_paid;		/* EUR for charging */
+	double soc_delivered;		/* kWh AC delivered */
+	double soc_charged;		/* kWh AC charged */
+	double soc_unpriced;		/* kWh AC charged without a known price */
 
 	/* battery_control: the mode and setpoint of the cluster from the
 	 * select and the slider in HA; protected by bc_mutex (the MQTT
@@ -4566,6 +4572,8 @@ static void solar_manage(data_t *d) {
 #define PLAN_CMDS_RETRY		60	/* s */
 #define PLAN_PUBLISH		5	/* s, the plan on MQTT at least this often */
 #define PLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
+#define SOC_BATTERY_FRESH	60	/* s, data of the battery inverter for a row
+					   of batstats and the cost price */
 
 static struct {
 	int n;
@@ -4799,6 +4807,60 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* what charging the battery costs, on every round of mangrid (about once
+ * a second): the price of the quarter, buy for what is imported, sell for
+ * what would otherwise have been exported (the cost of the grid with the
+ * battery charging minus the cost without it); what is delivered (AC) is
+ * counted too; only real charging counts (AC in and DC into the battery),
+ * not the consumption of the inverters at rest */
+static void soc_account(data_t *d) {
+	static double last;
+	static long long buy = -1, sell;
+	static int warned;
+	double now = monotonic_d(), dt = last ? now - last : 0, p_ac, i_dc, g[3], cur[3], volt[3];
+	long long b, s;
+	int fresh, source;
+	inverter_t *bat = d->battery;
+
+	last = now;
+	if (dt > 10) dt = 10;	/* a gap: not longer than this */
+	pthread_mutex_lock(&bat->mutex);
+	fresh = bat->data_when && now - bat->data_when < SOC_BATTERY_FRESH;
+	p_ac = bat->total_power;	/* + delivering */
+	i_dc = bat->battery_current;	/* + discharging */
+	pthread_mutex_unlock(&bat->mutex);
+	if (!fresh || dt <= 0) return;
+
+	pthread_mutex_lock(&d->e.mutex);
+	source = grid_read(d, now, g, cur, volt);
+	pthread_mutex_unlock(&d->e.mutex);
+	if (!solar_price(d, time(NULL), &b, &s)) {
+		buy = b;
+		sell = s;
+	}
+
+	pthread_mutex_lock(&d->solar_mutex);
+	if (p_ac > 0) d->soc_delivered += p_ac*dt/3.6e6;
+	else if (p_ac < 0 && i_dc < 0) {
+		double c = -p_ac, kwh = c*dt/3.6e6;
+		d->soc_charged += kwh;
+		if (buy < 0) {
+			d->soc_unpriced += kwh;
+			if (!warned) WARNING("battery soc: charging without a known price, "
+					"not in the cost price");
+			warned = 1;
+		} else {
+			double grid = g[0] + g[1] + g[2], with, without;
+			if (source == GRID_NONE) grid = c;	/* unknown: as if all imported */
+			with = grid > 0 ? grid*buy : grid*sell;
+			without = grid - c > 0 ? (grid - c)*buy : (grid - c)*sell;
+			d->soc_paid += (with - without)*dt/3.6e6/100000.0; /* millicent -> EUR */
+			warned = 0;
+		}
+	}
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
 void mangrid_manage(data_t *d, int reason) {
 	//time_t now = time(NULL);
 	double sb40_power = 0; // all mangrid solar inverters together
@@ -4845,6 +4907,7 @@ void mangrid_manage(data_t *d, int reason) {
 	// there is none (then the plan says IDLE)
 	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery &&
 			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) plan_manage(d);
+	if (d->cfg.soc_mode != SOC_MODE_OFF && d->battery) soc_account(d);
 	if (d->cfg.battery_control && d->battery) bc_keepalive(d);
 
 	// the power summary as before: on the interval and on overcurrent,
@@ -4953,7 +5016,6 @@ start:
  * (batsoc_mqtt.php). With "log" the row is added first, as command_from_db
  * did. */
 #define SOC_BATCH		5000	/* rows per query */
-#define SOC_BATTERY_FRESH	60	/* s, data of the battery inverter for a row */
 
 typedef struct soc_kv_s {
 	char name[40];
@@ -5123,6 +5185,11 @@ static const struct {
 	{ "rest_min", "Resting for", "min", "duration", "measurement", 0, NULL, 1 },
 	{ "n_learn", "Calibrations", NULL, NULL, "total_increasing", -1, "mdi:tune", 1 },
 	{ "updated", "Last data", NULL, "timestamp", NULL, -1, NULL, 1 },
+	{ "kwh_extractable", "Extractable energy (worst case)", "kWh", "energy_storage", "measurement", 1,
+		NULL, 0 },
+	{ "cost_price", "Cost price of the stored energy", "EUR/kWh", NULL, "measurement", 3, "mdi:cash", 0 },
+	{ "cost_value", "Value of the stored energy", "EUR", "monetary", "total", 2, NULL, 0 },
+	{ "extract_hours", "Extractable for (worst case)", "h", "duration", "measurement", 1, NULL, 1 },
 };
 
 /* Home Assistant discovery, the same unique_ids as batsoc_mqtt.php (the
@@ -5233,15 +5300,11 @@ static void soc_tick(data_t *d) {
 	if (total) {
 		save.n = 0;
 		bs_consts_foreach(&consts, soc_save_add, &save);
-		ret = soc_save(d, "batconsts", "batconst", &save);
-		save.n = 0;
-		bs_state_foreach(&st, soc_save_add, &save);
-		if (ret || soc_save(d, "batstate", "batstate", &save)) {
-			if (!warned_db) WARNING("battery soc: unable to store batconsts/batstate");
+		if (soc_save(d, "batconsts", "batconst", &save)) {
+			if (!warned_db) WARNING("battery soc: unable to store batconsts");
 			warned_db = 1;
 			return;
 		}
-		warned_db = 0;
 		bs_flags(r.flags, flags, sizeof(flags));
 		SUBVERBOSE(LOG_BATTERY, "soc: %d rows, %.2f %% (sd %.2f %%), %.1f Ah%s%s", total,
 				r.out.soc, r.out.soc_sd, r.out.ah, flags[0] ? ", " : "", flags);
@@ -5249,11 +5312,44 @@ static void soc_tick(data_t *d) {
 			VERBOSE("battery soc: %s, %.2f %%, capacity %.1f Ah", flags, r.out.soc, r.out.cap_ah);
 	}
 
-	// batsoc_mqtt_publish(): the state, also without new rows
+	// the extractable energy and its cost price, also without new rows
 	if (!st.init) return;
+	bs_extract_params_t xp = { .power = c->soc_worst_power, .soc_floor = c->soc_reserve/100,
+		.v_min = c->soc_vbat_cutoff, .i_max = c->soc_i_max, .units = c->soc_inverters,
+		.loss = { c->soc_loss[0], c->soc_loss[1], c->soc_loss[2] }, .step = 30 };
+	bs_extract_t x;
+	double paid, delivered, charged, unpriced, price;
+	bs_extractable(&st, &consts, &xp, &x);
+	pthread_mutex_lock(&d->solar_mutex);
+	paid = d->soc_paid; delivered = d->soc_delivered;
+	charged = d->soc_charged; unpriced = d->soc_unpriced;
+	d->soc_paid = d->soc_delivered = d->soc_charged = d->soc_unpriced = 0;
+	pthread_mutex_unlock(&d->solar_mutex);
+	price = bs_cost(&st, x.kwh_ac, paid, delivered, c->soc_initial_price);
+	SUBVERBOSE(LOG_BATTERY, "soc: extractable %.2f kWh (%s), charged %.3f kWh for %.4f EUR%s, "
+			"delivered %.3f kWh, cost price %.4f EUR/kWh", x.kwh_ac,
+			x.limit == BS_LIMIT_VOLTAGE ? "voltage" : x.limit == BS_LIMIT_RESERVE ? "reserve" : "none",
+			charged, paid, unpriced > 0 ? " (some without a price)" : "", delivered, price);
+	// the state with the cost, every round
+	save.n = 0;
+	bs_state_foreach(&st, soc_save_add, &save);
+	if (soc_save(d, "batstate", "batstate", &save)) {
+		if (!warned_db) WARNING("battery soc: unable to store batstate");
+		warned_db = 1;
+		// what was taken is lost for the cost price; better than counting it twice
+	} else warned_db = 0;
+
+	// batsoc_mqtt_publish(): the state, also without new rows
 	bs_values(&st, &consts, c->soc_nominal_ah, &v);
 	json_t *j = soc_values_json(&v);
 	if (!j) return;
+	json_object_set_new(j, "kwh_extractable", json_real(round(1000*x.kwh_ac)/1000));
+	json_object_set_new(j, "extract_hours", json_real(round(100*x.hours)/100));
+	json_object_set_new(j, "extract_limit", json_string(x.limit == BS_LIMIT_VOLTAGE ? "voltage" :
+				x.limit == BS_LIMIT_RESERVE ? "reserve" : "none"));
+	json_object_set_new(j, "cost_price", isnan(price) ? json_null() :
+			json_real(round(10000*price)/10000));
+	json_object_set_new(j, "cost_value", json_real(round(100*st.cost_value)/100));
 	char *text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(12));
 	snprintf(topic, sizeof(topic), "%s/state", c->soc_base);
 	mq_publishj(d->m, topic, "o", j);
