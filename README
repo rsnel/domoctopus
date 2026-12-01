@@ -413,7 +413,12 @@ airco_defaults the room temperature as env (the room furthest from its
 setpoint for an airco of more rooms) and, when heating, target
 [setpoint - band, setpoint + band], every control_interval s (Faikout
 falls back to its own auto mode when it stops); "local": temp, the
-setpoint. Nothing is sent yet (dry run).
+setpoint. With econo true while the battery plan discharges to the grid
+(DISCHARGE), false otherwise. The CV auto switch (domoctopus/auto) is
+respected: when it is off domoctopus leaves every airco alone, also an
+airco without a chosen mode. airco_defaults "send": "dry_run" (default)
+only shows it, "on" sends it (not retained) on a change and with remote
+control again every control_interval s.
 
 Per quarter netload also gets what the heat pump used (the Wh of the
 Faikins), what the boiler used for heating (nrgheat) and for hot water

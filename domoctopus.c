@@ -5504,6 +5504,9 @@ static void airco_manage(data_t *d) {
 	static int conflict = -1;
 	static char why_published[256];
 	static char *wanted_published[AIRCO_MAX];
+	static char *sent[AIRCO_MAX];		/* the last control message sent */
+	static time_t sent_when[AIRCO_MAX];	/* monotonic */
+	int cv_auto, econo;
 	config_t *c = &d->cfg;
 	time_t now = monotonic_s();
 	int n = c->no_aircos < AIRCO_MAX ? c->no_aircos : AIRCO_MAX;
@@ -5522,6 +5525,7 @@ static void airco_manage(data_t *d) {
 	}
 	airco_last = now;
 	airco_changed = 0;
+	cv_auto = d->on;
 	all = json_array();
 	for (int i = 0; i < n; i++) {
 		airco_t *a = &c->aircos[i];
@@ -5547,6 +5551,11 @@ static void airco_manage(data_t *d) {
 	}
 	pthread_mutex_unlock(&d->mutex);
 
+	// economic while the battery is discharged to the grid for profit
+	pthread_mutex_lock(&d->solar_mutex);
+	econo = !strcmp(d->plan_command, "DISCHARGE");
+	pthread_mutex_unlock(&d->solar_mutex);
+
 	found = am_conflict(names, chosen, running, n, why, sizeof(why));
 	if (found != conflict || strcmp(why, why_published)) {
 		if (found) WARNING("aircos: %s", why);
@@ -5565,6 +5574,8 @@ static void airco_manage(data_t *d) {
 
 		if (!c->aircos[i].am_command) continue;
 		am_wanted(chosen[i], heat, setpoint[i], &w);
+		if (!cv_auto) w.why = "not controlled: the CV auto switch is off";
+		else if (chosen[i] < 0) w.why = "not controlled: no mode chosen";
 		j = json_pack("{s: s, s: s, s: b, s: o, s: o, s: s, s: o, s: b}",
 				"airco", names[i], "chosen", chosen[i] < 0 ? "none" : am_mode_name(chosen[i]),
 				"power", w.power, "mode", w.mode ? json_string(w.mode) : json_null(),
@@ -5576,7 +5587,9 @@ static void airco_manage(data_t *d) {
 			// control_interval s, local: the setpoint (temp)
 			json_t *ctl = json_pack("{s: b}", "power", w.power);
 			char ctopic[160];
+			int control = cv_auto && chosen[i] >= 0;
 			if (w.power) {
+				json_object_set_new(ctl, "econo", econo ? json_true() : json_false());
 				am_control_t rc;
 				const char *letter = !strcmp(w.mode, "heat") ? "H" : !strcmp(w.mode, "cool") ? "C" : "D";
 				json_object_set_new(ctl, "mode", json_string(letter));
@@ -5591,8 +5604,30 @@ static void airco_manage(data_t *d) {
 			}
 			snprintf(ctopic, sizeof(ctopic), "command/%s/control", c->aircos[i].mqtt_name);
 			json_object_set_new(j, "topic", json_string(ctopic));
-			json_object_set_new(j, "payload", ctl);
-			if (w.power && c->airco_remote) json_object_set_new(j, "every", json_integer(c->airco_control_interval));
+			if (!control) {
+				// the CV auto switch is off or no mode: leave the airco alone
+				json_decref(ctl);
+				json_object_set_new(j, "payload", json_null());
+				free(sent[i]);
+				sent[i] = NULL;
+			} else {
+				char *msg = json_dumps(ctl, JSON_COMPACT|JSON_REAL_PRECISION(10));
+				json_object_set_new(j, "payload", ctl);
+				if (w.power && c->airco_remote)
+					json_object_set_new(j, "every", json_integer(c->airco_control_interval));
+				// on a change, and remote again every control_interval s
+				// (Faikout falls back to its own auto mode without it)
+				if (msg && c->airco_send && (!sent[i] || strcmp(msg, sent[i]) ||
+							now - sent_when[i] >= c->airco_control_interval)) {
+					if (!sent[i] || strcmp(msg, sent[i]))
+						VERBOSE("%s: %s %s", names[i], ctopic, msg);
+					mq_commands(d->m, ctopic, msg);
+					free(sent[i]);
+					sent[i] = msg;
+					sent_when[i] = now;
+				} else free(msg);
+				json_object_set_new(j, "sent", c->airco_send ? json_true() : json_false());
+			}
 		}
 		json_array_append(all, j);
 		text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));

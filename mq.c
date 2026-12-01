@@ -168,6 +168,16 @@ static void *vsenda(size_t (*vp)(size_t, char*, const char*, const char*, va_lis
 	return send(m, path, size, buf);
 }
 
+static void *publish_once(void *m, const char *topic, int len, const char *buf) {
+	mosquitto_call(publish, m, NULL, topic, len, buf, 1, 0);
+	return NULL;
+}
+
+/* a command: not retained (a broker must not replay it), any length */
+void mq_commands(struct mosquitto *m, const char *path, const char *text) {
+	publish_once(m, path, strlen(text), text);
+}
+
 /* a string of any length as it is */
 void mq_publishs(struct mosquitto *m, const char *path, const char *text) {
 	publish(m, path, strlen(text), text);

@@ -1244,15 +1244,20 @@ int config_load(config_t *c, const char *path) {
 	if (parse_heat_price(c, heat_price)) return -1;
 
 	// how the aircos are controlled (the cop curve is not used, cop.c is)
+	c->airco_send = 0;
 	c->airco_remote = 1;
 	c->airco_control_interval = 60;
 	c->airco_band = 0.5;
 	if (airco_defaults) {
-		const char *control = "remote";
+		const char *control = "remote", *send = "dry_run";
 		json_t *cop;
-		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: i, s?: F, s?: o}",
-					"control", &control, "control_interval", &c->airco_control_interval,
+		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: s, s?: i, s?: F, s?: o}",
+					"send", &send, "control", &control,
+					"control_interval", &c->airco_control_interval,
 					"band", &c->airco_band, "cop", &cop)) return -1;
+		if (!strcmp(send, "dry_run")) c->airco_send = 0;
+		else if (!strcmp(send, "on")) c->airco_send = 1;
+		else return fail("airco_defaults", "send must be \"dry_run\" or \"on\"");
 		if (!strcmp(control, "remote")) c->airco_remote = 1;
 		else if (!strcmp(control, "local")) c->airco_remote = 0;
 		else return fail("airco_defaults", "control must be \"remote\" or \"local\"");
@@ -1265,6 +1270,9 @@ int config_load(config_t *c, const char *path) {
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
 			parse_battery_control(c, battery) || parse_battery_plan(c, plan) ||
 			parse_battery_soc(c, soc) || parse_day_planner(c, dayplan)) return -1;
+	if (c->airco_send && (c->dayplan_mode == PLAN_MODE_OFF || !c->dayplan_heat_pump))
+		return fail("airco_defaults", "send \"on\" needs day_planner with heat_pump "
+				"(the modes of the aircos and heat pump or gas)");
 	// the reserve of the plan is in our own estimate of the state of charge
 	if (c->plan_mode != PLAN_MODE_OFF && c->soc_mode == SOC_MODE_OFF)
 		return fail("battery_plan", "needs \"battery_soc\" (its estimate of the state of "

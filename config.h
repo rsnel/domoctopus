@@ -393,6 +393,7 @@ typedef struct config_s {
 	 * and the band around the setpoint (target) to Faikout every
 	 * control_interval s (command/<name>/control); local: the unit uses
 	 * its own sensor and the setpoint as its target */
+	int airco_send;			/* 0: dry run, 1: the control messages are sent */
 	int airco_remote;
 	int airco_control_interval;	/* s */
 	double airco_band;		/* C, target = [setpoint - band, setpoint + band] */		/* decide heat pump or gas per quarter (the rooms

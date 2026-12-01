@@ -39,6 +39,8 @@ void mq_publishf(struct mosquitto*, const char*, const char*, ...);
 
 void mq_publishs(struct mosquitto*, const char*, const char*);
 
+void mq_commands(struct mosquitto*, const char*, const char*);
+
 void mq_will_setf(struct mosquitto*, const char*, const char*, ...);
 
 void mq_publishj(struct mosquitto*, const char*, const char*, ...);
