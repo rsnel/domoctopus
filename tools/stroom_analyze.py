@@ -34,6 +34,7 @@ import datetime
 import gzip
 import math
 import os
+import pickle
 import random
 import shlex
 import sqlite3
@@ -87,7 +88,8 @@ class MariaDB:
         p.stdin.write(sql + ";\n")
         p.stdin.close()
         for line in p.stdout:
-            yield [None if x == "\\N" else x for x in line.rstrip("\n").split("\t")]
+            # NULL: \N with --raw, the word NULL without it
+            yield [None if x in ("\\N", "NULL") else x for x in line.rstrip("\n").split("\t")]
         err = p.stderr.read()
         if p.wait() != 0:
             raise RuntimeError("mariadb failed on %s: %s" % (sql[:120], err.strip()))
@@ -280,6 +282,23 @@ def raw_quarter_average(db, a, q0, q1):
 
 # ---------------------------------------------------------------- extraction
 
+def cached(out, key, fn):
+    """the result of fn(), kept in out/cache so that a second run with the
+    same --out doesn't query again what was done already"""
+    d = os.path.join(out, "cache")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, key.replace("/", "_").replace(" ", "_") + ".pickle")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            log("  (from the cache)")
+            return pickle.load(f)
+    r = fn()
+    with open(path + ".tmp", "wb") as f:
+        pickle.dump(r, f)
+    os.replace(path + ".tmp", path)
+    return r
+
+
 QUARTER_COLUMNS = [
     "t", "local", "import_kwh", "export_kwh", "solar_kwh", "bat_out_kwh", "bat_in_kwh",
     "house_kwh", "buy", "sell", "bat_ah_in", "bat_ah_out", "bat_temp", "trafo_temp",
@@ -319,7 +338,8 @@ def extract(db, args, out):
             continue
         log("counter", key, "aspect", a.id)
         t = time.time()
-        readings, covered, ngroups = counter_quarters(db, a, q0, q1)
+        readings, covered, ngroups = cached(out, "counter_%d_%d" % (a.id, q0),
+                                            lambda: counter_quarters(db, a, q0, q1))
         e = counter_energy(readings, covered, q0, q1)
         energy[key] = e
         known = [q for q in e if e[q] is not None]
@@ -335,7 +355,8 @@ def extract(db, args, out):
         p = find(aspects, dname, "solar power total")
         if a and p and a.exp < 3:
             log("solar power of", dname, "aspect", p.id, "(the counter has exponent %d)" % a.exp)
-            avg, cov, n = raw_quarter_average(db, p, q0, q1)
+            avg, cov, n = cached(out, "average_%d_%d" % (p.id, q0),
+                                 lambda: raw_quarter_average(db, p, q0, q1))
             power_solar[dname] = {q: avg[q] / 4000 for q in avg if cov[q] >= 0.9}
             cover_info.append(("power:" + dname, dname, "solar power total",
                                "aspect %d" % p.id, "", "", "%d rows" % n))
@@ -347,7 +368,8 @@ def extract(db, args, out):
         a = find(aspects, "SI60", qty)
         if a:
             log("temperature", key, "aspect", a.id)
-            avg, cov, n = raw_quarter_average(db, a, q0, q1)
+            avg, cov, n = cached(out, "average_%d_%d" % (a.id, q0),
+                                 lambda: raw_quarter_average(db, a, q0, q1))
             temps[key] = avg
             cover_info.append((key, "SI60", qty, "aspect %d" % a.id, "", "", "%d rows" % n))
 
@@ -838,6 +860,7 @@ def selftest(args):
         c.execute("INSERT INTO v_electricity_price VALUES (?,?,?)",
                   (tt, int(buy), int(buy - 11000 - (2000 if lt.hour == 13 else 0))))
         tt += 3600 if tt < t0 + 11 * 86400 else 900
+    c.execute("INSERT INTO v_electricity_price VALUES (?,?,?)", (tt, None, None))  # not known yet
     c.executemany("INSERT INTO batstats (batstat_timestamp, batstat_operstat, batstat_voltage, "
                   "batstat_current, batstat_command, batstat_parameter, batstat_ahin, "
                   "batstat_ahout) VALUES (?,?,?,?,?,?,?,?)",
@@ -848,6 +871,25 @@ def selftest(args):
     db.commit()
     db.close()
     log("synthetic database:", len(rows), "rows of values")
+
+    # the command line client: TSV, NULL as the word or as \N, the
+    # credentials in a temporary option file, not on the command line
+    fake = os.path.join(d, "fake_mariadb")
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\ncat > /dev/null\necho \"$1\" > %s/args\n"
+                "printf '1\\tNULL\\t\\\\N\\t2.50\\n'\n" % d)
+    os.chmod(fake, 0o755)
+    cred = os.path.join(d, "db.credentials")
+    with open(cred, "w") as f:
+        f.write("USERNAME=someone\nPASSWORD='se cret'\n")
+    cargs = argparse.Namespace(client=fake, defaults_file=None, credentials=cred, database="stroom")
+    m = MariaDB(cargs)
+    got = list(m.rows("SELECT 1"))
+    opt = open(os.path.join(d, "args")).read().strip()
+    cnf_ok = opt.startswith("--defaults-extra-file=") and "se cret" in open(opt.split("=", 1)[1]).read()
+    m.close()
+    cli_ok = got == [["1", None, None, "2.50"]] and cnf_ok and not os.path.exists(opt.split("=", 1)[1])
+    print("selftest: client output %s, credentials file %s" % (got, cnf_ok))
 
     # the extraction as on the real database
     args.since = "2026-10-01"
@@ -860,6 +902,8 @@ def selftest(args):
     try:
         rows_q, cover, nb, qb = extract(sdb, args, out)
         rep = report(rows_q, cover, nb, qb, args, out)
+        # a second run with the same output directory: from the cache
+        rows_c = extract(sdb, args, out)[0]
     finally:
         time.time = real_time
     sdb.close()
@@ -902,7 +946,9 @@ def selftest(args):
     print("selftest: %d quarters checked, %d failures; outage %s, prices %s, report %s, files %s, "
           "batstats %d" % (checked, fails, gap_ok, price_ok, report_ok, files_ok, nbat))
     print("selftest output in", out)
-    ok = fails == 0 and checked > 1900 and gap_ok and price_ok and report_ok and files_ok and nbat == 1000
+    cache_ok = rows_c == rows_q and len(os.listdir(os.path.join(out, "cache"))) >= 10
+    print("selftest: second run from the cache the same: %s" % cache_ok)
+    ok = cache_ok and cli_ok and fails == 0 and checked > 1900 and gap_ok and price_ok and report_ok and files_ok and nbat == 1000
     print("SELFTEST", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
@@ -928,6 +974,8 @@ def main():
         args.credentials = "db.credentials"
     out = args.out or "stroom_report_%s_%s" % (time.strftime("%Y%m%d"), "%06x" % random.getrandbits(24))
     os.makedirs(out, exist_ok=True)
+    log("output in %s (if it stops: run again with --out %s, what is done comes from %s/cache)"
+        % (out, out, out))
     db = MariaDB(args)
     try:
         t = time.time()
@@ -937,7 +985,8 @@ def main():
         db.close()
     tgz = out.rstrip("/") + ".tar.gz"
     with tarfile.open(tgz, "w:gz") as tf:
-        tf.add(out, arcname=os.path.basename(out.rstrip("/")))
+        tf.add(out, arcname=os.path.basename(out.rstrip("/")),
+               filter=lambda ti: None if "/cache" in ti.name else ti)
     log("done in %.0f s: %s and %s" % (time.time() - t, rep, tgz))
     return 0
 
