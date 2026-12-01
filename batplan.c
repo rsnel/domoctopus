@@ -61,7 +61,7 @@ void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 		char *reason, size_t size) {
 	int cmd = in->command, eff;
 	double est = p->bias, req = 0, s;
-	int low = in->soc <= p->soc_min || in->vbat <= p->vbat_min;
+	int low = in->soc <= p->soc_min || in->vbat <= p->vbat_min || !in->est_valid || in->est_low;
 
 	memset(out, 0, sizeof(*out));
 	if (size) reason[0] = '\0';
@@ -113,7 +113,9 @@ void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 	}
 
 	if (eff != BP_IDLE && req >= 0 && low) {
-		add(reason, size, ", battery low (%.0f %%, %.2f V): IDLE", in->soc, in->vbat);
+		if (!in->est_valid) add(reason, size, ", no estimate of the state of charge: no discharge, IDLE");
+		else if (in->est_low) add(reason, size, ", at the reserve (%.1f %%): IDLE", in->est_soc);
+		else add(reason, size, ", battery low (BMS %.0f %%, %.2f V): IDLE", in->soc, in->vbat);
 		eff = BP_IDLE;
 	}
 

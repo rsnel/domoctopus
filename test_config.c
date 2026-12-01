@@ -108,7 +108,7 @@ static void test_good(const char *path) {
 	CHECK(c.soc_mode == SOC_MODE_FOLLOW && c.soc_interval == 10 && c.soc_nominal_ah == 3140 &&
 			!strcmp(c.soc_base, "batsoc") && !strcmp(c.soc_node, "batsoc") &&
 			!strcmp(c.soc_device_name, "Thuisbatterij") && c.soc_expire == 300, "battery_soc");
-	CHECK(c.soc_reserve == 20 && c.soc_worst_power == 13800 && c.soc_vbat_cutoff == 44.8 &&
+	CHECK(c.soc_reserve == 25 && c.soc_worst_power == 13800 && c.soc_vbat_cutoff == 44.8 &&
 			c.soc_i_max == 456 && c.soc_inverters == 3 && c.soc_loss[0] == 25.8 &&
 			c.soc_loss[1] == 0.0094 && c.soc_loss[2] == 1.15e-5 && c.soc_initial_price == 0.25,
 			"battery_soc: extractable and cost");
@@ -226,7 +226,9 @@ static void test_broken(void) {
 			"battery_plan: refresh must be between 5 and 900 (s)");
 	broken("soc mode", "\"mode\": \"follow\"", "\"mode\": \"replay\"",
 			"battery_soc: mode must be \"off\", \"follow\" or \"log\"");
-	broken("soc reserve", "\"reserve\": 20", "\"reserve\": 100",
+	broken("plan without soc", "\"mode\": \"follow\"", "\"mode\": \"off\"",
+			"battery_plan: needs \"battery_soc\"");
+	broken("soc reserve", "\"reserve\": 25", "\"reserve\": 100",
 			"battery_soc: reserve must be between 0 and 100 (%)");
 	broken("soc loss", "\"loss\": [ 25.8, 0.0094, 1.15e-5 ]", "\"loss\": [ 25.8, -0.0094, 1.15e-5 ]",
 			"battery_soc: loss: three numbers");

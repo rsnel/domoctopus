@@ -651,6 +651,9 @@ typedef struct data_s {
 	double soc_delivered;		/* kWh AC delivered */
 	double soc_charged;		/* kWh AC charged */
 	double soc_unpriced;		/* kWh AC charged without a known price */
+	double soc_est;			/* %, the estimate of the state of charge */
+	double soc_est_sd;		/* %, its uncertainty */
+	double soc_est_when;		/* monotonic, 0: none */
 
 	/* battery_control: the mode and setpoint of the cluster from the
 	 * select and the slider in HA; protected by bc_mutex (the MQTT
@@ -4572,6 +4575,8 @@ static void solar_manage(data_t *d) {
 #define PLAN_CMDS_RETRY		60	/* s */
 #define PLAN_PUBLISH		5	/* s, the plan on MQTT at least this often */
 #define PLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
+#define PLAN_EST_FRESH		120	/* s, the estimate of the state of charge */
+#define PLAN_RESERVE_HYST	0.5	/* %, above the reserve again before discharging */
 #define SOC_BATTERY_FRESH	60	/* s, data of the battery inverter for a row
 					   of batstats and the cost price */
 
@@ -4732,6 +4737,18 @@ static void plan_manage(data_t *d) {
 		in.allowed[k] = fuse_max_current(&d->fuse[k], c->plan_horizon, c->plan_margin);
 	pthread_mutex_unlock(&d->e.mutex);
 
+	// our own estimate of the state of charge decides about the reserve
+	static int reserve_low = 1;
+	pthread_mutex_lock(&d->solar_mutex);
+	in.est_valid = d->soc_est_when && now_d - d->soc_est_when < PLAN_EST_FRESH;
+	in.est_soc = d->soc_est;
+	pthread_mutex_unlock(&d->solar_mutex);
+	if (in.est_valid) {
+		if (in.est_soc <= c->soc_reserve) reserve_low = 1;
+		else if (in.est_soc >= c->soc_reserve + PLAN_RESERVE_HYST) reserve_low = 0;
+	}
+	in.est_low = reserve_low;
+
 	pthread_mutex_lock(&bat->mutex);
 	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
 	in.battery[0] = bat->l1.power;
@@ -4764,7 +4781,7 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: s, s: b, s: f, s: f}",
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
@@ -4780,6 +4797,9 @@ static void plan_manage(data_t *d) {
 			"meter_valid", in.meter_valid,
 			"grid_source", grid_source_names[source],
 			"battery_valid", in.battery_valid,
+			"est_soc", in.est_valid ? json_real(round(100*in.est_soc)/100) : json_null(),
+			"reserve", c->soc_reserve,
+			"at_reserve", in.est_valid && in.est_low,
 			"soc", in.soc,
 			"vbat", in.vbat);
 	if (c->plan_compare_topic) {
@@ -5314,6 +5334,11 @@ static void soc_tick(data_t *d) {
 
 	// the extractable energy and its cost price, also without new rows
 	if (!st.init) return;
+	pthread_mutex_lock(&d->solar_mutex);
+	d->soc_est = 100*st.soc;
+	d->soc_est_sd = 100*sqrt(st.var);
+	d->soc_est_when = monotonic_d();
+	pthread_mutex_unlock(&d->solar_mutex);
 	bs_extract_params_t xp = { .power = c->soc_worst_power, .soc_floor = c->soc_reserve/100,
 		.v_min = c->soc_vbat_cutoff, .i_max = c->soc_i_max, .units = c->soc_inverters,
 		.loss = { c->soc_loss[0], c->soc_loss[1], c->soc_loss[2] }, .step = 30 };

@@ -48,8 +48,12 @@ typedef struct bp_input_s {
 	double voltage[3];	/* V per phase */
 	double battery[3];	/* W per phase, + delivering (discharging) */
 	double allowed[3];	/* A per phase, what the fuse allows (fuse_max_current) */
-	double soc;		/* % */
+	double soc;		/* % of the BMS (only for its own limit) */
 	double vbat;		/* V */
+	int est_valid;		/* a fresh estimate of the state of charge (batsoc) */
+	int est_low;		/* the estimate is at or below the reserve (with
+				   hysteresis, decided by the caller) */
+	double est_soc;		/* %, the estimate */
 } bp_input_t;
 
 typedef struct bp_params_s {
@@ -78,7 +82,9 @@ typedef struct bp_plan_s {
  * battery data: CHARGE, DISCHARGE, NODISC and NOCHRG become IDLE (they
  * need the power of the cluster); ZERO, NODISC and NOCHRG use the
  * estimate loads_and_solar = grid + battery + bias; IDLE when it would
- * discharge with soc <= soc_min or vbat <= vbat_min.
+ * discharge with soc <= soc_min (the BMS, the Sunny Island misbehaves
+ * below 11 %) or vbat <= vbat_min, and also when our own estimate of the
+ * state of charge is at the reserve (est_low) or unknown.
  *
  * Then the fuses: the cluster spreads its power evenly over the phases,
  * so with S the total of the cluster, phase k carries

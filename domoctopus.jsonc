@@ -121,7 +121,9 @@
 	//
 	// also the energy that can still be delivered to the house/grid in
 	// the worst case: at worst_power W AC down to the reserve (% of the
-	// estimated state of charge), ending earlier below vbat_cutoff V, at
+	// estimated state of charge; the battery plan never discharges below
+	// it either, the SoC of the BMS only counts for its own limit
+	// soc_min of battery_plan), ending earlier below vbat_cutoff V, at
 	// most i_max A from the battery, with a loss per inverter of
 	// loss[0] + loss[1] P + loss[2] P^2 W (P W AC per inverter; the
 	// defaults: 25.8 W no-load and 95.8 % at best from the data sheet,
@@ -131,7 +133,7 @@
 	// average cost; initial_price: EUR/kWh of what is in it at the start
 	"battery_soc": { "mode": "follow", "interval": 10, "nominal_ah": 3140,
 		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300,
-		"reserve": 20, "worst_power": 13800, "vbat_cutoff": 44.8, "i_max": 456,
+		"reserve": 25, "worst_power": 13800, "vbat_cutoff": 44.8, "i_max": 456,
 		"inverters": 3, "loss": [ 25.8, 0.0094, 1.15e-5 ], "initial_price": 0.25 },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },

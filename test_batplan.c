@@ -38,6 +38,8 @@ static void house(bp_input_t *in, int cmd, double l1, double l2, double l3, doub
 	in->meter_valid = in->battery_valid = 1;
 	in->soc = 60;
 	in->vbat = 52;
+	in->est_valid = 1;
+	in->est_soc = 55;
 	for (int k = 0; k < 3; k++) {
 		in->battery[k] = battery/3;
 		in->grid[k] = load[k] - in->battery[k];
@@ -147,6 +149,30 @@ static void test_low_battery(void) {
 	in.vbat = 44.8;
 	plan(&in, &o, r);
 	CHECK(o.mode == BP_MODE_IDLE, "%s", r);
+
+	// our own estimate at the reserve: no discharge, even if the BMS says 60 %
+	house(&in, BP_DISCHARGE, 500, 500, 500, 0);
+	in.est_low = 1; in.est_soc = 24.9;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_IDLE && strstr(r, "at the reserve (24.9 %)"), "%s", r);
+	house(&in, BP_ZERO, 500, 500, 500, 0);
+	in.est_low = 1;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_IDLE, "ZERO at the reserve: %s", r);
+	house(&in, BP_ZERO, -500, -500, -500, 0);
+	in.est_low = 1;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_ZERO && o.setpoint < 0, "charging from solar at the reserve: %s", r);
+	// no estimate: no discharge
+	house(&in, BP_NOCHRG, 500, 500, 500, 0);
+	in.est_valid = 0;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_IDLE && strstr(r, "no estimate"), "%s", r);
+	// the fuses don't force a discharge below the reserve either
+	house(&in, BP_IDLE, 7000, 300, 300, 0);
+	in.est_low = 1;
+	plan(&in, &o, r);
+	CHECK(o.setpoint == 0 && o.conflict, "fuse at the reserve: %s", r);
 
 	// charging is fine with a low battery
 	house(&in, BP_CHARGE, 500, 500, 500, 0);

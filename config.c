@@ -915,7 +915,7 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 	c->soc_node = "batsoc";
 	c->soc_device_name = "Thuisbatterij";
 	c->soc_expire = 300;
-	c->soc_reserve = 20;
+	c->soc_reserve = 25;
 	c->soc_worst_power = 13800;
 	c->soc_vbat_cutoff = 44.8;
 	c->soc_i_max = 456;
@@ -1176,6 +1176,10 @@ int config_load(config_t *c, const char *path) {
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
 			parse_battery_control(c, battery) || parse_battery_plan(c, plan) ||
 			parse_battery_soc(c, soc)) return -1;
+	// the reserve of the plan is in our own estimate of the state of charge
+	if (c->plan_mode != PLAN_MODE_OFF && c->soc_mode == SOC_MODE_OFF)
+		return fail("battery_plan", "needs \"battery_soc\" (its estimate of the state of "
+				"charge decides the reserve)");
 
 	return 0;
 }

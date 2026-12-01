@@ -607,7 +607,10 @@ function renderSolar() {
 				["plan", H(esc(bp.plan) + (bp.plan === "Idle" ? "" : (bp.plan === "Zero Export" ? ", estimate " : ", ") +
 					num(bp.setpoint, "W", 0) + " AC (+ delivering)"))],
 				["the fuses allow", H(rng)],
-				["battery", H(bp.battery_valid ? num(bp.soc, "%", 0) + ", " + num(bp.vbat, "V", 2) : pill("no data", "bad"))],
+				["state of charge", H((bp.est_soc === null || bp.est_soc === undefined ? pill("no estimate: no discharge", "bad") :
+					num(bp.est_soc, "%", 1) + " (reserve " + num(bp.reserve, "%", 0) + ")" +
+					(bp.at_reserve ? " " + pill("at the reserve", "warn") : "")) +
+					", BMS " + (bp.battery_valid ? num(bp.soc, "%", 0) + ", " + num(bp.vbat, "V", 2) : pill("no data", "bad")))],
 				["why", bp.reason]];
 			if ("script" in bp) rows.push(["command_from_db", bp.script === null ? "– (nothing heard)" :
 				H(esc(bp.script) + " " + pill(bp.agree ? "agrees" : "differs", bp.agree ? "on" : "warn"))]);

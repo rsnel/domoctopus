@@ -419,8 +419,13 @@ First the rules of the script:
 
 an unknown command, no grid data (energy meter 5 s, P1 15 s), or no data of the battery
 inverter (60 s) give IDLE; IDLE also when the plan would discharge with
-the state of charge <= soc_min (11 %) or the battery voltage <= vbat_min
-(44.8 V). The label is the one the script publishes on si60h/command
+our own estimate of the state of charge (battery_soc, batsoc.c) at the
+reserve (25 %, the "reserve" of battery_soc; again above it at +0.5 %)
+or unknown (older than 120 s; so battery_plan needs battery_soc), and
+when the SoC of the BMS <= soc_min (11 %; the BMS SoC is not accurate,
+but the Sunny Island misbehaves below it) or the battery voltage <=
+vbat_min (44.8 V). Charging (from the sun in ZERO, NODISC) goes on at the
+reserve. The label is the one the script publishes on si60h/command
 ("CHARGE", "NODISC (ZERO)", "NOCHRG (IDLE)", ...). Two differences: the
 script writes 40149 := the estimate (or 9000) when the battery protection
 makes it IDLE (harmless, 40805 On), the plan says 0; and the script uses
