@@ -6,7 +6,8 @@
 -- is the same quarter yesterday
 CREATE TABLE IF NOT EXISTS netload (
 	netload_start BIGINT NOT NULL PRIMARY KEY,	-- unix time of the quarter
-	netload_kwh DOUBLE NOT NULL
+	netload_kwh DOUBLE NOT NULL,
+	netload_hp_kwh DOUBLE NULL			-- of it the heat pump (the Wh of the Faikins)
 );
 
 -- the command the planner chose for every quarter, at its start (next to
@@ -27,5 +28,5 @@ CREATE OR REPLACE VIEW v_dayplan AS
 SELECT dayplan_start, FROM_UNIXTIME(dayplan_start) AS quarter, dayplan_command,
 	(SELECT command FROM commands WHERE command_start <= dayplan_start
 		ORDER BY command_start DESC, command_id DESC LIMIT 1) AS command,
-	dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, netload_kwh
+	dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, netload_kwh, netload_hp_kwh
 FROM dayplan LEFT JOIN netload ON netload_start = dayplan_start;

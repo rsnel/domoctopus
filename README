@@ -341,7 +341,10 @@ EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin
 
 The net load is measured on every round of mangrid (the grid, EMETER or
 P1, plus what the battery delivers) and a quarter with at least 600 s of
-data goes into the table netload; the history of "days" days is read at
+data goes into the table netload, with what the heat pump used of it
+(netload_hp_kwh: the Wh counter of the Faikins, which report the whole
+5MXM90N system, the highest fresh one; NULL when it isn't known at
+both ends of the quarter); the history of "days" days is read at
 startup. The tables: dayplan.sql (also a view v_dayplan, the planner
 next to the commands).
 

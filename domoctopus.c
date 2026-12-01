@@ -4624,6 +4624,7 @@ static void solar_manage(data_t *d) {
 #define DAYPLAN_EST_FRESH	120	/* s, the estimate of the state of charge */
 #define DAYPLAN_GAP		10	/* s, a longer gap in the measurement counts this long */
 #define DAYPLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
+#define DAYPLAN_AIRCO_FRESH	120	/* s, the state of a Faikin */
 
 static struct {
 	/* the net load per quarter, by quarter number modulo DAYPLAN_HIST */
@@ -4634,6 +4635,8 @@ static struct {
 	/* the quarter being measured */
 	long long acc_start;
 	double acc_kwh, acc_s, acc_last;
+	double hp_wh_start;		/* Wh counter of the heat pump at its start */
+	int hp_wh_valid;
 	/* the prices from the start of the quarter of fetched_t */
 	int n;
 	long long start[DAYPLAN_MAX];
@@ -4705,8 +4708,29 @@ static void dayplan_hist_load(data_t *d, time_t now) {
 	dayplan.hist_loaded = 1;
 }
 
+/* the energy counter (Wh) of the heat pump: every Faikin reports the
+ * consumption of the whole system (the outdoor unit and all indoor
+ * units), the highest fresh one counts; -1 if none */
+static double dayplan_hp_wh(data_t *d) {
+	config_t *c = &d->cfg;
+	time_t now = monotonic_s();
+	double wh = -1;
+
+	pthread_mutex_lock(&d->mutex);
+	for (int i = 0; i < c->no_aircos; i++) {
+		json_t *v = json_object_get(c->aircos[i].state, "Wh");
+		if (!c->aircos[i].state || now - c->aircos[i].heard > DAYPLAN_AIRCO_FRESH ||
+				!json_is_number(v)) continue;
+		if (json_number_value(v) > wh) wh = json_number_value(v);
+	}
+	pthread_mutex_unlock(&d->mutex);
+
+	return wh;
+}
+
 /* the net load of this quarter, on every round of mangrid; a finished
- * quarter goes to the table netload */
+ * quarter goes to the table netload, with what the heat pump used (part
+ * of the net load; NULL if the counter is not known at both ends) */
 static void dayplan_measure(data_t *d, time_t t) {
 	long long q = t - t%DAYPLAN_QUARTER;
 	double now = monotonic_d(), dt = dayplan.acc_last ? now - dayplan.acc_last : 0;
@@ -4716,17 +4740,22 @@ static void dayplan_measure(data_t *d, time_t t) {
 
 	dayplan.acc_last = now;
 	if (q != dayplan.acc_start) {
+		double wh = d->cfg.no_aircos ? dayplan_hp_wh(d) : -1;
 		if (dayplan.acc_start && dayplan.acc_s >= DAYPLAN_COVER) {
 			double kwh = dayplan.acc_kwh*DAYPLAN_QUARTER/dayplan.acc_s;
+			double hp = (wh - dayplan.hp_wh_start)/1000;
+			my_bool hp_null = !dayplan.hp_wh_valid || wh < 0 || hp < 0 || hp > 10;
 			long long start = dayplan.acc_start;
-			MYSQL_BIND param[2] = {
+			MYSQL_BIND param[3] = {
 				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &kwh },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &hp, .is_null = &hp_null },
 			};
 			dayplan_hist_put(start, kwh);
-			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh ) "
-						"VALUES ( ?, ? ) ON DUPLICATE KEY UPDATE "
-						"netload_kwh = VALUES(netload_kwh)", param) < 0) {
+			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
+						"netload_hp_kwh ) VALUES ( ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+						"netload_kwh = VALUES(netload_kwh), "
+						"netload_hp_kwh = VALUES(netload_hp_kwh)", param) < 0) {
 				if (!dayplan.warned_net) WARNING("day planner: unable to store "
 						"the net load in netload (see dayplan.sql)");
 				dayplan.warned_net = 1;
@@ -4736,6 +4765,9 @@ static void dayplan_measure(data_t *d, time_t t) {
 		}
 		dayplan.acc_start = q;
 		dayplan.acc_kwh = dayplan.acc_s = 0;
+		// the counter at the start of a quarter that is measured from its start
+		dayplan.hp_wh_start = wh;
+		dayplan.hp_wh_valid = wh >= 0 && t - q < DAYPLAN_GAP;
 	}
 	if (dt <= 0) return;
 	if (dt > DAYPLAN_GAP) dt = DAYPLAN_GAP;
