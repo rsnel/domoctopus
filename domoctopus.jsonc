@@ -310,7 +310,12 @@
 	//   command/<mqtt_name>/control   JSON: power, mode (H/C/A/D/F), temp, target, env
 	// In "remote" control domoctopus sends the room temperature (env) and
 	// the band around the setpoint (target: [min, max]) every
-	// control_interval seconds; Faikin regulates the unit itself.
+	// control_interval seconds; Faikin regulates the unit itself (it falls
+	// back to its own auto mode when this stops); for an airco of more
+	// rooms (the basement) the room furthest from its setpoint is the
+	// reference; cool and dry get env only (the unit keeps its target);
+	// "local": only power, mode and temp (the setpoint). For now this is a
+	// dry run: shown on domoctopus/<airco>/wanted and the status page.
 	// "temp" in the state is then our own env, the unit's own sensor is
 	// "achome", that is what the airco sensors below read.
 	"aircos": {

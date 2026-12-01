@@ -5510,6 +5510,8 @@ static void airco_manage(data_t *d) {
 	int chosen[AIRCO_MAX], running[AIRCO_MAX], heat = dayplan_heat_now(), found;
 	const char *names[AIRCO_MAX];
 	double setpoint[AIRCO_MAX];
+	double rtemp[AIRCO_MAX][8], rsp[AIRCO_MAX][8];
+	int nrooms[AIRCO_MAX];
 	char why[256];
 	json_t *all;
 
@@ -5536,6 +5538,12 @@ static void airco_manage(data_t *d) {
 		for (int r = 0; r < a->no_rooms; r++)
 			if (a->rooms[r]->setpoint_valid && !(a->rooms[r]->setpoint <= setpoint[i]))
 				setpoint[i] = a->rooms[r]->setpoint;
+		// the temperature and setpoint of every room, for remote control
+		nrooms[i] = a->no_rooms < 8 ? a->no_rooms : 8;
+		for (int r = 0; r < nrooms[i]; r++) {
+			rtemp[i][r] = a->rooms[r]->temp_valid ? a->rooms[r]->temp : NAN;
+			rsp[i][r] = a->rooms[r]->setpoint_valid ? a->rooms[r]->setpoint : NAN;
+		}
 	}
 	pthread_mutex_unlock(&d->mutex);
 
@@ -5563,6 +5571,29 @@ static void airco_manage(data_t *d) {
 				"target", isfinite(w.target) ? json_real(w.target) : json_null(),
 				"why", w.why, "running", running[i] < 0 ? json_null() :
 				json_string(am_mode_name(running[i])), "sent", 0);
+		{	// what would go to command/<name>/control (Faikout): remote:
+			// the room temperature (env) and the band (target) every
+			// control_interval s, local: the setpoint (temp)
+			json_t *ctl = json_pack("{s: b}", "power", w.power);
+			char ctopic[160];
+			if (w.power) {
+				am_control_t rc;
+				const char *letter = !strcmp(w.mode, "heat") ? "H" : !strcmp(w.mode, "cool") ? "C" : "D";
+				json_object_set_new(ctl, "mode", json_string(letter));
+				if (c->airco_remote) {
+					am_control(chosen[i], rtemp[i], rsp[i], nrooms[i], c->airco_band, &rc);
+					if (isfinite(rc.env)) json_object_set_new(ctl, "env", json_real(round(100*rc.env)/100));
+					if (isfinite(rc.lo)) json_object_set_new(ctl, "target",
+							json_pack("[f, f]", rc.lo, rc.hi));
+					if (rc.room >= 0) json_object_set_new(j, "reference_room",
+							json_string(c->aircos[i].rooms[rc.room]->id));
+				} else if (isfinite(w.target)) json_object_set_new(ctl, "temp", json_real(w.target));
+			}
+			snprintf(ctopic, sizeof(ctopic), "command/%s/control", c->aircos[i].mqtt_name);
+			json_object_set_new(j, "topic", json_string(ctopic));
+			json_object_set_new(j, "payload", ctl);
+			if (w.power && c->airco_remote) json_object_set_new(j, "every", json_integer(c->airco_control_interval));
+		}
 		json_array_append(all, j);
 		text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 		json_decref(j);

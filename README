@@ -406,8 +406,14 @@ conflict: a warning in the log and the binary sensor "Airco conflict"
 in HA (domoctopus/airco/conflict, the reason as an attribute) for a
 notification. What would be sent to every airco (power, mode heat/cool/
 dry, the target: the highest setpoint of its rooms when it heats) is
-published on domoctopus/<airco>/wanted and shown on the status page;
-nothing is sent yet (dry run).
+published on domoctopus/<airco>/wanted and shown on the status page,
+with the message for command/<name>/control (Faikout): {"power": false}
+when off, else power, mode (H, C, D) and with "control": "remote" of
+airco_defaults the room temperature as env (the room furthest from its
+setpoint for an airco of more rooms) and, when heating, target
+[setpoint - band, setpoint + band], every control_interval s (Faikout
+falls back to its own auto mode when it stops); "local": temp, the
+setpoint. Nothing is sent yet (dry run).
 
 Per quarter netload also gets what the heat pump used (the Wh of the
 Faikins), what the boiler used for heating (nrgheat) and for hot water

@@ -77,6 +77,24 @@ int main(void) {
 	am_wanted(-1, 1, 20.5, &w);
 	CHECK(w.power == 0 && strstr(w.why, "no mode"), "not chosen: off");
 
+	// remote control: the basement, three rooms
+	{
+		double temp[3] = { 19.0, 17.5, NAN }, sp[3] = { 20.0, 18.0, 19.0 };
+		am_control_t c;
+		am_control(AM_HEAT, temp, sp, 3, 0.5, &c);
+		CHECK(c.room == 0 && c.env == 19.0 && c.lo == 19.5 && c.hi == 20.5,
+				"heat: the room furthest below its setpoint (1.0 below)");
+		am_control(AM_COOL, temp, sp, 3, 0.5, &c);
+		CHECK(c.room == 1 && c.env == 17.5 && isnan(c.lo) && isnan(c.hi),
+				"cool: the room furthest above it, no target");
+		double t2[2] = { NAN, NAN }, s2[2] = { 20, 20 };
+		am_control(AM_HEAT, t2, s2, 2, 0.5, &c);
+		CHECK(c.room == -1 && isnan(c.env), "no temperature: nothing");
+		double t3[1] = { 21.0 }, s3[1] = { NAN };
+		am_control(AM_HEAT, t3, s3, 1, 0.5, &c);
+		CHECK(c.room == 0 && c.env == 21.0 && isnan(c.lo), "no setpoint: env only");
+	}
+
 	printf("test_aircomode: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }

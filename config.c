@@ -1126,7 +1126,7 @@ static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 int config_load(config_t *c, const char *path) {
 	json_error_t error;
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
-	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
+	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
 	       *plan = NULL, *soc = NULL, *dayplan = NULL;
 	struct stat st;
@@ -1184,7 +1184,7 @@ int config_load(config_t *c, const char *path) {
 				"relay_boards", &boards, "boiler", &boiler,
 				"pumps", &pumps, "radiators", &radiators,
 				"sensors", &sensors, "rooms", &rooms,
-				"aircos", &aircos, "airco_defaults", &dummy,
+				"aircos", &aircos, "airco_defaults", &airco_defaults,
 				"fans", &dummy, "heat_price", &heat_price,
 				"http", &http, "floor_maintenance", &maint,
 				"fuses", &fuses, "solar_control", &solar,
@@ -1242,6 +1242,25 @@ int config_load(config_t *c, const char *path) {
 	link_aircos(c);
 
 	if (parse_heat_price(c, heat_price)) return -1;
+
+	// how the aircos are controlled (the cop curve is not used, cop.c is)
+	c->airco_remote = 1;
+	c->airco_control_interval = 60;
+	c->airco_band = 0.5;
+	if (airco_defaults) {
+		const char *control = "remote";
+		json_t *cop;
+		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: i, s?: F, s?: o}",
+					"control", &control, "control_interval", &c->airco_control_interval,
+					"band", &c->airco_band, "cop", &cop)) return -1;
+		if (!strcmp(control, "remote")) c->airco_remote = 1;
+		else if (!strcmp(control, "local")) c->airco_remote = 0;
+		else return fail("airco_defaults", "control must be \"remote\" or \"local\"");
+		if (c->airco_control_interval < 10 || c->airco_control_interval > 600)
+			return fail("airco_defaults", "control_interval must be between 10 and 600 (s)");
+		if (c->airco_band < 0.1 || c->airco_band > 3)
+			return fail("airco_defaults", "band must be between 0.1 and 3 (C)");
+	}
 
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
 			parse_battery_control(c, battery) || parse_battery_plan(c, plan) ||

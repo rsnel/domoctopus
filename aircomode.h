@@ -56,4 +56,20 @@ typedef struct am_wanted_s {
 
 void am_wanted(int mode, int heat_pump, double setpoint, am_wanted_t *w);
 
+/* remote control of Faikout: command/<name>/control {"env": the room
+ * temperature, "target": [min, max]}, sent more often than its timeout;
+ * the reference room of an airco that serves more rooms (the basement):
+ * heat, the room furthest below its setpoint, cool and dry the one
+ * furthest above it; temp[i], setpoint[i] of its n rooms (NAN: unknown);
+ * env NAN when no room has a temperature; heat: target the setpoint of
+ * that room +- band, cool and dry: no target (lo = hi = NAN, the unit
+ * keeps its own) */
+typedef struct am_control_s {
+	double env, lo, hi;
+	int room;		/* index of the reference room, -1: none */
+} am_control_t;
+
+void am_control(int mode, const double *temp, const double *setpoint, int n, double band,
+		am_control_t *ctl);
+
 #endif /* INCLUDE_DOMOCTOPUS_AIRCOMODE_H */

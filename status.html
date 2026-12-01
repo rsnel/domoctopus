@@ -664,7 +664,10 @@ function renderSolar() {
 			kv(am.aircos.map(a => [a.airco, H(esc(a.chosen) + " → " + (a.power ? esc(a.mode) +
 				(a.target === null ? "" : " " + num(a.target, "°C", 1)) : "off") +
 				' <span class="muted">(' + esc(a.why) + "; now " + (a.running === null ? "?" : esc(a.running)) +
-				(a.sent ? "" : ", not sent: dry run") + ')</span>')])) +
+				(a.sent ? "" : ", not sent: dry run") + ')</span>' +
+				(a.payload ? '<br><span class="muted" style="font-size:12px">' + esc(a.topic) + " " +
+				esc(JSON.stringify(a.payload)) + (a.every ? " every " + a.every + " s" : "") +
+				(a.reference_room ? " (" + esc(a.reference_room) + ")" : "") + '</span>' : ""))])) +
 			'<p class="muted" style="font-size:12px">the mode per airco is chosen in Home Assistant; ' +
 			'the outdoor unit heats or cools, never both</p></div>';
 	}

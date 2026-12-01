@@ -102,3 +102,28 @@ void am_wanted(int mode, int heat_pump, double setpoint, am_wanted_t *w) {
 		return;
 	}
 }
+
+void am_control(int mode, const double *temp, const double *setpoint, int n, double band,
+		am_control_t *ctl) {
+	double best = -INFINITY;
+
+	ctl->env = ctl->lo = ctl->hi = NAN;
+	ctl->room = -1;
+	for (int i = 0; i < n; i++) {
+		double x;
+		if (!isfinite(temp[i])) continue;
+		// without a setpoint the room only counts if nothing else does
+		x = !isfinite(setpoint[i]) ? -1e9 : mode == AM_HEAT ? setpoint[i] - temp[i] :
+			temp[i] - setpoint[i];
+		if (x > best) {
+			best = x;
+			ctl->room = i;
+		}
+	}
+	if (ctl->room < 0) return;
+	ctl->env = temp[ctl->room];
+	if (mode == AM_HEAT && isfinite(setpoint[ctl->room])) {
+		ctl->lo = setpoint[ctl->room] - band;
+		ctl->hi = setpoint[ctl->room] + band;
+	}
+}
