@@ -97,4 +97,21 @@ double dp_marginal(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t
 
 void dp_free(dp_plan_t *pl);
 
+/* prices after the end of the known ones, from the share of wind and
+ * solar in the load (NED): buy = offset of the hour of the day (UTC) +
+ * slope x share, fitted by least squares on the known prices (an offset
+ * per hour, one slope); sell = buy - the mean of buy - sell */
+typedef struct dp_pricefit_s {
+	double offset[24], slope, spread;
+	double rms;		/* EUR/kWh, of the fit */
+	int n;			/* quarters it is fitted on, 0: no fit */
+} dp_pricefit_t;
+
+/* share, buy, sell, hour (0..23) of n quarters; 0, or -1 if there are not
+ * enough (min_n) or an hour has none */
+int dp_fit_prices(const double *share, const double *buy, const double *sell, const int *hour,
+		int n, int min_n, dp_pricefit_t *f);
+
+double dp_fit_buy(const dp_pricefit_t *f, int hour, double share);
+
 #endif /* INCLUDE_DOMOCTOPUS_DAYPLAN_H */

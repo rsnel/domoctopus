@@ -205,8 +205,38 @@ static void test_marginal(void) {
 	dp_free(&pl);
 }
 
+/* the prices from the share of wind and solar */
+static void test_fit(void) {
+	enum { N = 28*96 };
+	static double share[N], buy[N], sell[N];
+	static int hour[N];
+	dp_pricefit_t f;
+	unsigned r = 1;
+
+	// buy = 0.20 + 0.05 x (hour in the evening) - 0.30 x share + noise
+	for (int i = 0; i < N; i++) {
+		r = r*1103515245 + 12345;
+		hour[i] = i/4%24;
+		share[i] = 0.1 + 0.8*((r >> 8)%1000)/1000.0;
+		buy[i] = 0.20 + (hour[i] >= 17 && hour[i] < 21 ? 0.05 : 0) - 0.30*share[i] +
+			0.01*(((r >> 4)%100)/100.0 - 0.5);
+		sell[i] = buy[i] - 0.11;
+	}
+	CHECK(dp_fit_prices(share, buy, sell, hour, N, 7*96, &f) == 0, "fitted");
+	CHECK(fabs(f.slope + 0.30) < 0.005, "the slope %.4f", f.slope);
+	CHECK(fabs(f.offset[3] - 0.20) < 0.003 && fabs(f.offset[18] - 0.25) < 0.003,
+			"the hours %.4f %.4f", f.offset[3], f.offset[18]);
+	CHECK(fabs(f.spread - 0.11) < 1e-9 && f.rms < 0.004, "spread %.4f, rms %.4f", f.spread, f.rms);
+	CHECK(fabs(dp_fit_buy(&f, 18, 0.5) - 0.10) < 0.005, "predicted");
+	CHECK(dp_fit_prices(share, buy, sell, hour, 100, 7*96, &f) == -1 && isnan(dp_fit_buy(&f, 3, 0.5)),
+			"too few: no fit");
+	CHECK(dp_fit_prices(share, buy, sell, hour, 96*7, 96*7, &f) == 0, "a week is enough");
+	CHECK(dp_fit_prices(share, buy, sell, hour, 60, 48, &f) == -1, "an hour without quarters");
+}
+
 int main(void) {
 	test_step();
+	test_fit();
 	test_marginal();
 	test_arbitrage();
 	test_reference();

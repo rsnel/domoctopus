@@ -634,18 +634,21 @@ function renderSolar() {
 			const t = x => new Date(x*1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 			html += kv([["this quarter", H(esc(dp.command) + ", " + num(dp.kwh, "kWh", 1) + " of " +
 					num(dp.kwh_max, "kWh", 1) + " above the reserve (" + num(dp.soc, "%", 1) + ")")],
-				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)"],
+				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)" +
+					(dp.predicted_until ? ", predicted until " + t(dp.predicted_until) : "")],
 				["expected", H(num(dp.expected_cost, "€", 2) + " against " + num(dp.cost_without, "€", 2) +
 					" without battery, " + num(dp.kwh_out, "kWh", 0) + " out" +
 					(dp.forecast_unknown ? " " + pill(dp.forecast_unknown + " quarters without forecast", "warn") : ""))],
-				["margin", H(num(dp.margin, "€/kWh", 2))]].concat("heat" in dp ? [["heating (airco rooms)",
+				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.price_fit ? [["prices after that (NED)",
+					H(num(dp.price_fit.slope, "€/kWh", 3) + " per share of wind and solar in the load, rms " +
+					num(dp.price_fit.rms, "€/kWh", 3) + " (" + dp.price_fit.quarters + " quarters)")]] : []).concat("heat" in dp ? [["heating (airco rooms)",
 					dp.heat === null ? H(pill("unknown", "warn") + " (outdoor temperature, gas price?)") :
 					H(pill(dp.heat === "heat_pump" ? "heat pump" : "gas", dp.heat === "heat_pump" ? "on" : "") +
 					" heat pump " + num(dp.hp_heat_price, "€/kWh", 3) + " (electricity " +
 					num(dp.electricity_price, "€/kWh", 3) + " / COP " + num(dp.cop, "", 2) + " at " +
 					num(dp.t_out, "°C", 1) + "), gas " + num(dp.gas_heat_price, "€/kWh", 3))]] : [])) +
 				'<details><summary>the plan (' + dp.runs.length + ' changes)</summary>' +
-				kv(dp.runs.map(r => [t(r.start), H(esc(r.command) + (r.heat ? ", " + (r.heat === "heat_pump" ?
+				kv(dp.runs.map(r => [t(r.start) + (r.predicted ? " (predicted)" : ""), H(esc(r.command) + (r.heat ? ", " + (r.heat === "heat_pump" ?
 					"heat pump" : "gas") : "") + ' <span class="muted">' +
 					num(r.kwh, "kWh", 0) + ", " + num(r.buy, "€/kWh", 3) + '</span>')])) + '</details>' +
 				'<p class="muted" style="font-size:12px">' + (dp.mode === "on" ?

@@ -918,13 +918,21 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_modes = DP_MODES_ALL;
 	c->dayplan_days = 7;
 	c->dayplan_heat_pump = 1;
+	c->dayplan_extend = 24;
+	c->dayplan_fit_days = 28;
 	if (!j) return 0;
-	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b}",
+	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
+				"s?: i, s?: i}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
 				"modes", &modes, "days", &c->dayplan_days,
-				"heat_pump", &c->dayplan_heat_pump)) return -1;
+				"heat_pump", &c->dayplan_heat_pump, "extend", &c->dayplan_extend,
+				"fit_days", &c->dayplan_fit_days)) return -1;
+	if (c->dayplan_extend < 0 || c->dayplan_extend > 48)
+		return fail("day_planner", "extend must be between 0 and 48 (h)");
+	if (c->dayplan_fit_days < 7 || c->dayplan_fit_days > 60)
+		return fail("day_planner", "fit_days must be between 7 and 60");
 	if (!strcmp(mode, "off")) c->dayplan_mode = PLAN_MODE_OFF;
 	else if (!strcmp(mode, "dry_run")) c->dayplan_mode = PLAN_MODE_DRY_RUN;
 	else if (!strcmp(mode, "on")) c->dayplan_mode = PLAN_MODE_ON;

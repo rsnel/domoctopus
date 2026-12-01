@@ -116,7 +116,7 @@ static void test_good(const char *path) {
 	CHECK(c.dayplan_mode == PLAN_MODE_DRY_RUN && c.dayplan_margin == 0.05 &&
 			c.dayplan_power == 9000 && c.dayplan_eta == 0.926 && c.dayplan_standby == 100 &&
 			c.dayplan_levels == 121 && c.dayplan_days == 7 && c.dayplan_modes == 0x3f &&
-			c.dayplan_heat_pump == 1,
+			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 28,
 			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");

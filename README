@@ -356,6 +356,27 @@ battery_plan takes the command of the planner instead of the table
 commands; the fuses, the reserve and the BMS limits apply as before.
 Without a plan (no prices, no estimate) the table commands decides.
 
+Prices after the known ones (day_planner "extend", NED)
+------------------------------------------------------
+
+The Nationaal Energie Dashboard (ned.nl; its API is meant for energy
+management like this) forecasts wind on land, wind at sea, solar and the
+total load of the Netherlands 7 days ahead. ned_fetch.py (an account on
+ned.nl, the API key in ~/.ned.key or $NED_KEY) puts the forecasts and the
+measurements per quarter in the table ned (ned.sql); from cron, e.g.
+every hour: ned_fetch.py --sql | mariadb stroom. --probe lists the ids
+of the API (classifications, granularities, types), --selftest tests the
+parsing without the network.
+
+The planner fits the buy price every hour on the last fit_days days: an
+offset per hour of the day (UTC) plus a slope times the share of wind and
+solar in the load (measured); sell is buy minus the mean difference.
+With the forecast of the share it adds "extend" hours of predicted prices
+after the known ones to the plan. Only the commands of the known quarters
+are used; the predicted ones value what is left in the battery at the
+end of the known prices better than the median price (e.g. keep energy
+for a windless tomorrow evening, empty it before a windy day).
+
 Heat pump or gas (day_planner "heat_pump")
 ------------------------------------------
 

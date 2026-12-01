@@ -381,6 +381,8 @@ typedef struct config_s {
 	int dayplan_levels;		/* of the state of charge in the planning */
 	unsigned dayplan_modes;		/* allowed commands, 1 << bp_command_t */
 	int dayplan_days;		/* look back at most this many days for the net load */
+	int dayplan_extend;		/* h of predicted prices after the known ones (NED), 0: none */
+	int dayplan_fit_days;		/* days of prices and NED data to fit on */
 	int dayplan_heat_pump;		/* decide heat pump or gas per quarter (the rooms
 					   with an airco) */
 } config_t;

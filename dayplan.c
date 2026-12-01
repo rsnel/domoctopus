@@ -215,3 +215,43 @@ void dp_free(dp_plan_t *pl) {
 	pl->policy = NULL;
 	pl->n = 0;
 }
+
+int dp_fit_prices(const double *share, const double *buy, const double *sell, const int *hour,
+		int n, int min_n, dp_pricefit_t *f) {
+	double sx[24] = { 0 }, sy[24] = { 0 }, sxx = 0, sxy = 0, spread = 0, e2 = 0;
+	int cnt[24] = { 0 };
+
+	memset(f, 0, sizeof(*f));
+	if (n < min_n || n < 48) return -1;
+	for (int i = 0; i < n; i++) {
+		if (hour[i] < 0 || hour[i] > 23) return -1;
+		sx[hour[i]] += share[i];
+		sy[hour[i]] += buy[i];
+		cnt[hour[i]]++;
+		spread += buy[i] - sell[i];
+	}
+	for (int h = 0; h < 24; h++) if (!cnt[h]) return -1;
+	// the slope on the deviations from the mean of each hour
+	for (int i = 0; i < n; i++) {
+		int h = hour[i];
+		double x = share[i] - sx[h]/cnt[h], y = buy[i] - sy[h]/cnt[h];
+		sxx += x*x;
+		sxy += x*y;
+	}
+	f->slope = sxx > 0 ? sxy/sxx : 0;
+	for (int h = 0; h < 24; h++) f->offset[h] = (sy[h] - f->slope*sx[h])/cnt[h];
+	f->spread = spread/n;
+	f->n = n;
+	for (int i = 0; i < n; i++) {
+		double r = buy[i] - dp_fit_buy(f, hour[i], share[i]);
+		e2 += r*r;
+	}
+	f->rms = sqrt(e2/n);
+
+	return 0;
+}
+
+double dp_fit_buy(const dp_pricefit_t *f, int hour, double share) {
+	if (!f->n || hour < 0 || hour > 23) return NAN;
+	return f->offset[hour] + f->slope*share;
+}

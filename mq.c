@@ -2,6 +2,7 @@
 #include <math.h>
 #include <float.h>
 #include <assert.h>
+#include <string.h>
 #include "mq.h"
 #include "verbose.h"
 
@@ -165,6 +166,11 @@ static void *vsenda(size_t (*vp)(size_t, char*, const char*, const char*, va_lis
 		FATAL("message (%zu bytes) too long for buffer (%zu bytes)", size, sizeof(buf));
 
 	return send(m, path, size, buf);
+}
+
+/* a string of any length as it is */
+void mq_publishs(struct mosquitto *m, const char *path, const char *text) {
+	publish(m, path, strlen(text), text);
 }
 
 void mq_publishf(struct mosquitto *m, const char *path, const char *format, ...) {

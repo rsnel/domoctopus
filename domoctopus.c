@@ -4615,7 +4615,7 @@ static void solar_manage(data_t *d) {
  * decided at its start and kept (new prices halfway change only the
  * quarters after it); mangrid thread only */
 #define DAYPLAN_QUARTER		900	/* s */
-#define DAYPLAN_MAX		300	/* quarters of prices: until the end of tomorrow */
+#define DAYPLAN_MAX		400	/* quarters: until the end of tomorrow and predicted */
 #define DAYPLAN_HIST		(29*96)	/* quarters of net load in memory */
 #define DAYPLAN_COVER		600	/* s of a quarter measured, or it is not stored */
 #define DAYPLAN_PRICES_REFRESH	300	/* s, look for new prices */
@@ -4626,6 +4626,9 @@ static void solar_manage(data_t *d) {
 #define DAYPLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
 #define DAYPLAN_AIRCO_FRESH	120	/* s, the state of a Faikin */
 #define DAYPLAN_GAS_MAX		16	/* gas days */
+#define DAYPLAN_FIT_MAX		(60*96)	/* quarters to fit the prices on */
+#define DAYPLAN_NED_MAX		192	/* quarters of the NED forecast */
+#define DAYPLAN_FIT_REFRESH	3600	/* s, fit the prices again */
 #define DAYPLAN_KWH_PER_M3	9.7694	/* upper calorific value, as the heat price */
 #define DAYPLAN_HP_KWH		0.25	/* the heat pump at 1 kW for a quarter, to price it */
 #define DAYPLAN_HEAT_LOAD	0.5	/* the load of the indoor units for the COP */
@@ -4669,6 +4672,16 @@ static struct {
 	signed char heat[DAYPLAN_MAX];
 	double eprice[DAYPLAN_MAX], gas_heat[DAYPLAN_MAX];
 	double cop, t_out;		/* of the plan, NAN: unknown */
+	/* prices after the known ones, from NED (ned_fetch.py): the fit and
+	 * the forecast of the share of wind and solar in the load */
+	dp_pricefit_t fit;
+	time_t fit_fetched;		/* monotonic, 0: never */
+	int ned_n;
+	long long ned_start[DAYPLAN_NED_MAX];
+	double ned_share[DAYPLAN_NED_MAX];
+	int predicted;			/* quarters of the plan after the known prices */
+	long long plan_end;		/* the end of the plan, with the predicted ones */
+	int warned_ned;
 	/* of this quarter */
 	int cmd_heat;
 	double cmd_eprice, cmd_gas_heat;
@@ -4940,6 +4953,104 @@ static double dayplan_cop(config_t *c, double t_out) {
 	return cop > 0 ? cop : NAN;
 }
 
+typedef struct dayplan_fit_row_s {
+	long long start, buy, sell;
+	double share;
+	my_bool buy_null, sell_null, share_null;
+	int n;
+	double *x, *b, *s;
+	int *h;
+} dayplan_fit_row_t;
+
+static double dayplan_fx[DAYPLAN_FIT_MAX], dayplan_fb[DAYPLAN_FIT_MAX], dayplan_fs[DAYPLAN_FIT_MAX];
+static int dayplan_fh[DAYPLAN_FIT_MAX];
+
+static void dayplan_fit_row(void *priv) {
+	dayplan_fit_row_t *r = priv;
+
+	if (r->n == DAYPLAN_FIT_MAX || r->buy_null || r->sell_null || r->share_null) return;
+	dayplan_fx[r->n] = r->share;
+	dayplan_fb[r->n] = r->buy/1e5;
+	dayplan_fs[r->n] = r->sell/1e5;
+	dayplan_fh[r->n] = r->start/3600%24;
+	r->n++;
+}
+
+static void dayplan_ned_row(void *priv) {
+	dayplan_fit_row_t *r = priv;
+
+	if (dayplan.ned_n == DAYPLAN_NED_MAX || r->share_null) return;
+	dayplan.ned_start[dayplan.ned_n] = r->start;
+	dayplan.ned_share[dayplan.ned_n] = r->share;
+	dayplan.ned_n++;
+}
+
+/* the share of wind (on land, at sea) and solar in the load of the
+ * Netherlands, per quarter, from the table ned */
+#define DAYPLAN_SHARE "SUM(IF(ned_type IN (1, 2, 51), ned_volume, 0))/" \
+	"NULLIF(SUM(IF(ned_type = 59, ned_volume, 0)), 0)"
+
+/* fit the prices on the share of the last days (every hour), and the
+ * forecast of the share after the known prices; 1 if the forecast changed */
+static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
+	config_t *c = &d->cfg;
+	dayplan_fit_row_t r = { 0 };
+	long long from = q - c->dayplan_fit_days*86400LL, end = until + c->dayplan_extend*3600LL;
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+	};
+	MYSQL_BIND result[4] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.buy, .is_null = &r.buy_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.sell, .is_null = &r.sell_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.share, .is_null = &r.share_null },
+	};
+	int old_n = dayplan.ned_n;
+	long long old_last = old_n ? dayplan.ned_start[old_n - 1] : 0;
+
+	if (!c->dayplan_extend) return 0;
+	if (!dayplan.fit_fetched || now - dayplan.fit_fetched >= DAYPLAN_FIT_REFRESH) {
+		dayplan.fit_fetched = now;
+		if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
+					"CAST(sell AS SIGNED), n.share FROM v_electricity_price JOIN "
+					"(SELECT ned_start, " DAYPLAN_SHARE " AS share FROM ned "
+					"WHERE ned_classification = 2 AND ned_start >= ? GROUP BY ned_start "
+					"HAVING COUNT(*) = 4) AS n ON n.ned_start = epex_start "
+					"WHERE epex_start >= ? ORDER BY epex_start", param, dayplan_fit_row, &r)) {
+			if (!dayplan.warned_ned) WARNING("day planner: unable to read the table ned "
+					"(see ned.sql, ned_fetch.py), no prices after the known ones");
+			dayplan.warned_ned = 1;
+			return 0;
+		}
+		if (dp_fit_prices(dayplan_fx, dayplan_fb, dayplan_fs, dayplan_fh, r.n, 7*96,
+					&dayplan.fit)) {
+			if (!dayplan.warned_ned) WARNING("day planner: %d quarters of prices and NED "
+					"data, too few to predict prices (a week is needed)", r.n);
+			dayplan.warned_ned = 1;
+		} else {
+			dayplan.warned_ned = 0;
+			VERBOSE("day planner: prices fitted on %d quarters of NED data: %.4f EUR/kWh "
+					"per share of wind and solar in the load, rms %.4f EUR/kWh",
+					r.n, dayplan.fit.slope, dayplan.fit.rms);
+		}
+	}
+	if (!dayplan.fit.n) return 0;
+
+	// the forecast after the known prices
+	param[0].buffer = &until;
+	param[1].buffer = &end;
+	dayplan.ned_n = 0;
+	if (do_mysql_query_rows(d, result, "SELECT ned_start, NULL, NULL, " DAYPLAN_SHARE " "
+				"FROM ned WHERE ned_classification = 1 AND ned_start >= ? AND ned_start < ? "
+				"GROUP BY ned_start HAVING COUNT(*) = 4 ORDER BY ned_start", param,
+				dayplan_ned_row, &r)) {
+		dayplan.ned_n = 0;
+		return old_n != 0;
+	}
+	return dayplan.ned_n != old_n || (dayplan.ned_n && dayplan.ned_start[dayplan.ned_n - 1] != old_last);
+}
+
 /* the prices from quarter q on; 1 if they changed (a new plan is due) */
 static int dayplan_prices(data_t *d, long long q, time_t now) {
 	long long from = q, old_last = dayplan.n ? dayplan.start[dayplan.n - 1] : 0;
@@ -5087,7 +5198,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	json_t *j, *runs = json_array();
 	double with = 0, without = 0, moved = 0;
 	int k0 = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER, last = -1, unknown = 0;
-	int last_heat = -2;
+	int last_heat = -2, last_predicted = -1;
 	char *text;
 
 	dayplan_params(d, emax, &p);
@@ -5099,15 +5210,18 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 
 		if (e2 < 0) e2 = 0;
 		if (e2 > emax) e2 = emax;
-		if (cmd != last || heat != last_heat) {
+		int predicted = k >= known;
+		if (cmd != last || heat != last_heat || predicted != last_predicted) {
 			const char *h = dayplan_heat_name(heat);
-			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f, s: o}",
+			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f, s: o, s: b}",
 						"start", dayplan.plan_start + (long long)k*DAYPLAN_QUARTER,
 						"command", bp_command_name(cmd), "kwh", round(10*e)/10,
 						"buy", round(10000*q->buy)/10000,
-						"heat", h ? json_string(h) : json_null()));
+						"heat", h ? json_string(h) : json_null(),
+						"predicted", predicted));
 			last = cmd;
 			last_heat = heat;
+			last_predicted = predicted;
 		}
 		with += dp_cost(g, q->buy, q->sell);
 		without += dp_cost(q->net, q->buy, q->sell);
@@ -5132,6 +5246,11 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"quarters", known,
 			"forecast_unknown", unknown,
 			"runs", runs);
+	json_object_set_new(j, "predicted_until", dayplan.predicted ? json_integer(dayplan.plan_end) : json_null());
+	if (dayplan.fit.n) json_object_set_new(j, "price_fit", json_pack("{s: i, s: f, s: f, s: f}",
+				"quarters", dayplan.fit.n, "slope", round(10000*dayplan.fit.slope)/10000,
+				"rms", round(10000*dayplan.fit.rms)/10000,
+				"spread", round(10000*dayplan.fit.spread)/10000));
 	if (c->dayplan_heat_pump) {
 		const char *h = dayplan_heat_name(dayplan.cmd_heat);
 		json_object_set_new(j, "heat", h ? json_string(h) : json_null());
@@ -5160,6 +5279,14 @@ static void dayplan_manage(data_t *d) {
 	dayplan_measure(d, t);
 	dayplan_hist_load(d, now);
 	changed = dayplan_prices(d, q, now);
+	{	// the end of the known prices, for the forecast of NED after it
+		long long until = q;
+		for (int k = 0; k < dayplan.n && dayplan.valid[k] && dayplan.start[k] == until; k++)
+			until += DAYPLAN_QUARTER;
+		if (until > q && (changed || newq || !dayplan.fit_fetched ||
+					now - dayplan.fit_fetched >= DAYPLAN_FIT_REFRESH))
+			changed |= dayplan_ned(d, q, until, now);
+	}
 	if (!newq && !changed && dayplan.plan_start) return;
 
 	if (dayplan_energy(d, &e, &emax, &soc)) {
@@ -5182,7 +5309,18 @@ static void dayplan_manage(data_t *d) {
 		dayplan.cmd_start = 0;
 		return;
 	}
-	for (int k = 0; k < known; k++) {
+	// after them: predicted from the share of wind and solar (NED)
+	int total = known;
+	for (int i = 0; i < dayplan.ned_n && total < DAYPLAN_MAX && dayplan.fit.n; i++) {
+		long long s = q + (long long)total*DAYPLAN_QUARTER;
+		if (dayplan.ned_start[i] < s) continue;
+		if (dayplan.ned_start[i] > s) break;
+		dayplan.q[total].buy = dp_fit_buy(&dayplan.fit, s/3600%24, dayplan.ned_share[i]);
+		dayplan.q[total].sell = dayplan.q[total].buy - dayplan.fit.spread;
+		total++;
+	}
+	dayplan.predicted = total - known;
+	for (int k = 0; k < total; k++) {
 		long long s = q + (long long)k*DAYPLAN_QUARTER;
 		double kwh = 0;
 		dayplan.fc_age[k] = 0;
@@ -5192,6 +5330,7 @@ static void dayplan_manage(data_t *d) {
 				break;
 			}
 		dayplan.q[k].net = dayplan.fc_age[k] ? kwh : 0;
+		if (k >= known) continue;
 		dayplan.q[k].buy = dayplan.buy[k];
 		dayplan.q[k].sell = dayplan.sell[k];
 	}
@@ -5199,7 +5338,7 @@ static void dayplan_manage(data_t *d) {
 	dayplan.warned_prices = 0;
 	dp_free(&dayplan.plan);
 	dayplan_params(d, emax, &p);
-	if (dp_plan(&p, dayplan.q, known, dp_term_price(dayplan.q, known, p.eta), &dayplan.plan)) {
+	if (dp_plan(&p, dayplan.q, total, dp_term_price(dayplan.q, total, p.eta), &dayplan.plan)) {
 		WARNING("day planner: planning failed (out of memory?)");
 		dayplan.plan_start = 0;
 		dayplan.cmd_start = 0;
@@ -5207,8 +5346,9 @@ static void dayplan_manage(data_t *d) {
 	}
 	dayplan.plan_start = q;
 	dayplan.plan_until = q + (long long)known*DAYPLAN_QUARTER;
-	for (int k = 0; k < known; k++) dayplan.heat[k] = -1;
-	if (c->dayplan_heat_pump) dayplan_heat_decide(d, e, emax, known);
+	dayplan.plan_end = q + (long long)total*DAYPLAN_QUARTER;
+	for (int k = 0; k < total; k++) dayplan.heat[k] = -1;
+	if (c->dayplan_heat_pump) dayplan_heat_decide(d, e, emax, total);
 
 	if (newq) {
 		// the command of this quarter, kept until the next
@@ -5232,7 +5372,7 @@ static void dayplan_manage(data_t *d) {
 
 	char *text = dayplan_json(d, e, emax, soc, known);
 	if (!text) return;
-	mq_publishf(d->m, "domoctopus/battery/dayplan", "%s", text);
+	mq_publishs(d->m, "domoctopus/battery/dayplan", text);
 	pthread_mutex_lock(&d->solar_mutex);
 	free(d->dayplan_json);
 	d->dayplan_json = text;

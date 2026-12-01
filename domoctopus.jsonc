@@ -164,9 +164,17 @@
 	// the outdoor temperature, all those indoor units running) against the
 	// gas price of v_gas_price / (9.7694 kWh/m3 x boiler_efficiency of
 	// heat_price); the heat pump whenever it is cheaper (the other rooms
-	// always gas); for now only decided and shown (dry run)
+	// always gas); for now only decided and shown (dry run); extend: hours
+	// after the known prices with predicted prices (0: none): from the
+	// forecast of the share of wind and solar in the load of the
+	// Netherlands (NED, table ned, filled by ned_fetch.py), with an offset
+	// per hour of the day and a slope fitted on the last fit_days days of
+	// prices and NED measurements; only to value what is left at the end
+	// of the known prices better, the commands of the known quarters are
+	// what counts
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
 		"standby": 100, "levels": 121, "days": 7, "heat_pump": true,
+		"extend": 24, "fit_days": 28,
 		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
