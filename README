@@ -313,6 +313,46 @@ they go back to 100 % if domoctopus stops writing.
     "meter_valid": true, "inverters": {"sb40": {"limit": 16.9,
     "power": 0, "rated": 4000}, ...}}
 
+Day-ahead planner ("day_planner", dayplan.c)
+--------------------------------------------
+
+The commands of the battery (the same six as in the table commands)
+planned from the prices: they come every day between 13:00 and 15:00,
+until the end of the next day, so there is always a plan until the end
+of the known prices. At every quarter, and when new prices appear in
+v_electricity_price (looked for every 5 minutes), it plans again by
+dynamic programming over the energy above the reserve (121 levels of
+our own estimate, battery_soc), with the forecast of the net load
+(consumption minus solar) of the same quarter yesterday (or the day
+before, at most "days" back; unknown: 0). The result is a command for
+every quarter and every state of charge; the command of a quarter is
+chosen at its start, from the estimate of that moment, and kept for the
+quarter. What is left at the end counts at the median buy price times
+eta.
+
+The model (as tools/backtest_mpc.py, test_dayplan checks it against the
+Python): eta AC <-> DC each way (0.926, from the counters of the
+cluster), standby W lost all the time, CHARGE and DISCHARGE at "power"
+W (0: max_power of battery_plan), ZERO/NODISC/NOCHRG at most that too;
+moving energy must earn "margin" EUR/kWh (half on buy, half on sell),
+against wear. The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
+EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin
+(manual commands: 129); with the 2027 prices (no saldering) 85 and 77.
+
+The net load is measured on every round of mangrid (the grid, EMETER or
+P1, plus what the battery delivers) and a quarter with at least 600 s of
+data goes into the table netload; the history of "days" days is read at
+startup. The tables: dayplan.sql (also a view v_dayplan, the planner
+next to the commands).
+
+"dry_run": the command of every quarter goes into the table dayplan,
+the plan (the changes from now to the end of the prices, the expected
+cost against no battery) to domoctopus/battery/dayplan and the status
+page; the battery plan shows the planner next to the table. "on":
+battery_plan takes the command of the planner instead of the table
+commands; the fuses, the reserve and the BMS limits apply as before.
+Without a plan (no prices, no estimate) the table commands decides.
+
 Model of the main circuit breakers (fuse.c, fuse_sim)
 Battery control from Home Assistant ("battery_control")
 -------------------------------------------------------

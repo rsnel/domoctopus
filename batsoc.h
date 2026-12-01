@@ -187,4 +187,8 @@ void bs_extractable(const bs_state_t *st, const bs_consts_t *c, const bs_extract
 double bs_cost(bs_state_t *st, double extractable_kwh, double paid_eur, double delivered_kwh,
 		double initial_price);
 
+/* DC kWh at rest (the OCV) between soc s0 and s1 (0..1), the full
+ * capacity cap_ah; negative if s1 < s0 */
+double bs_energy_kwh(const bs_consts_t *c, double s0, double s1);
+
 #endif /* INCLUDE_DOMOCTOPUS_BATSOC_H */

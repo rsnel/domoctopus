@@ -53,6 +53,7 @@
 #include "batplan.h"
 #include "batsoc.h"
 #include "trafo.h"
+#include "dayplan.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -665,6 +666,10 @@ typedef struct data_s {
 	double soc_est;			/* %, the estimate of the state of charge */
 	double soc_est_sd;		/* %, its uncertainty */
 	double soc_est_when;		/* monotonic, 0: none */
+	double soc_e_kwh;		/* DC kWh above the reserve (at rest), for the day planner */
+	double soc_emax_kwh;		/* DC kWh between the reserve and full, 0: unknown */
+	/* day_planner: the last plan as JSON (mangrid writes, http reads) */
+	char *dayplan_json;
 
 	/* battery_control: the mode and setpoint of the cluster from the
 	 * select and the slider in HA; protected by bc_mutex (the MQTT
@@ -4600,6 +4605,399 @@ static void solar_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* the day-ahead planner (dayplan.c): the net load of every quarter
+ * (consumption minus solar: the grid plus what the battery delivers) is
+ * measured here and kept in the table netload, the forecast of a quarter
+ * is the net load of the same quarter yesterday (or the day before, at
+ * most dayplan_days back); every quarter, and when new prices appear,
+ * the commands are planned until the end of the known prices, from our
+ * estimate of the energy above the reserve; the command of a quarter is
+ * decided at its start and kept (new prices halfway change only the
+ * quarters after it); mangrid thread only */
+#define DAYPLAN_QUARTER		900	/* s */
+#define DAYPLAN_MAX		300	/* quarters of prices: until the end of tomorrow */
+#define DAYPLAN_HIST		(29*96)	/* quarters of net load in memory */
+#define DAYPLAN_COVER		600	/* s of a quarter measured, or it is not stored */
+#define DAYPLAN_PRICES_REFRESH	300	/* s, look for new prices */
+#define DAYPLAN_RETRY		60	/* s, after a failed query */
+#define DAYPLAN_HIST_RETRY	300	/* s, load the net load history again */
+#define DAYPLAN_EST_FRESH	120	/* s, the estimate of the state of charge */
+#define DAYPLAN_GAP		10	/* s, a longer gap in the measurement counts this long */
+#define DAYPLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
+
+static struct {
+	/* the net load per quarter, by quarter number modulo DAYPLAN_HIST */
+	long long hist_start[DAYPLAN_HIST];
+	double hist_kwh[DAYPLAN_HIST];
+	int hist_loaded, hist_failed;
+	time_t hist_tried;		/* monotonic */
+	/* the quarter being measured */
+	long long acc_start;
+	double acc_kwh, acc_s, acc_last;
+	/* the prices from the start of the quarter of fetched_t */
+	int n;
+	long long start[DAYPLAN_MAX];
+	double buy[DAYPLAN_MAX], sell[DAYPLAN_MAX];	/* EUR/kWh */
+	char valid[DAYPLAN_MAX];
+	time_t fetched;			/* monotonic, 0: never */
+	int failed;
+	/* the plan */
+	dp_plan_t plan;
+	dp_quarter_t q[DAYPLAN_MAX];
+	int fc_age[DAYPLAN_MAX];	/* days back of the forecast, 0: unknown */
+	long long plan_start;		/* unix time of quarter 0, 0: no plan */
+	long long plan_until;
+	/* the command of this quarter */
+	long long cmd_start;		/* 0: none */
+	int cmd;
+	double cmd_e;
+	int warned_store, warned_net, warned_hist, warned_soc, warned_prices;
+} dayplan;
+
+typedef struct dayplan_row_s {
+	long long start, buy, sell;
+	double kwh;
+	my_bool buy_null, sell_null;
+} dayplan_row_t;
+
+static void dayplan_hist_put(long long start, double kwh) {
+	int k = (start/DAYPLAN_QUARTER)%DAYPLAN_HIST;
+
+	dayplan.hist_start[k] = start;
+	dayplan.hist_kwh[k] = kwh;
+}
+
+static int dayplan_hist_get(long long start, double *kwh) {
+	int k = (start/DAYPLAN_QUARTER)%DAYPLAN_HIST;
+
+	if (start < 0 || dayplan.hist_start[k] != start) return -1;
+	*kwh = dayplan.hist_kwh[k];
+	return 0;
+}
+
+static void dayplan_hist_row(void *priv) {
+	dayplan_row_t *r = priv;
+
+	dayplan_hist_put(r->start, r->kwh);
+}
+
+/* the net load of the last days from the table netload, once */
+static void dayplan_hist_load(data_t *d, time_t now) {
+	long long from = time(NULL) - (d->cfg.dayplan_days + 1)*86400LL;
+	dayplan_row_t r;
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.kwh },
+	};
+
+	if (dayplan.hist_loaded || (dayplan.hist_tried && now - dayplan.hist_tried < DAYPLAN_HIST_RETRY))
+		return;
+	dayplan.hist_tried = now;
+	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_kwh FROM netload "
+				"WHERE netload_start >= ? ORDER BY netload_start", param,
+				dayplan_hist_row, &r)) {
+		if (!dayplan.warned_hist) WARNING("day planner: unable to read the table netload "
+				"(see dayplan.sql), the forecast starts empty");
+		dayplan.warned_hist = 1;
+		return;
+	}
+	dayplan.hist_loaded = 1;
+}
+
+/* the net load of this quarter, on every round of mangrid; a finished
+ * quarter goes to the table netload */
+static void dayplan_measure(data_t *d, time_t t) {
+	long long q = t - t%DAYPLAN_QUARTER;
+	double now = monotonic_d(), dt = dayplan.acc_last ? now - dayplan.acc_last : 0;
+	double g[3], cur[3], volt[3], p_bat;
+	int source, fresh;
+	inverter_t *bat = d->battery;
+
+	dayplan.acc_last = now;
+	if (q != dayplan.acc_start) {
+		if (dayplan.acc_start && dayplan.acc_s >= DAYPLAN_COVER) {
+			double kwh = dayplan.acc_kwh*DAYPLAN_QUARTER/dayplan.acc_s;
+			long long start = dayplan.acc_start;
+			MYSQL_BIND param[2] = {
+				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &kwh },
+			};
+			dayplan_hist_put(start, kwh);
+			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh ) "
+						"VALUES ( ?, ? ) ON DUPLICATE KEY UPDATE "
+						"netload_kwh = VALUES(netload_kwh)", param) < 0) {
+				if (!dayplan.warned_net) WARNING("day planner: unable to store "
+						"the net load in netload (see dayplan.sql)");
+				dayplan.warned_net = 1;
+			} else dayplan.warned_net = 0;
+			SUBVERBOSE(LOG_BATTERY, "dayplan: net load %.3f kWh in the quarter of %lld "
+					"(%.0f s measured)", kwh, start, dayplan.acc_s);
+		}
+		dayplan.acc_start = q;
+		dayplan.acc_kwh = dayplan.acc_s = 0;
+	}
+	if (dt <= 0) return;
+	if (dt > DAYPLAN_GAP) dt = DAYPLAN_GAP;
+
+	pthread_mutex_lock(&d->e.mutex);
+	source = grid_read(d, now, g, cur, volt);
+	pthread_mutex_unlock(&d->e.mutex);
+	pthread_mutex_lock(&bat->mutex);
+	fresh = bat->data_when && now - bat->data_when < DAYPLAN_BATTERY_FRESH;
+	p_bat = bat->total_power;	/* + delivering */
+	pthread_mutex_unlock(&bat->mutex);
+	if (source == GRID_NONE || !fresh) return;
+	dayplan.acc_kwh += (g[0] + g[1] + g[2] + p_bat)*dt/3600000;
+	dayplan.acc_s += dt;
+}
+
+static void dayplan_price_row(void *priv) {
+	dayplan_row_t *r = priv;
+	int n = dayplan.n;
+
+	if (n == DAYPLAN_MAX) return;
+	dayplan.start[n] = r->start;
+	dayplan.buy[n] = r->buy/1e5;	/* millicent/kWh */
+	dayplan.sell[n] = r->sell/1e5;
+	dayplan.valid[n] = !r->buy_null && !r->sell_null;
+	dayplan.n++;
+}
+
+/* the prices from quarter q on; 1 if they changed (a new plan is due) */
+static int dayplan_prices(data_t *d, long long q, time_t now) {
+	long long from = q, old_last = dayplan.n ? dayplan.start[dayplan.n - 1] : 0;
+	int old_n = dayplan.n;
+	dayplan_row_t r;
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.buy, .is_null = &r.buy_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.sell, .is_null = &r.sell_null },
+	};
+
+	if (dayplan.fetched && now - dayplan.fetched < (dayplan.failed ? DAYPLAN_RETRY :
+				DAYPLAN_PRICES_REFRESH) && (!old_n || dayplan.start[0] == q))
+		return 0;
+	dayplan.n = 0;
+	if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
+				"CAST(sell AS SIGNED) FROM v_electricity_price "
+				"WHERE epex_start >= ? ORDER BY epex_start LIMIT 300",
+				param, dayplan_price_row, &r)) {
+		if (!dayplan.failed) WARNING("day planner: unable to get the electricity prices "
+				"from the database");
+		dayplan.failed = 1;
+		dayplan.n = 0;
+		dayplan.fetched = now;
+		return old_n != 0;
+	}
+	dayplan.failed = 0;
+	dayplan.fetched = now;
+	return dayplan.n != old_n || (dayplan.n && dayplan.start[dayplan.n - 1] != old_last);
+}
+
+/* the energy above the reserve and between the reserve and full (DC kWh),
+ * from the soc thread; -1 if not fresh */
+static int dayplan_energy(data_t *d, double *e, double *emax, double *soc) {
+	int ok;
+
+	pthread_mutex_lock(&d->solar_mutex);
+	ok = d->soc_est_when && monotonic_d() - d->soc_est_when < DAYPLAN_EST_FRESH &&
+		d->soc_emax_kwh > 0;
+	*e = d->soc_e_kwh;
+	*emax = d->soc_emax_kwh;
+	*soc = d->soc_est;
+	pthread_mutex_unlock(&d->solar_mutex);
+
+	return ok ? 0 : -1;
+}
+
+static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
+	config_t *c = &d->cfg;
+
+	p->emax = emax;
+	p->eta = c->dayplan_eta;
+	p->pmax = c->dayplan_power/4000;
+	p->loss = c->dayplan_standby/4000;
+	p->margin = c->dayplan_margin;
+	p->levels = c->dayplan_levels;
+	p->modes = c->dayplan_modes;
+}
+
+/* store the command of the quarter in the table dayplan */
+static void dayplan_store(data_t *d, double soc) {
+	long long start = dayplan.cmd_start, until = dayplan.plan_until;
+	const char *name = bp_command_name(dayplan.cmd);
+	unsigned long len = strlen(name);
+	int k = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER;
+	double e = dayplan.cmd_e, buy = dayplan.q[k].buy, sell = dayplan.q[k].sell;
+	double fc = dayplan.q[k].net;
+	MYSQL_BIND param[8] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char *)name, .buffer_length = len,
+			.length = &len },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &e },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &soc },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &buy },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &sell },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &fc },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &until },
+	};
+
+	if (do_mysql_query(d, NULL, "INSERT INTO dayplan ( dayplan_start, dayplan_command, "
+				"dayplan_kwh, dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, "
+				"dayplan_until ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+				"dayplan_command = VALUES(dayplan_command), dayplan_kwh = VALUES(dayplan_kwh), "
+				"dayplan_soc = VALUES(dayplan_soc), dayplan_buy = VALUES(dayplan_buy), "
+				"dayplan_sell = VALUES(dayplan_sell), dayplan_forecast = VALUES(dayplan_forecast), "
+				"dayplan_until = VALUES(dayplan_until)", param) < 0) {
+		if (!dayplan.warned_store) WARNING("day planner: unable to store the command in "
+				"dayplan (see dayplan.sql)");
+		dayplan.warned_store = 1;
+	} else dayplan.warned_store = 0;
+}
+
+/* the plan as JSON: what is expected from now on with the forecast */
+static char *dayplan_json(data_t *d, double e, double emax, double soc, int known) {
+	config_t *c = &d->cfg;
+	dp_params_t p;
+	json_t *j, *runs = json_array();
+	double with = 0, without = 0, moved = 0;
+	int k0 = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER, last = -1, unknown = 0;
+	char *text;
+
+	dayplan_params(d, emax, &p);
+	for (int k = k0; k < dayplan.plan.n; k++) {
+		dp_quarter_t *q = &dayplan.q[k];
+		int cmd = k == k0 ? dayplan.cmd : dp_command(&dayplan.plan, k, e);
+		double g, e2 = dp_step(&p, cmd, e, q->net, &g);
+
+		if (e2 < 0) e2 = 0;
+		if (e2 > emax) e2 = emax;
+		if (cmd != last) {
+			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f}",
+						"start", dayplan.plan_start + (long long)k*DAYPLAN_QUARTER,
+						"command", bp_command_name(cmd), "kwh", round(10*e)/10,
+						"buy", round(10000*q->buy)/10000));
+			last = cmd;
+		}
+		with += dp_cost(g, q->buy, q->sell);
+		without += dp_cost(q->net, q->buy, q->sell);
+		if (e - e2 - p.loss > 0) moved += (e - e2 - p.loss)*p.eta;
+		unknown += !dayplan.fc_age[k];
+		e = e2;
+	}
+	j = json_pack("{s: s, s: s, s: I, s: I, s: I, s: f, s: f, s: f, s: f, s: f, s: f, s: f, "
+			"s: i, s: i, s: o}",
+			"mode", c->dayplan_mode == PLAN_MODE_ON ? "on" : "dry_run",
+			"command", bp_command_name(dayplan.cmd),
+			"quarter", dayplan.cmd_start,
+			"planned_from", dayplan.plan_start,
+			"until", dayplan.plan_until,
+			"kwh", round(10*dayplan.cmd_e)/10,
+			"kwh_max", round(10*emax)/10,
+			"soc", round(100*soc)/100,
+			"margin", c->dayplan_margin,
+			"expected_cost", round(100*with)/100,
+			"cost_without", round(100*without)/100,
+			"kwh_out", round(10*moved)/10,
+			"quarters", known,
+			"forecast_unknown", unknown,
+			"runs", runs);
+	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
+	json_decref(j);
+	return text;
+}
+
+/* on every round of mangrid: measure, and plan when due */
+static void dayplan_manage(data_t *d) {
+	config_t *c = &d->cfg;
+	time_t t = time(NULL), now = monotonic_s();
+	long long q = t - t%DAYPLAN_QUARTER;
+	double e, emax, soc;
+	int newq = q != dayplan.cmd_start, changed, known = 0;
+	dp_params_t p;
+
+	dayplan_measure(d, t);
+	dayplan_hist_load(d, now);
+	changed = dayplan_prices(d, q, now);
+	if (!newq && !changed && dayplan.plan_start) return;
+
+	if (dayplan_energy(d, &e, &emax, &soc)) {
+		if (!dayplan.warned_soc) WARNING("day planner: no estimate of the state of charge, "
+				"no plan");
+		dayplan.warned_soc = 1;
+		dayplan.cmd_start = 0;
+		return;
+	}
+	dayplan.warned_soc = 0;
+
+	// the quarters with prices, without a hole, from this quarter on
+	while (known < dayplan.n && dayplan.valid[known] &&
+			dayplan.start[known] == q + (long long)known*DAYPLAN_QUARTER) known++;
+	if (!known) {
+		if (!dayplan.warned_prices) WARNING("day planner: no prices for this quarter, no plan");
+		dayplan.warned_prices = 1;
+		dp_free(&dayplan.plan);
+		dayplan.plan_start = 0;
+		dayplan.cmd_start = 0;
+		return;
+	}
+	for (int k = 0; k < known; k++) {
+		long long s = q + (long long)k*DAYPLAN_QUARTER;
+		double kwh = 0;
+		dayplan.fc_age[k] = 0;
+		for (int a = 1; a <= c->dayplan_days; a++)
+			if (!dayplan_hist_get(s - a*86400LL, &kwh)) {
+				dayplan.fc_age[k] = a;
+				break;
+			}
+		dayplan.q[k].net = dayplan.fc_age[k] ? kwh : 0;
+		dayplan.q[k].buy = dayplan.buy[k];
+		dayplan.q[k].sell = dayplan.sell[k];
+	}
+
+	dayplan.warned_prices = 0;
+	dp_free(&dayplan.plan);
+	dayplan_params(d, emax, &p);
+	if (dp_plan(&p, dayplan.q, known, dp_term_price(dayplan.q, known, p.eta), &dayplan.plan)) {
+		WARNING("day planner: planning failed (out of memory?)");
+		dayplan.plan_start = 0;
+		dayplan.cmd_start = 0;
+		return;
+	}
+	dayplan.plan_start = q;
+	dayplan.plan_until = q + (long long)known*DAYPLAN_QUARTER;
+
+	if (newq) {
+		// the command of this quarter, kept until the next
+		dayplan.cmd_start = q;
+		dayplan.cmd = dp_command(&dayplan.plan, 0, e);
+		dayplan.cmd_e = e;
+		VERBOSE("day planner: %s this quarter (%.1f of %.1f kWh above the reserve, "
+				"buy %.4f sell %.4f EUR/kWh, forecast %.2f kWh, planned until %lld)",
+				bp_command_name(dayplan.cmd), e, emax, dayplan.q[0].buy, dayplan.q[0].sell,
+				dayplan.q[0].net, dayplan.plan_until);
+		dayplan_store(d, soc);
+	} else VERBOSE("day planner: new prices, planned until %lld", dayplan.plan_until);
+
+	char *text = dayplan_json(d, e, emax, soc, known);
+	if (!text) return;
+	mq_publishf(d->m, "domoctopus/battery/dayplan", "%s", text);
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->dayplan_json);
+	d->dayplan_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
+/* the command of the planner for this quarter, -1: none */
+static int dayplan_command(void) {
+	time_t t = time(NULL);
+
+	if (!dayplan.cmd_start || dayplan.cmd_start != t - t%DAYPLAN_QUARTER) return -1;
+	return dayplan.cmd;
+}
+
 /* the commands of the battery from the database (table commands, each
  * row runs until the start of the row that points to it with
  * prev_command_id), for the battery plan; mangrid thread only */
@@ -4663,7 +5061,13 @@ static int plan_cmds_stale(data_t *d, time_t t, time_t now) {
  * cover t; returns -1 if nothing is known, the name in name */
 static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 	time_t now = monotonic_s();
-	int found = 0;
+	int found = 0, cmd;
+
+	// the day planner instead of the table, as long as it has a command
+	if (d->cfg.dayplan_mode == PLAN_MODE_ON && (cmd = dayplan_command()) >= 0) {
+		snprintf(name, size, "%s", bp_command_name(cmd));
+		return cmd;
+	}
 
 	if (plan_cmds_stale(d, t, now)) {
 		long long from = t;
@@ -4847,6 +5251,12 @@ static void plan_manage(data_t *d) {
 			"trafo_false_stop", false_stop,
 			"soc", in.soc,
 			"vbat", in.vbat);
+	if (c->dayplan_mode != PLAN_MODE_OFF) {
+		int cmd = dayplan_command();
+		json_object_set_new(j, "dayplan", cmd >= 0 ? json_string(bp_command_name(cmd)) : json_null());
+		json_object_set_new(j, "command_source", c->dayplan_mode == PLAN_MODE_ON && cmd >= 0 ?
+				json_string("day_planner") : json_string("commands"));
+	}
 	if (c->plan_compare_topic) {
 		json_object_set_new(j, "script", script_when ? json_string(script) : json_null());
 		json_object_set_new(j, "script_age", age_json(now, script_when));
@@ -4970,6 +5380,9 @@ void mangrid_manage(data_t *d, int reason) {
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
 	// on new grid data (about every second), and on the interval when
 	// there is none (then the plan says IDLE)
+	// the day planner first: it decides the command of a new quarter
+	if (d->cfg.dayplan_mode != PLAN_MODE_OFF && d->battery &&
+			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) dayplan_manage(d);
 	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery &&
 			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) plan_manage(d);
 	if (d->cfg.soc_mode != SOC_MODE_OFF && d->battery) soc_account(d);
@@ -5399,6 +5812,8 @@ static void soc_tick(data_t *d) {
 	d->soc_est = 100*st.soc;
 	d->soc_est_sd = 100*sqrt(st.var);
 	d->soc_est_when = monotonic_d();
+	d->soc_e_kwh = fmax(0, bs_energy_kwh(&consts, c->soc_reserve/100, st.soc));
+	d->soc_emax_kwh = bs_energy_kwh(&consts, c->soc_reserve/100, 1);
 	pthread_mutex_unlock(&d->solar_mutex);
 	bs_extract_params_t xp = { .power = c->soc_worst_power, .soc_floor = c->soc_reserve/100,
 		.v_min = c->soc_vbat_cutoff, .i_max = c->soc_i_max, .units = c->soc_inverters,
@@ -7515,6 +7930,13 @@ static json_t *status_json(data_t *d) {
 		pthread_mutex_lock(&d->solar_mutex);
 		json_object_set_new(s, "battery_plan", d->plan_json ? json_loads(d->plan_json, 0, NULL) :
 				json_pack("{s: s}", "mode", "dry_run"));
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
+
+	if (c->dayplan_mode != PLAN_MODE_OFF) {
+		pthread_mutex_lock(&d->solar_mutex);
+		json_object_set_new(s, "day_planner", d->dayplan_json ? json_loads(d->dayplan_json, 0, NULL) :
+				json_pack("{s: s}", "mode", c->dayplan_mode == PLAN_MODE_ON ? "on" : "dry_run"));
 		pthread_mutex_unlock(&d->solar_mutex);
 	}
 

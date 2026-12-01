@@ -368,6 +368,19 @@ typedef struct config_s {
 	double soc_loss[3];		/* W, -, 1/W: loss per inverter a + b P + c P^2 */
 	double soc_initial_price;	/* EUR/kWh, the first value of what is in it */
 	double soc_t_coef;		/* K, the resistances scale with exp(t_coef (1/T - 1/298.15)) */
+
+	/* day_planner: the commands of the battery planned from the
+	 * day-ahead prices and the net load of yesterday (dayplan.c);
+	 * dry_run: plan, store in dayplan and publish; on: battery_plan
+	 * takes the command from the planner instead of the table commands */
+	plan_mode_t dayplan_mode;
+	double dayplan_margin;		/* EUR/kWh that moving energy must earn */
+	double dayplan_power;		/* W AC of CHARGE and DISCHARGE in the model */
+	double dayplan_eta;		/* AC <-> DC, each way */
+	double dayplan_standby;		/* W DC lost all the time */
+	int dayplan_levels;		/* of the state of charge in the planning */
+	unsigned dayplan_modes;		/* allowed commands, 1 << bp_command_t */
+	int dayplan_days;		/* look back at most this many days for the net load */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

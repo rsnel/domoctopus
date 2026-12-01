@@ -539,3 +539,9 @@ double bs_cost(bs_state_t *st, double extractable_kwh, double paid_eur, double d
 	}
 	return st->cost_value/st->cost_kwh;
 }
+
+double bs_energy_kwh(const bs_consts_t *c, double s0, double s1) {
+	s0 = clamp(s0, 0, 1);
+	s1 = clamp(s1, 0, 1);
+	return c->ncells*c->cap_ah*(ocv_integral(c, s1) - ocv_integral(c, s0))/1000;
+}

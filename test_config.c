@@ -113,6 +113,10 @@ static void test_good(const char *path) {
 			c.soc_loss[1] == 0.0094 && c.soc_loss[2] == 1.15e-5 && c.soc_initial_price == 0.25 &&
 			c.soc_t_coef == 3000,
 			"battery_soc: extractable and cost");
+	CHECK(c.dayplan_mode == PLAN_MODE_DRY_RUN && c.dayplan_margin == 0.05 &&
+			c.dayplan_power == 9000 && c.dayplan_eta == 0.926 && c.dayplan_standby == 100 &&
+			c.dayplan_levels == 121 && c.dayplan_days == 7 && c.dayplan_modes == 0x3f,
+			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
 	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
@@ -229,6 +233,14 @@ static void test_broken(void) {
 			"battery_soc: mode must be \"off\", \"follow\" or \"log\"");
 	broken("plan without soc", "\"mode\": \"follow\"", "\"mode\": \"off\"",
 			"battery_plan: needs \"battery_soc\"");
+	broken("dayplan mode", "\"mode\": \"dry_run\", \"margin\": 0.05", "\"mode\": \"auto\", \"margin\": 0.05",
+			"day_planner: mode must be \"off\", \"dry_run\" or \"on\"");
+	broken("dayplan modes", "\"IDLE\", \"CHARGE\"", "\"IDLE\", \"CHARGE_FAST\"",
+			"day_planner: modes: unknown command");
+	broken("dayplan without plan", "\"mode\": \"dry_run\", \"max_power\"", "\"mode\": \"off\", \"max_power\"",
+			"day_planner: needs \"battery_plan\"");
+	broken("dayplan margin", "\"margin\": 0.05", "\"margin\": -0.05",
+			"day_planner: margin must be between 0 and 1");
 	broken("soc reserve", "\"reserve\": 25", "\"reserve\": 100",
 			"battery_soc: reserve must be between 0 and 100 (%)");
 	broken("soc loss", "\"loss\": [ 25.8, 0.0094, 1.15e-5 ]", "\"loss\": [ 25.8, -0.0094, 1.15e-5 ]",

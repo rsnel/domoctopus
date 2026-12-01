@@ -231,8 +231,27 @@ static void test_cost(void) {
 			!bs_state_set(&st, "cost_kwh", 12) && !bs_state_set(&st, "cost_init", 1), "cost by name");
 }
 
+/* the energy between two socs: the same as kwh_left of bs_values */
+static void test_energy(void) {
+	bs_consts_t c;
+	bs_state_t st;
+	bs_values_t v;
+
+	bs_consts_default(&c);
+	bs_state_new(&st);
+	st.soc = 0.6;
+	bs_values(&st, &c, 3080, &v);
+	CHECK(fabs(bs_energy_kwh(&c, 0, 0.6) - v.kwh_left) < 0.001, "%.3f kWh, kwh_left %.3f",
+			bs_energy_kwh(&c, 0, 0.6), v.kwh_left);
+	CHECK(fabs(bs_energy_kwh(&c, 0.25, 1) + bs_energy_kwh(&c, 0, 0.25) - v.cap_kwh) < 0.006,
+			"the parts add up to the capacity");
+	CHECK(bs_energy_kwh(&c, 0.6, 0.25) < 0, "downwards: negative");
+	CHECK(bs_energy_kwh(&c, -1, 2) == bs_energy_kwh(&c, 0, 1), "clamped to 0..1");
+}
+
 int main(int argc, char *argv[]) {
 	test_names();
+	test_energy();
 	test_extractable();
 	test_cost();
 	test_values();

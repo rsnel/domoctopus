@@ -1,0 +1,31 @@
+-- the tables of the day planner (day_planner in domoctopus.jsonc)
+
+-- the net load of the house per quarter (consumption minus solar, AC
+-- kWh, + from the grid without the battery), measured by domoctopus:
+-- the grid plus what the battery delivered; the forecast of a quarter
+-- is the same quarter yesterday
+CREATE TABLE IF NOT EXISTS netload (
+	netload_start BIGINT NOT NULL PRIMARY KEY,	-- unix time of the quarter
+	netload_kwh DOUBLE NOT NULL
+);
+
+-- the command the planner chose for every quarter, at its start (next to
+-- the table commands, to compare in dry_run)
+CREATE TABLE IF NOT EXISTS dayplan (
+	dayplan_start BIGINT NOT NULL PRIMARY KEY,	-- unix time of the quarter
+	dayplan_command VARCHAR(16) NOT NULL,		-- IDLE CHARGE DISCHARGE ZERO NODISC NOCHRG
+	dayplan_kwh DOUBLE NOT NULL,			-- DC kWh above the reserve at the start
+	dayplan_soc DOUBLE NOT NULL,			-- %, our estimate
+	dayplan_buy DOUBLE NOT NULL,			-- EUR/kWh
+	dayplan_sell DOUBLE NOT NULL,
+	dayplan_forecast DOUBLE NOT NULL,		-- kWh net load expected
+	dayplan_until BIGINT NOT NULL			-- the prices were known until
+);
+
+-- the planner next to the commands, per quarter (with the net load)
+CREATE OR REPLACE VIEW v_dayplan AS
+SELECT dayplan_start, FROM_UNIXTIME(dayplan_start) AS quarter, dayplan_command,
+	(SELECT command FROM commands WHERE command_start <= dayplan_start
+		ORDER BY command_start DESC, command_id DESC LIMIT 1) AS command,
+	dayplan_soc, dayplan_buy, dayplan_sell, dayplan_forecast, netload_kwh
+FROM dayplan LEFT JOIN netload ON netload_start = dayplan_start;

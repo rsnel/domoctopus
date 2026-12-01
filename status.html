@@ -612,12 +612,39 @@ function renderSolar() {
 					(bp.at_reserve ? " " + pill("at the reserve", "warn") : "")) +
 					", BMS " + (bp.battery_valid ? num(bp.soc, "%", 0) + ", " + num(bp.vbat, "V", 2) : pill("no data", "bad")))],
 				["why", bp.reason]];
+			if ("dayplan" in bp) rows.push(["day planner", bp.dayplan === null ? "– (no plan)" :
+				H(esc(bp.dayplan) + " " + pill(bp.dayplan === bp.command ? "agrees" : "differs",
+					bp.dayplan === bp.command ? "on" : "warn") +
+					(bp.command_source === "day_planner" ? " " + pill("in use", "on") : ""))]);
 			if ("script" in bp) rows.push(["command_from_db", bp.script === null ? "– (nothing heard)" :
 				H(esc(bp.script) + " " + pill(bp.agree ? "agrees" : "differs", bp.agree ? "on" : "warn"))]);
 			html += kv(rows) + '<p class="muted" style="font-size:12px">' + (bp.mode === "active" ?
 				"Automatic: this is written to the battery inverter" : bp.mode === "standby" ?
 				"choose Automatic as battery mode in Home Assistant to let this steer the battery" :
 				"dry run: decided, not written to the battery inverter") + '</p>';
+		}
+		html += '</div>';
+	}
+	const dp = S.day_planner;
+	if (dp) {
+		html += '<div class="card"><h3>Day planner ' + pill(dp.mode, dp.mode === "on" ? "on" : "warn") +
+			(dp.command ? " " + pill(dp.command, "on") : "") + '</h3>';
+		if (!dp.command) html += '<p class="muted">no plan yet (prices, state of charge)</p>';
+		else {
+			const t = x => new Date(x*1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+			html += kv([["this quarter", H(esc(dp.command) + ", " + num(dp.kwh, "kWh", 1) + " of " +
+					num(dp.kwh_max, "kWh", 1) + " above the reserve (" + num(dp.soc, "%", 1) + ")")],
+				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)"],
+				["expected", H(num(dp.expected_cost, "€", 2) + " against " + num(dp.cost_without, "€", 2) +
+					" without battery, " + num(dp.kwh_out, "kWh", 0) + " out" +
+					(dp.forecast_unknown ? " " + pill(dp.forecast_unknown + " quarters without forecast", "warn") : ""))],
+				["margin", H(num(dp.margin, "€/kWh", 2))]]) +
+				'<details><summary>the plan (' + dp.runs.length + ' changes)</summary>' +
+				kv(dp.runs.map(r => [t(r.start), H(esc(r.command) + ' <span class="muted">' +
+					num(r.kwh, "kWh", 0) + ", " + num(r.buy, "€/kWh", 3) + '</span>')])) + '</details>' +
+				'<p class="muted" style="font-size:12px">' + (dp.mode === "on" ?
+				"battery_plan takes its command from the planner" :
+				"dry run: stored in the table dayplan, battery_plan follows the table commands") + '</p>';
 		}
 		html += '</div>';
 	}

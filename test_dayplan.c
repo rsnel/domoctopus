@@ -1,0 +1,178 @@
+/* test_dayplan.c - tests of the day-ahead battery planner
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include "batplan.h"
+#include "dayplan.h"
+
+static int checks, failures;
+
+#define CHECK(cond, ...) do { \
+	checks++; \
+	if (!(cond)) { \
+		failures++; \
+		printf("FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+		printf(__VA_ARGS__); \
+		printf("\n"); \
+	} \
+} while (0)
+
+static dp_params_t params(void) {
+	dp_params_t p = { .emax = 123.8, .eta = 0.926, .pmax = 13.8/4, .loss = 0.025,
+		.margin = 0, .levels = 121, .modes = DP_MODES_ALL };
+	return p;
+}
+
+/* the same as the planner of the backtest (tools/dayplan_ref.py) */
+static void test_reference(void) {
+	FILE *f = fopen("test_dayplan.ref", "r");
+	dp_params_t p = params();
+	dp_quarter_t *q;
+	char **pol;
+	double tp, v0;
+	int n, levels, diff = 0;
+	dp_plan_t pl;
+
+	CHECK(f, "test_dayplan.ref");
+	if (!f) return;
+	if (fscanf(f, "%d %d %lf %lf %lf %lf %lf %lf %lf", &n, &levels, &p.emax, &p.eta,
+				&p.pmax, &p.loss, &p.margin, &tp, &v0) != 9) {
+		CHECK(0, "the header of test_dayplan.ref");
+		fclose(f);
+		return;
+	}
+	p.levels = levels;
+	q = calloc(n, sizeof(*q));
+	pol = calloc(n, sizeof(*pol));
+	for (int t = 0; t < n; t++) {
+		pol[t] = calloc(levels + 1, 1);
+		if (fscanf(f, "%lf %lf %lf %s", &q[t].net, &q[t].buy, &q[t].sell, pol[t]) != 4)
+			CHECK(0, "line %d of test_dayplan.ref", t + 2);
+	}
+	fclose(f);
+
+	CHECK(fabs(dp_term_price(q, n, p.eta) - tp) < 1e-12, "the term price %.15f, not %.15f",
+			dp_term_price(q, n, p.eta), tp);
+	CHECK(dp_plan(&p, q, n, tp, &pl) == 0, "planned");
+	CHECK(fabs(pl.value0 - v0) < 1e-9, "the value %.12f, the reference %.12f", pl.value0, v0);
+	for (int t = 0; t < n; t++)
+		for (int i = 0; i < levels; i++)
+			if (pl.policy[t*levels + i] != pol[t][i] - '0') diff++;
+	CHECK(diff == 0, "%d of %d commands differ from the reference", diff, n*levels);
+	// the levels are what dp_command looks up
+	CHECK(dp_command(&pl, 5, p.emax*30/(levels - 1) + 0.1) == pol[5][30] - '0', "nearest level");
+	CHECK(dp_command(&pl, 5, -3) == pol[5][0] - '0', "below 0: level 0");
+	CHECK(dp_command(&pl, 5, 1e6) == pol[5][levels - 1] - '0', "above emax: the top");
+	CHECK(dp_command(&pl, n, 10) == BP_IDLE, "after the plan: IDLE");
+	dp_free(&pl);
+	for (int t = 0; t < n; t++) free(pol[t]);
+	free(pol);
+	free(q);
+}
+
+/* a cheap night and an expensive evening, 2 days */
+static void day(dp_quarter_t *q, int n, double cheap, double dear, double net) {
+	for (int t = 0; t < n; t++) {
+		int h = t/4%24;
+		q[t].buy = q[t].sell = h < 6 ? cheap : h >= 17 && h < 21 ? dear : (cheap + dear)/2;
+		q[t].net = net;
+	}
+}
+
+static int count(const dp_plan_t *pl, int from, int to, double e, int cmd) {
+	int k = 0;
+	for (int t = from; t < to; t++) k += dp_command(pl, t, e) == cmd;
+	return k;
+}
+
+static void test_arbitrage(void) {
+	dp_params_t p = params();
+	dp_quarter_t q[192];
+	dp_plan_t pl;
+
+	// 15 ct against 40 ct: charge in the night, discharge in the evening
+	day(q, 192, 0.15, 0.40, 0.2);
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	CHECK(count(&pl, 0, 24, 0, BP_CHARGE) == 24, "empty in the night: charge");
+	CHECK(count(&pl, 68, 84, 100, BP_DISCHARGE) == 16, "full in the evening: discharge");
+	CHECK(count(&pl, 68, 84, 100, BP_CHARGE) == 0, "never charge when it is dear");
+	dp_free(&pl);
+
+	// 30 ct against 33 ct, selling 11 ct below buying (no saldering):
+	// after the losses (0.857) nothing to gain
+	day(q, 192, 0.30, 0.33, 0.2);
+	for (int t = 0; t < 192; t++) q[t].sell -= 0.11;
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	CHECK(count(&pl, 0, 24, 0, BP_CHARGE) == 0, "a spread below the losses: no charging");
+	CHECK(count(&pl, 68, 84, 50, BP_DISCHARGE) == 0, "and discharging only via ZERO");
+	CHECK(count(&pl, 68, 84, 50, BP_ZERO) + count(&pl, 68, 84, 50, BP_NOCHRG) == 16,
+			"the house from the battery in the evening");
+	dp_free(&pl);
+
+	// 20 ct against 30 ct: 0.30 x 0.857 = 0.257 > 0.20, but not with 10 ct margin
+	day(q, 192, 0.20, 0.30, 0.2);
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	CHECK(count(&pl, 0, 24, 0, BP_CHARGE) > 0, "a spread above the losses: charging");
+	dp_free(&pl);
+	p.margin = 0.10;
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	CHECK(count(&pl, 0, 24, 0, BP_CHARGE) == 0, "but not above the margin");
+	dp_free(&pl);
+
+	// only the 4 modes: never CHARGE or DISCHARGE
+	p = params();
+	p.modes &= ~(1u << BP_CHARGE | 1u << BP_DISCHARGE);
+	// a surplus in the night (call it solar), the house needs it later
+	day(q, 192, 0.15, 0.40, 0.5);
+	for (int t = 0; t < 192; t++) if (t/4%24 < 6) q[t].net = -1.0;
+	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+	int forbidden = 0;
+	for (int t = 0; t < 192; t++)
+		for (int i = 0; i < p.levels; i++) {
+			int c = pl.policy[t*p.levels + i];
+			forbidden += c == BP_CHARGE || c == BP_DISCHARGE;
+		}
+	CHECK(forbidden == 0, "4 modes: %d times CHARGE or DISCHARGE", forbidden);
+	CHECK(count(&pl, 0, 24, 0, BP_ZERO) + count(&pl, 0, 24, 0, BP_NODISC) == 24,
+			"solar surplus when empty: into the battery");
+	dp_free(&pl);
+
+	CHECK(dp_plan(&p, q, 0, 0, &pl) == 0 && dp_command(&pl, 0, 0) == BP_IDLE, "nothing known");
+	dp_free(&pl);
+	p.modes = 0;
+	CHECK(dp_plan(&p, q, 10, 0, &pl) == -1, "no modes");
+}
+
+static void test_step(void) {
+	dp_params_t p = params();
+	double g, e;
+
+	e = dp_step(&p, BP_ZERO, 50, 1.0, &g);
+	CHECK(fabs(g) < 1e-12 && fabs(e - (50 - 1/0.926 - 0.025)) < 1e-12, "ZERO covers the house");
+	e = dp_step(&p, BP_NOCHRG, 50, -1.0, &g);
+	CHECK(g == -1.0 && fabs(e - 49.975) < 1e-12, "NOCHRG exports the surplus");
+	e = dp_step(&p, BP_NODISC, 50, 1.0, &g);
+	CHECK(g == 1.0 && fabs(e - 49.975) < 1e-12, "NODISC imports for the house");
+	e = dp_step(&p, BP_CHARGE, p.emax - 1, 0, &g);
+	CHECK(fabs(g - 1/0.926) < 1e-12 && fabs(e - p.emax + 0.025) < 1e-12, "CHARGE until full");
+	e = dp_step(&p, BP_DISCHARGE, 0.5, 0, &g);
+	CHECK(fabs(g + 0.5*0.926) < 1e-12, "DISCHARGE until empty");
+	e = dp_step(&p, BP_ZERO, 50, 10, &g);
+	CHECK(fabs(g - (10 - p.pmax)) < 1e-12, "ZERO at most pmax");
+}
+
+int main(void) {
+	test_step();
+	test_arbitrage();
+	test_reference();
+	printf("test_dayplan: %d checks, %d failures\n", checks, failures);
+	return failures != 0;
+}

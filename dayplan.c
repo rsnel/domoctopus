@@ -1,0 +1,179 @@
+/* dayplan.c - the battery commands of the coming quarters, planned from
+ * the day-ahead prices and a forecast of the net load
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "batplan.h"
+#include "dayplan.h"
+
+/* the order in which the commands are tried, the first one wins a tie
+ * (as MODES6 in the backtest): ZERO is the natural choice */
+static const int dp_order[] = { BP_ZERO, BP_NODISC, BP_NOCHRG, BP_IDLE, BP_CHARGE, BP_DISCHARGE };
+#define DP_ORDER_N	((int)(sizeof(dp_order)/sizeof(dp_order[0])))
+
+static double dp_min(double a, double b) {
+	return a < b ? a : b;
+}
+
+static double dp_max(double a, double b) {
+	return a > b ? a : b;
+}
+
+double dp_step(const dp_params_t *p, int cmd, double e, double net, double *grid) {
+	double a, g = net;
+
+	switch (cmd) {
+	case BP_CHARGE:
+		a = dp_min(p->pmax, (p->emax - e)/p->eta);
+		*grid = net + a;
+		return e + a*p->eta - p->loss;
+	case BP_DISCHARGE:
+		a = dp_min(p->pmax, dp_max(e, 0)*p->eta);
+		*grid = net - a;
+		return e - a/p->eta - p->loss;
+	case BP_ZERO:
+	case BP_NOCHRG:
+		if (net > 0) {
+			a = dp_min(dp_min(net, p->pmax), dp_max(e, 0)*p->eta);
+			e -= a/p->eta;
+			g -= a;
+		}
+		if (cmd == BP_NOCHRG) break;
+		/* fall through, ZERO also charges */
+	case BP_NODISC:
+		if (net < 0) {
+			a = dp_min(dp_min(-net, p->pmax), dp_max(p->emax - e, 0)/p->eta);
+			e += a*p->eta;
+			g += a;
+		}
+		break;
+	default:
+		break;
+	}
+	*grid = g;
+	return e - p->loss;
+}
+
+double dp_cost(double grid, double buy, double sell) {
+	return grid > 0 ? grid*buy : grid*sell;
+}
+
+static int dp_cmp(const void *a, const void *b) {
+	double x = *(const double *)a, y = *(const double *)b;
+	return x < y ? -1 : x > y;
+}
+
+double dp_term_price(const dp_quarter_t *q, int n, double eta) {
+	double *b, m;
+
+	if (n <= 0) return 0;
+	if (!(b = malloc(n*sizeof(*b)))) return 0;
+	for (int i = 0; i < n; i++) b[i] = q[i].buy;
+	qsort(b, n, sizeof(*b), dp_cmp);
+	m = n%2 ? b[n/2] : (b[n/2 - 1] + b[n/2])/2;
+	free(b);
+	return m*eta;
+}
+
+/* the value function at e, linear between the levels (as np.interp) */
+static double dp_interp(const double *v, int levels, double emax, double e) {
+	double x;
+	int i;
+
+	if (e <= 0) return v[0];
+	if (e >= emax) return v[levels - 1];
+	x = e/emax*(levels - 1);
+	i = (int)x;
+	if (i >= levels - 1) return v[levels - 1];
+	return v[i] + (x - i)*(v[i + 1] - v[i]);
+}
+
+int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_price,
+		dp_plan_t *out) {
+	int L = p->levels;
+	double *v, *nv;
+
+	memset(out, 0, sizeof(*out));
+	if (L < 2 || n < 0 || p->emax <= 0 || p->eta <= 0 || !(p->modes & DP_MODES_ALL))
+		return -1;
+	v = malloc(L*sizeof(*v));
+	nv = malloc(L*sizeof(*nv));
+	out->policy = malloc(n ? (size_t)n*L : 1);
+	if (!v || !nv || !out->policy) {
+		free(v);
+		free(nv);
+		free(out->policy);
+		out->policy = NULL;
+		return -1;
+	}
+	out->n = n;
+	out->levels = L;
+	out->emax = p->emax;
+
+	for (int i = 0; i < L; i++) v[i] = -(p->emax*i/(L - 1))*term_price;
+
+	for (int t = n - 1; t >= 0; t--) {
+		double buy = q[t].buy + p->margin/2, sell = q[t].sell - p->margin/2;
+
+		for (int i = 0; i < L; i++) {
+			double e = p->emax*i/(L - 1), best = INFINITY;
+			int arg = BP_ZERO;
+
+			for (int k = 0; k < DP_ORDER_N; k++) {
+				int cmd = dp_order[k];
+				double g, e2, c;
+
+				if (!(p->modes & (1u << cmd))) continue;
+				e2 = dp_step(p, cmd, e, q[t].net, &g);
+				if (e2 < 0) e2 = 0;
+				if (e2 > p->emax) e2 = p->emax;
+				c = dp_cost(g, buy, sell) + dp_interp(v, L, p->emax, e2);
+				if (c < best) {
+					best = c;
+					arg = cmd;
+				}
+			}
+			nv[i] = best;
+			out->policy[(size_t)t*L + i] = arg;
+		}
+		memcpy(v, nv, L*sizeof(*v));
+	}
+	out->value0 = v[0];
+	free(v);
+	free(nv);
+
+	return 0;
+}
+
+int dp_command(const dp_plan_t *pl, int t, double e) {
+	int i;
+
+	if (!pl->policy || t < 0 || t >= pl->n) return BP_IDLE;
+	if (e <= 0) i = 0;
+	else if (e >= pl->emax) i = pl->levels - 1;
+	else i = (int)lround(e/pl->emax*(pl->levels - 1));
+
+	return pl->policy[(size_t)t*pl->levels + i];
+}
+
+void dp_free(dp_plan_t *pl) {
+	free(pl->policy);
+	pl->policy = NULL;
+	pl->n = 0;
+}

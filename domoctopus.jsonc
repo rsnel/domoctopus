@@ -142,6 +142,26 @@
 		"inverters": 3, "loss": [ 25.8, 0.0094, 1.15e-5 ], "initial_price": 0.25,
 		"t_coef": 3000 },
 
+	// the day-ahead planner (dayplan.c): every quarter, and when new
+	// prices appear in v_electricity_price (every day between 13:00 and
+	// 15:00, until the end of the next day), the commands of the battery
+	// are planned until the end of the known prices, with the forecast
+	// of the net load (consumption minus solar, kept per quarter in the
+	// table netload) of the same quarter yesterday (or the day before,
+	// at most days back), from our own estimate of the state of charge
+	// above the reserve of battery_soc; moving energy through the battery
+	// must earn margin EUR/kWh (after the losses: eta AC <-> DC each way,
+	// standby W); CHARGE and DISCHARGE at power W in the model (0: the
+	// max_power of battery_plan); modes: the commands it may use;
+	// "dry_run": the command of every quarter goes into the table dayplan
+	// (next to commands), the plan to domoctopus/battery/dayplan and the
+	// status page; "on": battery_plan takes the command from the planner
+	// instead of the table commands (the fuses and the reserve still
+	// apply; without a plan: the table commands); the tables: dayplan.sql
+	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
+		"standby": 100, "levels": 121, "days": 7,
+		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
+
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
 	"relay_boards": {

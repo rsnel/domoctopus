@@ -26,6 +26,8 @@
 #include <sys/stat.h>
 #include "verbose.h"
 #include "config.h"
+#include "batplan.h"
+#include "dayplan.h"
 
 /* the file is JSON with // comments; every error message names the
  * place in the file like rooms.salon.sensors[2] */
@@ -901,6 +903,60 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* the day-ahead planner (dayplan.c) */
+static int parse_day_planner(config_t *c, json_t *j) {
+	const char *mode = "off";
+	json_t *modes = NULL, *m;
+	size_t i;
+
+	c->dayplan_mode = PLAN_MODE_OFF;
+	c->dayplan_margin = 0.05;
+	c->dayplan_power = 0;
+	c->dayplan_eta = 0.926;		/* the counters of the cluster, Oct/Nov 2026 */
+	c->dayplan_standby = 100;
+	c->dayplan_levels = 121;
+	c->dayplan_modes = DP_MODES_ALL;
+	c->dayplan_days = 7;
+	if (!j) return 0;
+	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i}",
+				"mode", &mode, "margin", &c->dayplan_margin,
+				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
+				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
+				"modes", &modes, "days", &c->dayplan_days)) return -1;
+	if (!strcmp(mode, "off")) c->dayplan_mode = PLAN_MODE_OFF;
+	else if (!strcmp(mode, "dry_run")) c->dayplan_mode = PLAN_MODE_DRY_RUN;
+	else if (!strcmp(mode, "on")) c->dayplan_mode = PLAN_MODE_ON;
+	else return fail("day_planner", "mode must be \"off\", \"dry_run\" or \"on\"");
+	if (c->dayplan_margin < 0 || c->dayplan_margin > 1)
+		return fail("day_planner", "margin must be between 0 and 1 (EUR/kWh)");
+	if (c->dayplan_power == 0) c->dayplan_power = c->plan_max_power;
+	if (c->dayplan_power <= 0 || c->dayplan_power > 100000)
+		return fail("day_planner", "power must be between 0 and 100000 (W)");
+	if (c->dayplan_eta <= 0.5 || c->dayplan_eta > 1)
+		return fail("day_planner", "eta must be above 0.5 and at most 1");
+	if (c->dayplan_standby < 0 || c->dayplan_standby > 10000)
+		return fail("day_planner", "standby must be between 0 and 10000 (W)");
+	if (c->dayplan_levels < 11 || c->dayplan_levels > 1001)
+		return fail("day_planner", "levels must be between 11 and 1001");
+	if (c->dayplan_days < 1 || c->dayplan_days > 28)
+		return fail("day_planner", "days must be between 1 and 28");
+	if (modes) {
+		if (!json_is_array(modes) || !json_array_size(modes))
+			return fail("day_planner", "modes must be a list of commands");
+		c->dayplan_modes = 0;
+		json_array_foreach(modes, i, m) {
+			int cmd = json_is_string(m) ? bp_command(json_string_value(m)) : -1;
+			if (cmd < 0) return fail("day_planner", "modes: unknown command, use IDLE, "
+					"CHARGE, DISCHARGE, ZERO, NODISC or NOCHRG");
+			c->dayplan_modes |= 1u << cmd;
+		}
+	}
+	if (c->dayplan_mode == PLAN_MODE_OFF) return 0;
+	if (c->plan_mode == PLAN_MODE_OFF)
+		return fail("day_planner", "needs \"battery_plan\" (the fuses, the reserve)");
+	return 0;
+}
+
 /* the state of charge estimator (batsoc.c, a port of batsoc.php and
  * batstat_program.php): "follow" reads the rows others add to batstats,
  * "log" adds them itself (as command_from_db did) */
@@ -1061,7 +1117,7 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL, *soc = NULL;
+	       *plan = NULL, *soc = NULL, *dayplan = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1109,7 +1165,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1122,7 +1178,7 @@ int config_load(config_t *c, const char *path) {
 				"http", &http, "floor_maintenance", &maint,
 				"fuses", &fuses, "solar_control", &solar,
 				"battery_control", &battery, "battery_plan", &plan,
-				"battery_soc", &soc)) return -1;
+				"battery_soc", &soc, "day_planner", &dayplan)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -1178,7 +1234,7 @@ int config_load(config_t *c, const char *path) {
 
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
 			parse_battery_control(c, battery) || parse_battery_plan(c, plan) ||
-			parse_battery_soc(c, soc)) return -1;
+			parse_battery_soc(c, soc) || parse_day_planner(c, dayplan)) return -1;
 	// the reserve of the plan is in our own estimate of the state of charge
 	if (c->plan_mode != PLAN_MODE_OFF && c->soc_mode == SOC_MODE_OFF)
 		return fail("battery_plan", "needs \"battery_soc\" (its estimate of the state of "
