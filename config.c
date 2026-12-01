@@ -319,6 +319,7 @@ static int parse_aircos(config_t *c, json_t *j) {
 					"host", &airco->host, "mqtt_name", &airco->mqtt_name,
 					"indoor", &indoor))
 			return fail(where, "needs type and mqtt_name (strings), and maybe host and indoor");
+		airco->am_mode = -1;
 		if (!strcmp(indoor, "ftxp25")) airco->ftxp25 = 1;
 		else if (strcmp(indoor, "ftxp20"))
 			return fail(where, "indoor must be \"ftxp20\" or \"ftxp25\"");

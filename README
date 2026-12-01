@@ -342,8 +342,9 @@ EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin
 The net load is measured on every round of mangrid (the grid, EMETER or
 P1, plus what the battery delivers) and a quarter with at least 600 s of
 data goes into the table netload, with what the heat pump used of it
-(netload_hp_kwh: the Wh counter of the Faikins, which report the whole
-5MXM90N system, the highest fresh one; NULL when it isn't known at
+(netload_hp_kwh: the counter of the Faikins, "Wh", or "energy" with the
+Faikout firmware, each reports the whole 5MXM90N system: the largest
+difference of the ones known at both ends of the quarter; NULL when it isn't known at
 both ends of the quarter); the history of "days" days is read at
 startup. The tables: dayplan.sql (also a view v_dayplan, the planner
 next to the commands).
@@ -394,6 +395,19 @@ boiler_efficiency). The heat pump is used whenever it is cheaper; gas
 does not help on its own. For now it is only decided and shown (the
 plan, the status page, the table dayplan); the switching of the aircos
 and the zones comes later.
+
+The mode of every airco is chosen in Home Assistant, a select per airco
+(the basement is one airco for all its rooms): heat (the planner decides
+heat pump or gas), cool, dry (dehumidify, the basement in summer) or off;
+retained on domoctopus/<airco>/mode/state and restored at startup. The
+5MXM90N is one outdoor unit: it heats or cools, never both, so an airco
+that heats (chosen or by hand) while another cools or dries is a
+conflict: a warning in the log and the binary sensor "Airco conflict"
+in HA (domoctopus/airco/conflict, the reason as an attribute) for a
+notification. What would be sent to every airco (power, mode heat/cool/
+dry, the target: the highest setpoint of its rooms when it heats) is
+published on domoctopus/<airco>/wanted and shown on the status page;
+nothing is sent yet (dry run).
 
 Per quarter netload also gets what the heat pump used (the Wh of the
 Faikins), what the boiler used for heating (nrgheat) and for hot water

@@ -84,6 +84,10 @@ typedef struct airco_s {
 	/* state */
 	json_t *state;			/* last payload, NULL = none yet */
 	time_t heard;			/* monotonic */
+
+	/* the mode chosen in HA (aircomode.h, -1: none yet), its topics */
+	int am_mode;
+	char *am_command, *am_state;
 } airco_t;
 
 /* a source of temperature (and maybe humidity, battery) */

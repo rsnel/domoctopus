@@ -54,6 +54,7 @@
 #include "batsoc.h"
 #include "trafo.h"
 #include "dayplan.h"
+#include "aircomode.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
  * signal the mangrid thread */
@@ -670,6 +671,7 @@ typedef struct data_s {
 	double soc_emax_kwh;		/* DC kWh between the reserve and full, 0: unknown */
 	/* day_planner: the last plan as JSON (mangrid writes, http reads) */
 	char *dayplan_json;
+	char *airco_json;		/* the modes of the aircos, the same */
 
 	/* battery_control: the mode and setpoint of the cluster from the
 	 * select and the slider in HA; protected by bc_mutex (the MQTT
@@ -2479,6 +2481,79 @@ void on_zone_flow(data_t *d, json_t *j, const char *topic, void *priv) {
 }
 
 /* topics that come from the configuration */
+/* the aircos: when airco_manage last ran (mangrid thread), a mode was
+ * chosen since (under data.mutex) */
+static time_t airco_last;
+static int airco_changed;
+
+/* the mode of an airco chosen in HA (a select per airco): heat, cool,
+ * dry, off; retained on its state topic, restored at startup; MQTT
+ * thread, under data.mutex */
+static void on_airco_mode_command(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	airco_t *a = priv;
+	char name[32];
+	int m;
+
+	if (msg->payloadlen <= 0 || msg->payloadlen >= (int)sizeof(name)) return;
+	memcpy(name, msg->payload, msg->payloadlen);
+	name[msg->payloadlen] = '\0';
+	if ((m = am_mode_lookup(name)) < 0) {
+		WARNING("%s: unknown airco mode \"%s\" (heat, cool, dry, off)", msg->topic, name);
+		return;
+	}
+	VERBOSE("%s: mode %s -> %s", a->id, a->am_mode < 0 ? "none" : am_mode_name(a->am_mode),
+			am_mode_name(m));
+	a->am_mode = m;
+	airco_changed = 1;
+	mq_publishj(d->m, a->am_state, "{s: s}", "mode", am_mode_name(m));
+}
+
+static void on_airco_mode_state(data_t *d, json_t *j, const char *topic, void *priv) {
+	airco_t *a = priv;
+	const char *name;
+	int m;
+
+	if (a->am_mode >= 0 || !mq_unpackj(j, topic, "{s: s}", "mode", &name)) return;
+	if ((m = am_mode_lookup(name)) < 0) return;
+	a->am_mode = m;
+	airco_changed = 1;
+	VERBOSE("%s: restored mode %s", a->id, name);
+}
+
+#define AIRCO_CONFLICT_STATE	"domoctopus/airco/conflict"
+
+static void on_airco_mode_init(data_t *d, void *priv) {
+	airco_t *a = priv;
+	char uid[128], name[128], cfg[256];
+	json_t *options = json_array();
+
+	for (int m = 0; m < AM_MODES; m++) json_array_append_new(options, json_string(am_mode_name(m)));
+	snprintf(uid, sizeof(uid), "domoctopus_%s_mode", a->id);
+	snprintf(name, sizeof(name), "%s mode", a->id);
+	snprintf(cfg, sizeof(cfg), "homeassistant/select/%s_mode/config", a->id);
+	mq_publishj(d->m, cfg, "{ s: s, s: s, s: s, s: s, s: s, s: o, s: s, s: O }",
+			"unique_id", uid,
+			"name", name,
+			"command_topic", a->am_command,
+			"state_topic", a->am_state,
+			"value_template", "{{ value_json.mode }}",
+			"options", options,
+			"availability_topic", "domoctopus/status",
+			"device", d->device);
+	if (a != &d->cfg.aircos[0]) return;
+	// once: the warning about an impossible combination
+	mq_publishj(d->m, "homeassistant/binary_sensor/airco_conflict/config",
+			"{ s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: O }",
+			"unique_id", "domoctopus_airco_conflict",
+			"name", "Airco conflict (heat and cool at the same time)",
+			"device_class", "problem",
+			"state_topic", AIRCO_CONFLICT_STATE,
+			"value_template", "{{ 'ON' if value_json.conflict else 'OFF' }}",
+			"json_attributes_topic", AIRCO_CONFLICT_STATE,
+			"availability_topic", "domoctopus/status",
+			"device", d->device);
+}
+
 static void add_topic(data_t *d, const char *key, void *priv,
 		void (*handler)(data_t*, json_t*, const char*, void*),
 		void (*raw_handler)(data_t*, const struct mosquitto_message*, void*),
@@ -2528,8 +2603,16 @@ static void add_config_topics(data_t *d) {
 	// for the status page
 	for (int i = 0; i < c->no_boards; i++)
 		add_topic(d, c->boards[i].out_topic, &c->boards[i], NULL, on_board, NULL, 0);
-	for (int i = 0; i < c->no_aircos; i++)
+	for (int i = 0; i < c->no_aircos; i++) {
 		add_topic(d, c->aircos[i].state_topic, &c->aircos[i], on_airco, NULL, NULL, 0);
+		if (!c->dayplan_heat_pump || c->dayplan_mode == PLAN_MODE_OFF) continue;
+		if (asprintf(&c->aircos[i].am_command, "domoctopus/%s/mode/command", c->aircos[i].id) < 0 ||
+				asprintf(&c->aircos[i].am_state, "domoctopus/%s/mode/state", c->aircos[i].id) < 0)
+			FATAL("out of memory");
+		add_topic(d, c->aircos[i].am_state, &c->aircos[i], on_airco_mode_state, NULL, NULL, 1);
+		add_topic(d, c->aircos[i].am_command, &c->aircos[i], NULL, on_airco_mode_command,
+				on_airco_mode_init, 0);
+	}
 
 	add_topic(d, c->boiler_topic, NULL, on_boiler, NULL, NULL, 0);
 	add_topic(d, c->thermostat_topic, NULL, on_thermostat, NULL, NULL, 0);
@@ -4644,6 +4727,8 @@ static struct {
 	double acc_kwh, acc_s, acc_last;
 	double cnt_start[3];		/* the counters at its start (dayplan_counters) */
 	int cnt_valid[3];
+	double hp_start[16];		/* per airco */
+	int hp_valid[16];
 	/* the prices from the start of the quarter of fetched_t */
 	int n;
 	long long start[DAYPLAN_MAX];
@@ -4750,17 +4835,24 @@ static void dayplan_hist_load(data_t *d, time_t now) {
 #define DAYPLAN_COUNTERS	3
 #define DAYPLAN_BOILER_FRESH	300	/* s, boiler_data */
 
-static void dayplan_counters(data_t *d, double *v) {
+#define DAYPLAN_AIRCOS		16
+
+/* the counters; the heat pump per airco in hp (kWh, -1: unknown): "Wh",
+ * or "energy" (Faikout: of the outdoor unit), each airco is compared with
+ * itself, v[DAYPLAN_HP] stays -1 */
+static void dayplan_counters(data_t *d, double *v, double *hp) {
 	config_t *c = &d->cfg;
 	time_t now = monotonic_s();
 
 	for (int k = 0; k < DAYPLAN_COUNTERS; k++) v[k] = -1;
 	pthread_mutex_lock(&d->mutex);
-	for (int i = 0; i < c->no_aircos; i++) {
+	for (int i = 0; i < c->no_aircos && i < DAYPLAN_AIRCOS; i++) {
 		json_t *w = json_object_get(c->aircos[i].state, "Wh");
+		if (!json_is_number(w)) w = json_object_get(c->aircos[i].state, "energy");
+		hp[i] = -1;
 		if (!c->aircos[i].state || now - c->aircos[i].heard > DAYPLAN_AIRCO_FRESH ||
 				!json_is_number(w)) continue;
-		if (json_number_value(w)/1000 > v[DAYPLAN_HP]) v[DAYPLAN_HP] = json_number_value(w)/1000;
+		hp[i] = json_number_value(w)/1000;
 	}
 	if (d->boiler_json && now - d->boiler_heard <= DAYPLAN_BOILER_FRESH) {
 		if (json_path_number(d->boiler_json, "nrgheat", &v[DAYPLAN_HEAT])) v[DAYPLAN_HEAT] = -1;
@@ -4810,13 +4902,24 @@ static void dayplan_measure(data_t *d, time_t t) {
 	dayplan.acc_last = now;
 	if (q != dayplan.acc_start) {
 		double v[DAYPLAN_COUNTERS], diff[DAYPLAN_COUNTERS], t_out = dayplan_t_out(d);
+		double hp[DAYPLAN_AIRCOS];
 		my_bool null[DAYPLAN_COUNTERS], t_null = isnan(t_out);
+		int na = d->cfg.no_aircos < DAYPLAN_AIRCOS ? d->cfg.no_aircos : DAYPLAN_AIRCOS;
 
-		dayplan_counters(d, v);
+		dayplan_counters(d, v, hp);
 		for (int k = 0; k < DAYPLAN_COUNTERS; k++) {
 			diff[k] = v[k] - dayplan.cnt_start[k];
 			// a counter that was reset or jumps more than a quarter can do
 			null[k] = !dayplan.cnt_valid[k] || v[k] < 0 || diff[k] < 0 || diff[k] > 20;
+		}
+		// the heat pump: every Faikin counts the whole system, the
+		// largest difference of the ones known at both ends
+		null[DAYPLAN_HP] = 1;
+		for (int i = 0; i < na; i++) {
+			double x = hp[i] - dayplan.hp_start[i];
+			if (!dayplan.hp_valid[i] || hp[i] < 0 || x < 0 || x > 20) continue;
+			if (null[DAYPLAN_HP] || x > diff[DAYPLAN_HP]) diff[DAYPLAN_HP] = x;
+			null[DAYPLAN_HP] = 0;
 		}
 		if (dayplan.acc_start && dayplan.acc_s >= DAYPLAN_COVER) {
 			double kwh = dayplan.acc_kwh*DAYPLAN_QUARTER/dayplan.acc_s;
@@ -4858,6 +4961,10 @@ static void dayplan_measure(data_t *d, time_t t) {
 		for (int k = 0; k < DAYPLAN_COUNTERS; k++) {
 			dayplan.cnt_start[k] = v[k];
 			dayplan.cnt_valid[k] = v[k] >= 0 && t - q < DAYPLAN_GAP;
+		}
+		for (int i = 0; i < na; i++) {
+			dayplan.hp_start[i] = hp[i];
+			dayplan.hp_valid[i] = hp[i] >= 0 && t - q < DAYPLAN_GAP;
 		}
 	}
 	if (dt <= 0) return;
@@ -5379,6 +5486,104 @@ static void dayplan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* heat pump (1) or gas (0) for this quarter, -1: not known */
+static int dayplan_heat_now(void) {
+	time_t t = time(NULL);
+
+	if (!dayplan.cmd_start || dayplan.cmd_start != t - t%DAYPLAN_QUARTER) return -1;
+	return dayplan.cmd_heat;
+}
+
+/* the aircos: the impossible combinations of the modes (chosen and what
+ * they do) and what would be sent to them (dry run); every 10 s and on a
+ * change, from mangrid */
+#define AIRCO_INTERVAL		10	/* s */
+#define AIRCO_MAX		16
+
+static void airco_manage(data_t *d) {
+	static int conflict = -1;
+	static char why_published[256];
+	static char *wanted_published[AIRCO_MAX];
+	config_t *c = &d->cfg;
+	time_t now = monotonic_s();
+	int n = c->no_aircos < AIRCO_MAX ? c->no_aircos : AIRCO_MAX;
+	int chosen[AIRCO_MAX], running[AIRCO_MAX], heat = dayplan_heat_now(), found;
+	const char *names[AIRCO_MAX];
+	double setpoint[AIRCO_MAX];
+	char why[256];
+	json_t *all;
+
+	pthread_mutex_lock(&d->mutex);
+	if (airco_last && now - airco_last < AIRCO_INTERVAL && !airco_changed) {
+		pthread_mutex_unlock(&d->mutex);
+		return;
+	}
+	airco_last = now;
+	airco_changed = 0;
+	all = json_array();
+	for (int i = 0; i < n; i++) {
+		airco_t *a = &c->aircos[i];
+		json_t *p = json_object_get(a->state, "power");
+		int fresh = a->state && now - a->heard <= DAYPLAN_AIRCO_FRESH;
+
+		names[i] = a->id;
+		chosen[i] = a->am_mode;
+		running[i] = !fresh ? -1 : am_running(json_is_boolean(p) ? json_is_true(p) :
+				json_is_integer(p) ? json_integer_value(p) != 0 : -1,
+				json_string_value(json_object_get(a->state, "mode")));
+		// the setpoint of its room (the highest of its rooms)
+		setpoint[i] = NAN;
+		for (int r = 0; r < a->no_rooms; r++)
+			if (a->rooms[r]->setpoint_valid && !(a->rooms[r]->setpoint <= setpoint[i]))
+				setpoint[i] = a->rooms[r]->setpoint;
+	}
+	pthread_mutex_unlock(&d->mutex);
+
+	found = am_conflict(names, chosen, running, n, why, sizeof(why));
+	if (found != conflict || strcmp(why, why_published)) {
+		if (found) WARNING("aircos: %s", why);
+		else if (conflict == 1) VERBOSE("aircos: no conflict anymore");
+		mq_publishj(d->m, AIRCO_CONFLICT_STATE, "{s: b, s: s}", "conflict", found, "reason",
+				found ? why : "");
+		conflict = found;
+		snprintf(why_published, sizeof(why_published), "%s", why);
+	}
+
+	for (int i = 0; i < n; i++) {
+		am_wanted_t w;
+		char topic[160];
+		char *text;
+		json_t *j;
+
+		if (!c->aircos[i].am_command) continue;
+		am_wanted(chosen[i], heat, setpoint[i], &w);
+		j = json_pack("{s: s, s: s, s: b, s: o, s: o, s: s, s: o, s: b}",
+				"airco", names[i], "chosen", chosen[i] < 0 ? "none" : am_mode_name(chosen[i]),
+				"power", w.power, "mode", w.mode ? json_string(w.mode) : json_null(),
+				"target", isfinite(w.target) ? json_real(w.target) : json_null(),
+				"why", w.why, "running", running[i] < 0 ? json_null() :
+				json_string(am_mode_name(running[i])), "sent", 0);
+		json_array_append(all, j);
+		text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
+		json_decref(j);
+		if (!text) continue;
+		if (!wanted_published[i] || strcmp(text, wanted_published[i])) {
+			snprintf(topic, sizeof(topic), "domoctopus/%s/wanted", names[i]);
+			mq_publishs(d->m, topic, text);
+			free(wanted_published[i]);
+			wanted_published[i] = text;
+		} else free(text);
+	}
+	json_t *st = json_pack("{s: b, s: s, s: o}", "conflict", found, "reason", found ? why : "",
+			"aircos", all);
+	char *text = json_dumps(st, JSON_COMPACT|JSON_REAL_PRECISION(10));
+	json_decref(st);
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->airco_json);
+	d->airco_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
 /* the command of the planner for this quarter, -1: none */
 static int dayplan_command(void) {
 	time_t t = time(NULL);
@@ -5771,7 +5976,10 @@ void mangrid_manage(data_t *d, int reason) {
 	// there is none (then the plan says IDLE)
 	// the day planner first: it decides the command of a new quarter
 	if (d->cfg.dayplan_mode != PLAN_MODE_OFF && d->battery &&
-			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) dayplan_manage(d);
+			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) {
+		dayplan_manage(d);
+		if (d->cfg.dayplan_heat_pump && d->cfg.no_aircos) airco_manage(d);
+	}
 	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->battery &&
 			(reason & (MANGRID_EMETER|MANGRID_INTERVAL) || !reason)) plan_manage(d);
 	if (d->cfg.soc_mode != SOC_MODE_OFF && d->battery) soc_account(d);
@@ -8322,6 +8530,11 @@ static json_t *status_json(data_t *d) {
 		pthread_mutex_unlock(&d->solar_mutex);
 	}
 
+	if (c->dayplan_mode != PLAN_MODE_OFF && c->dayplan_heat_pump && c->no_aircos) {
+		pthread_mutex_lock(&d->solar_mutex);
+		if (d->airco_json) json_object_set_new(s, "airco_modes", json_loads(d->airco_json, 0, NULL));
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
 	if (c->dayplan_mode != PLAN_MODE_OFF) {
 		pthread_mutex_lock(&d->solar_mutex);
 		json_object_set_new(s, "day_planner", d->dayplan_json ? json_loads(d->dayplan_json, 0, NULL) :
