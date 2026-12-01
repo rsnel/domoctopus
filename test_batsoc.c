@@ -32,7 +32,7 @@ static int checks, failures;
 static void test_ref(const char *file) {
 	bs_consts_t c;
 	bs_state_t st;
-	bs_row_t r;
+	bs_row_t r = { 0 };
 	bs_output_t o;
 	char line[512];
 	int n = 0, compared = 0, seen = 0;
@@ -92,6 +92,7 @@ static void test_names(void) {
 	char buf[128];
 
 	bs_consts_default(&c);
+	CHECK(c.t_coef == 0 && c.t_ref == 298.15, "no temperature by default");
 	CHECK(c.n_ocv == 27 && c.ocv_permille[1] == 5 && c.ocv[26] == 3.4408, "the OCV table");
 	// what is stored comes back the same
 	memset(&d, 0, sizeof(d));
@@ -108,7 +109,7 @@ static void test_names(void) {
 	CHECK(!bs_state_set(&st, "last_full", 17e8) && st.last_full == 17e8, "state by name");
 	CHECK(bs_state_set(&st, "x", 1) == -1, "unknown state");
 	bs_state_foreach(&st, count_state, NULL);
-	CHECK(state_n == 35, "35 values of state (32 + cost): %d", state_n);
+	CHECK(state_n == 36, "36 values of state (32 + cost + temp_f): %d", state_n);
 
 	bs_flags(BS_FULL|BS_LEARN, buf, sizeof(buf));
 	CHECK(!strcmp(buf, "full,learn"), "%s", buf);

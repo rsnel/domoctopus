@@ -5036,6 +5036,7 @@ start:
  * (batsoc_mqtt.php). With "log" the row is added first, as command_from_db
  * did. */
 #define SOC_BATCH		5000	/* rows per query */
+#define SOC_TEMP_AGE		300	/* s, rows this recent get the temperature of now */
 
 typedef struct soc_kv_s {
 	char name[40];
@@ -5108,6 +5109,8 @@ static int soc_save(data_t *d, const char *table, const char *prefix, soc_save_t
 typedef struct soc_rows_s {
 	bs_state_t *st;
 	bs_consts_t *c;
+	double kelvin;			/* the battery temperature now, 0: unknown */
+	time_t now;
 	double v[5];
 	my_bool null[5];
 	int n, flags;
@@ -5117,6 +5120,9 @@ typedef struct soc_rows_s {
 static void soc_row(void *priv) {
 	soc_rows_t *r = priv;
 	bs_row_t row = { .ts = r->v[0], .v = r->v[1], .i = r->v[2], .ahin = r->v[3], .ahout = r->v[4] };
+
+	// batstats has no temperature: the one of now, for the rows of now
+	if (fabs(row.ts - r->now) < SOC_TEMP_AGE) row.kelvin = r->kelvin;
 
 	r->n++;
 	for (int k = 0; k < 5; k++) if (r->null[k]) return;
@@ -5299,6 +5305,16 @@ static void soc_tick(data_t *d) {
 		if (!warned_db) WARNING("battery soc: unable to read batconsts/batstate");
 		warned_db = 1;
 		return;
+	}
+	consts.t_coef = c->soc_t_coef;	// the configuration decides
+	r.now = time(NULL);
+	if (d->battery) {
+		inverter_t *b = d->battery;
+		pthread_mutex_lock(&b->mutex);
+		if (b->data_when && monotonic_d() - b->data_when < SOC_BATTERY_FRESH &&
+				b->battery_temp > -40 && b->battery_temp < 80 && b->battery_temp != 0)
+			r.kelvin = b->battery_temp + 273.15;	// 0.0: a glitch of the logger
+		pthread_mutex_unlock(&b->mutex);
 	}
 
 	for (int k = 0; k < 5; k++) result[k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE,

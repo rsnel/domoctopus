@@ -110,7 +110,8 @@ static void test_good(const char *path) {
 			!strcmp(c.soc_device_name, "Thuisbatterij") && c.soc_expire == 300, "battery_soc");
 	CHECK(c.soc_reserve == 25 && c.soc_worst_power == 13800 && c.soc_vbat_cutoff == 44.8 &&
 			c.soc_i_max == 456 && c.soc_inverters == 3 && c.soc_loss[0] == 25.8 &&
-			c.soc_loss[1] == 0.0094 && c.soc_loss[2] == 1.15e-5 && c.soc_initial_price == 0.25,
+			c.soc_loss[1] == 0.0094 && c.soc_loss[2] == 1.15e-5 && c.soc_initial_price == 0.25 &&
+			c.soc_t_coef == 3000,
 			"battery_soc: extractable and cost");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");

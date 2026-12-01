@@ -525,6 +525,17 @@ interval (10) s, in a thread of its own:
      batches of 5000, through the estimator; state and constants stored
   3. the values on <base>/state (batsoc/state) for Home Assistant
 
+Temperature (not in batsoc.php): the resistances of the model (r0,
+r0_low and the two RC pairs) scale with exp(t_coef (1/T - 1/298.15)), T
+the battery temperature of the battery inverter in K, applied to the
+rows of the last 5 minutes (batstats has no temperature column; older
+rows keep the last factor). t_coef 3000 K (+40 % from 25 to 15 degrees C)
+was fitted on the batstats of 5 Oct - 1 Dec 2026 (17-28 degrees C): the
+voltage error under load 0.102 -> 0.088 V, 22 % fewer mismatches, the
+uncertainty of the soc 0.51 -> 0.43 %, the soc itself up to 1.7 %-points
+different. r0 is then the resistance at 25 degrees C; t_coef 0 is the
+model of batsoc.php again (r0 then relearns at the actual temperature).
+
 Besides the values of batsoc_mqtt.php, two things for steering the
 battery later (Automatic), on batsoc/state, the status page and in Home
 Assistant:

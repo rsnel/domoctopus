@@ -924,9 +924,10 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 	c->soc_loss[1] = 0.0094;	/* with 25.8 W: 95.8 % at best (data sheet) */
 	c->soc_loss[2] = 1.15e-5;	/* the best at about 1.5 kW */
 	c->soc_initial_price = 0.25;
+	c->soc_t_coef = 3000;		/* fitted on the batstats of Oct/Nov 2026 */
 	if (!j) return 0;
 	if (unpack(j, "battery_soc", "{s?: s, s?: i, s?: F, s?: s, s?: s, s?: s, s?: i, s?: F, s?: F, "
-				"s?: F, s?: F, s?: i, s?: [F, F, F], s?: F}",
+				"s?: F, s?: F, s?: i, s?: [F, F, F], s?: F, s?: F}",
 				"mode", &mode, "interval", &c->soc_interval,
 				"nominal_ah", &c->soc_nominal_ah, "base", &c->soc_base,
 				"node", &c->soc_node, "device_name", &c->soc_device_name,
@@ -934,7 +935,7 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 				"worst_power", &c->soc_worst_power, "vbat_cutoff", &c->soc_vbat_cutoff,
 				"i_max", &c->soc_i_max, "inverters", &c->soc_inverters,
 				"loss", &c->soc_loss[0], &c->soc_loss[1], &c->soc_loss[2],
-				"initial_price", &c->soc_initial_price)) return -1;
+				"initial_price", &c->soc_initial_price, "t_coef", &c->soc_t_coef)) return -1;
 	if (!strcmp(mode, "off")) c->soc_mode = SOC_MODE_OFF;
 	else if (!strcmp(mode, "follow")) c->soc_mode = SOC_MODE_FOLLOW;
 	else if (!strcmp(mode, "log")) c->soc_mode = SOC_MODE_LOG;
@@ -955,6 +956,8 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 		return fail("battery_soc", "inverters must be between 1 and 12");
 	if (c->soc_loss[0] < 0 || c->soc_loss[1] < 0 || c->soc_loss[2] < 0)
 		return fail("battery_soc", "loss: three numbers of at least 0 (W, -, 1/W)");
+	if (c->soc_t_coef < 0 || c->soc_t_coef > 20000)
+		return fail("battery_soc", "t_coef must be between 0 and 20000 (K)");
 	if (fabs(c->soc_initial_price) > 10)
 		return fail("battery_soc", "initial_price must be between -10 and 10 (EUR/kWh)");
 	if (!*c->soc_base || strpbrk(c->soc_base, "#+") || !*c->soc_node || strpbrk(c->soc_node, "#+/"))

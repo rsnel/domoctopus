@@ -45,7 +45,7 @@ static const field_t consts_fields[] = {
 	C(ncells), C(cap_ah), C(eta_chg), C(i_drain), C(r0), C(r0_low), C(r1),
 	C(tau1), C(r2), C(tau2), C(hyst), C(hyst_low), C(hyst_gamma), C(v_full),
 	C(i_tail), C(sig_v), C(tau_v), C(sig_eta), C(sig_drain), C(anchor_sd),
-	C(anchor_slope)
+	C(anchor_slope), C(t_coef), C(t_ref)
 };
 #undef C
 
@@ -55,7 +55,7 @@ static const field_t state_fields[] = {
 	S(ahout), S(frac_in), S(frac_out), S(stale_ah), S(rest_s), S(full_s),
 	S(anc_ok), S(anc_soc), S(anc_var), S(anc_in), S(anc_out), S(anc_h),
 	S(p00), S(p01), S(p02), S(p11), S(p12), S(p22), S(n_full), S(n_learn),
-	S(n_r0), S(last_full), S(cost_init), S(cost_value), S(cost_kwh)
+	S(n_r0), S(last_full), S(cost_init), S(cost_value), S(cost_kwh), S(temp_f)
 };
 #undef S
 
@@ -80,6 +80,7 @@ void bs_consts_default(bs_consts_t *c) {
 		.v_full = 3.447, .i_tail = 30.0,
 		.sig_v = 0.08, .tau_v = 3600.0, .sig_eta = 0.004, .sig_drain = 0.25,
 		.anchor_sd = 0.006, .anchor_slope = 20.0,
+		.t_coef = 0, .t_ref = 298.15,
 	};
 	for (size_t k = 0; k < N(ocv_default); k++) {
 		c->ocv_permille[k] = ocv_default[k].permille;
@@ -93,6 +94,7 @@ void bs_state_new(bs_state_t *st) {
 		.soc = 0.5, .var = 0.09,
 		.p00 = 1.0e-4, .p01 = 4.75e-3, .p02 = 0.0,
 		.p11 = 0.25, .p12 = 0.0, .p22 = 3600.0,
+		.temp_f = 1.0,
 	};
 }
 
@@ -199,11 +201,11 @@ static double model(const bs_consts_t *c, const bs_state_t *st, double s, double
 		double *dv, double *r0) {
 	double docv, o = ocv(c, s, &docv);
 	double el = exp(-s/0.05), eh = exp(-s/0.08);
-	double r = c->r0 + c->r0_low*el;
+	double r = (c->r0 + c->r0_low*el)*st->temp_f;
 	double m = c->ncells*(c->hyst + c->hyst_low*eh);
 
 	if (dv) *dv = c->ncells*docv - c->ncells*c->hyst_low/0.08*eh*st->h
-		+ c->r0_low/0.05*el*i;
+		+ c->r0_low*st->temp_f/0.05*el*i;
 	if (r0) *r0 = r;
 	return c->ncells*o + m*st->h - r*i - st->v1 - st->v2;
 }
@@ -263,6 +265,10 @@ void bs_step(bs_state_t *st, bs_consts_t *c, const bs_row_t *row, bs_output_t *o
 	double ts = row->ts, v = row->v, i = row->i, ahin = row->ahin, ahout = row->ahout;
 	int flags = 0;
 
+	out->innov = out->r_seen = NAN;
+	if (c->t_coef && row->kelvin > 0)
+		st->temp_f = exp(c->t_coef*(1/row->kelvin - 1/c->t_ref));
+	else if (!c->t_coef) st->temp_f = 1.0;
 	if (!st->init) {
 		/* first row ever: guess the soc from the voltage */
 		st->init = 1.0;
@@ -322,9 +328,9 @@ void bs_step(bs_state_t *st, bs_consts_t *c, const bs_row_t *row, bs_output_t *o
 		st->h = e*st->h + (1 - e)*(ds > 0 ? 1.0 : -1.0);
 		iprev = (gap || stale) ? 0.0 : st->i;
 		e = exp(-dt/c->tau1);
-		st->v1 = e*st->v1 + (1 - e)*c->r1*iprev;
+		st->v1 = e*st->v1 + (1 - e)*c->r1*st->temp_f*iprev;
 		e = exp(-dt/c->tau2);
-		st->v2 = e*st->v2 + (1 - e)*c->r2*iprev;
+		st->v2 = e*st->v2 + (1 - e)*c->r2*st->temp_f*iprev;
 		st->soc = clamp(st->soc + ds, 0.0, 1.0);
 		st->anc_in += d_in; st->anc_out += d_out; st->anc_h += dt/3600.0;
 
@@ -332,9 +338,11 @@ void bs_step(bs_state_t *st, bs_consts_t *c, const bs_row_t *row, bs_output_t *o
 		if (!stale && !gap && fabs(step) >= 80.0) {
 			/* large current step: learn the series resistance from the jump */
 			double r_seen = -(v - st->v)/step, r_model;
+			out->r_seen = r_seen;
 			model(c, st, st->soc, i, NULL, &r_model);
 			if (r_seen > 0.0003 && r_seen < 0.03) {
-				c->r0 = clamp(c->r0 + 0.02*(r_seen - r_model), R0_MIN, R0_MAX);
+				// r0 is at t_ref, r_model at the temperature now
+				c->r0 = clamp(c->r0 + 0.02*(r_seen - r_model)/st->temp_f, R0_MIN, R0_MAX);
 				st->n_r0++;
 			}
 		} else if (!stale && fabs(step) < 30.0) {
@@ -346,6 +354,7 @@ void bs_step(bs_state_t *st, bs_consts_t *c, const bs_row_t *row, bs_output_t *o
 			double innov, gate, k;
 			if (gap) r *= 4;
 			innov = v - vhat;
+			out->innov = innov;
 			gate = 3*sqrt(hgain*hgain*st->var + c->sig_v*c->sig_v);
 			k = st->var*hgain/(hgain*hgain*st->var + r);
 			if (fabs(innov) <= gate) {
@@ -499,9 +508,9 @@ void bs_extractable(const bs_state_t *st, const bs_consts_t *c, const bs_extract
 		e = exp(-c->hyst_gamma*fabs(ds));
 		sim.h = e*sim.h - (1 - e);
 		e = exp(-dt/c->tau1);
-		sim.v1 = e*sim.v1 + (1 - e)*c->r1*i;
+		sim.v1 = e*sim.v1 + (1 - e)*c->r1*sim.temp_f*i;
 		e = exp(-dt/c->tau2);
-		sim.v2 = e*sim.v2 + (1 - e)*c->r2*i;
+		sim.v2 = e*sim.v2 + (1 - e)*c->r2*sim.temp_f*i;
 		s += ds;
 		if (last) break;
 	}

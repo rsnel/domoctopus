@@ -130,11 +130,17 @@
 	// 93.6 % at 4600 W); and its cost price: what charging cost (at the
 	// price of the quarter in v_electricity_price: buy when it is
 	// imported, sell when it would otherwise have been exported) by
-	// average cost; initial_price: EUR/kWh of what is in it at the start
+	// average cost; initial_price: EUR/kWh of what is in it at the start;
+	// t_coef: the resistances of the battery model grow at lower
+	// temperatures as exp(t_coef (1/T - 1/298.15)), T the battery
+	// temperature of the battery inverter in K (3000: +40 % from 25 to
+	// 15 degrees C, fitted on the batstats of Oct/Nov 2026; 0: as
+	// batsoc.php)
 	"battery_soc": { "mode": "follow", "interval": 10, "nominal_ah": 3140,
 		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300,
 		"reserve": 25, "worst_power": 13800, "vbat_cutoff": 44.8, "i_max": 456,
-		"inverters": 3, "loss": [ 25.8, 0.0094, 1.15e-5 ], "initial_price": 0.25 },
+		"inverters": 3, "loss": [ 25.8, 0.0094, 1.15e-5 ], "initial_price": 0.25,
+		"t_coef": 3000 },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>

@@ -44,6 +44,10 @@ typedef struct bs_consts_s {
 	double v_full, i_tail;				/* full charge */
 	double sig_v, tau_v, sig_eta, sig_drain;	/* filter tuning */
 	double anchor_sd, anchor_slope;
+	/* not in batsoc.php: the resistances r0, r0_low, r1, r2 scale with
+	 * the battery temperature as exp(t_coef (1/T - 1/t_ref)), T in K;
+	 * t_coef 0: no temperature (as batsoc.php) */
+	double t_coef, t_ref;
 	int n_ocv;					/* OCV of one cell at rest */
 	int ocv_permille[BS_OCV_MAX];			/* soc in 0.1 %, sorted */
 	double ocv[BS_OCV_MAX];				/* V */
@@ -68,6 +72,7 @@ typedef struct bs_state_s {
 	double cost_init;		/* 1: cost_value is set */
 	double cost_value;		/* EUR, what the extractable energy cost */
 	double cost_kwh;		/* kWh, the extractable energy then */
+	double temp_f;			/* the factor of the resistances now (1: t_ref) */
 } bs_state_t;
 
 /* one row of batstats */
@@ -76,6 +81,8 @@ typedef struct bs_row_s {
 	double v;		/* batstat_voltage */
 	double i;		/* batstat_current, + discharge */
 	double ahin, ahout;	/* batstat_ahin, batstat_ahout */
+	double kelvin;		/* battery temperature in K, 0: unknown (the last
+				   one known counts) */
 } bs_row_t;
 
 /* flags of a step */
@@ -95,6 +102,11 @@ typedef struct bs_output_s {
 	double cap_ah;
 	double v_model;
 	int flags;
+	/* diagnostics (not in batsoc.php): the measured minus the model
+	 * voltage when the voltage corrects the soc, the resistance seen at
+	 * a current step; NAN otherwise */
+	double innov;
+	double r_seen;
 } bs_output_t;
 
 /* the values shown in Home Assistant (batsoc_mqtt_values) */
