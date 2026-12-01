@@ -55,7 +55,7 @@ static const field_t state_fields[] = {
 	S(ahout), S(frac_in), S(frac_out), S(stale_ah), S(rest_s), S(full_s),
 	S(anc_ok), S(anc_soc), S(anc_var), S(anc_in), S(anc_out), S(anc_h),
 	S(p00), S(p01), S(p02), S(p11), S(p12), S(p22), S(n_full), S(n_learn),
-	S(n_r0), S(last_full)
+	S(n_r0), S(last_full), S(cost_init), S(cost_value), S(cost_kwh)
 };
 #undef S
 
@@ -441,4 +441,92 @@ void bs_values(const bs_state_t *st, const bs_consts_t *c, double nominal_ah, bs
 	v->rest_min = rnd(st->rest_s/60, 0);
 	v->n_learn = st->n_learn;
 	v->updated = st->ts > 0 ? floor(st->ts) : 0;
+}
+
+/* AC power that gives p_dc W DC: p_dc = p + units (l0 + l1 p/u + l2 (p/u)^2) */
+static double ac_of_dc(const bs_extract_params_t *p, double p_dc) {
+	double a = p->loss[2]/p->units, b = 1 + p->loss[1], c = p->units*p->loss[0] - p_dc;
+
+	if (a <= 0) return -c/b;
+	return (-b + sqrt(b*b - 4*a*c))/(2*a);
+}
+
+void bs_extractable(const bs_state_t *st, const bs_consts_t *c, const bs_extract_params_t *p,
+		bs_extract_t *out) {
+	bs_state_t sim = *st;
+	double s = st->soc;
+
+	memset(out, 0, sizeof(*out));
+	out->soc_end = s;
+	out->v_end = st->v;
+	if (s <= p->soc_floor || p->power <= 0 || p->units <= 0) return;
+	out->limit = BS_LIMIT_RESERVE;
+
+	for (int n = 0; n < 1000000; n++) {
+		double pu = p->power/p->units;
+		double p_ac = p->power, p_dc = p_ac + p->units*(p->loss[0] + p->loss[1]*pu + p->loss[2]*pu*pu);
+		double r, v0 = model(c, &sim, s, 0, NULL, NULL), disc, i, v, dt = p->step, ds, e;
+		int last = 0;
+
+		model(c, &sim, s, 0, NULL, &r);
+		disc = v0*v0 - 4*r*p_dc;
+		if (disc < 0) {	// the battery can't give this power any more
+			out->limit = BS_LIMIT_VOLTAGE;
+			break;
+		}
+		i = (v0 - sqrt(disc))/(2*r);
+		if (i > p->i_max) {	// the BMS limits the current: less power
+			i = p->i_max;
+			p_dc = (v0 - r*i)*i;
+			p_ac = ac_of_dc(p, p_dc);
+		}
+		v = v0 - r*i;
+		if (v < p->v_min) {
+			out->limit = BS_LIMIT_VOLTAGE;
+			break;
+		}
+		ds = -(i + c->i_drain)*dt/3600.0/c->cap_ah;
+		if (s + ds <= p->soc_floor) {
+			dt *= (s - p->soc_floor)/(-ds);
+			ds = p->soc_floor - s;
+			last = 1;
+		}
+		out->kwh_ac += p_ac*dt/3.6e6;
+		out->kwh_dc += v*i*dt/3.6e6;
+		out->hours += dt/3600.0;
+		out->v_end = v;
+		out->i_end = i;
+		e = exp(-c->hyst_gamma*fabs(ds));
+		sim.h = e*sim.h - (1 - e);
+		e = exp(-dt/c->tau1);
+		sim.v1 = e*sim.v1 + (1 - e)*c->r1*i;
+		e = exp(-dt/c->tau2);
+		sim.v2 = e*sim.v2 + (1 - e)*c->r2*i;
+		s += ds;
+		if (last) break;
+	}
+	out->soc_end = s;
+}
+
+double bs_cost(bs_state_t *st, double extractable_kwh, double paid_eur, double delivered_kwh,
+		double initial_price) {
+	double price;
+
+	if (!st->cost_init) {
+		st->cost_init = 1;
+		st->cost_value = extractable_kwh*initial_price;
+		st->cost_kwh = extractable_kwh;
+	}
+	price = st->cost_kwh > BS_COST_MIN_KWH ? st->cost_value/st->cost_kwh : 0;
+	// delivered energy leaves at the average cost of what was there
+	st->cost_value -= price*delivered_kwh;
+	st->cost_value += paid_eur;
+	st->cost_kwh = extractable_kwh;
+	if (extractable_kwh <= BS_COST_MIN_KWH) {
+		// nothing left: what remains of the value (rounding, a wrong
+		// estimate) is gone, unless it is what charging just cost
+		if (paid_eur == 0) st->cost_value = 0;
+		return NAN;
+	}
+	return st->cost_value/st->cost_kwh;
 }

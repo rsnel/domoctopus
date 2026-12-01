@@ -63,6 +63,11 @@ typedef struct bs_state_s {
 	double p00, p01, p02, p11, p12, p22;	/* covariance of the fit */
 	double n_full, n_learn, n_r0;
 	double last_full;		/* timestamp of the last full charge */
+	/* not in batsoc.php (which keeps them untouched): the cost of the
+	 * extractable energy, see bs_cost() */
+	double cost_init;		/* 1: cost_value is set */
+	double cost_value;		/* EUR, what the extractable energy cost */
+	double cost_kwh;		/* kWh, the extractable energy then */
 } bs_state_t;
 
 /* one row of batstats */
@@ -122,5 +127,52 @@ void bs_step(bs_state_t *st, bs_consts_t *c, const bs_row_t *row, bs_output_t *o
 void bs_flags(int flags, char *buf, size_t size);
 
 void bs_values(const bs_state_t *st, const bs_consts_t *c, double nominal_ah, bs_values_t *v);
+
+/* the energy that can still be delivered to the house/grid (AC) in the
+ * worst case: at a constant high AC power, from the present state down to
+ * the reserve; the battery follows the model (OCV, hysteresis, the series
+ * resistance and the polarisation, the drain), the inverters lose
+ * loss[0] + loss[1] P + loss[2] P^2 W each at P W AC each; it stops early
+ * when the pack voltage falls below v_min or the power can't be delivered;
+ * above i_max A the power is reduced to what i_max gives */
+typedef struct bs_extract_params_s {
+	double power;		/* W AC of the cluster */
+	double soc_floor;	/* 0..1, the reserve that is kept */
+	double v_min;		/* V of the pack */
+	double i_max;		/* A, discharge current limit of the BMS */
+	double units;		/* inverters sharing the power */
+	double loss[3];		/* W, -, 1/W per inverter */
+	double step;		/* s of the simulation */
+} bs_extract_params_t;
+
+#define BS_LIMIT_NONE		0	/* nothing to extract (at or below the reserve) */
+#define BS_LIMIT_RESERVE	1	/* down to the reserve */
+#define BS_LIMIT_VOLTAGE	2	/* the voltage ends it before the reserve */
+
+typedef struct bs_extract_s {
+	double kwh_ac;		/* to the house/grid */
+	double kwh_dc;		/* out of the battery */
+	double hours;
+	double soc_end;		/* 0..1 */
+	double v_end;		/* V at the end */
+	double i_end;		/* A at the end */
+	int limit;		/* BS_LIMIT_* */
+} bs_extract_t;
+
+void bs_extractable(const bs_state_t *st, const bs_consts_t *c, const bs_extract_params_t *p,
+		bs_extract_t *out);
+
+/* the cost price of the extractable energy, by average cost: what was
+ * paid for charging is added to the value, energy delivered (AC) takes
+ * the average cost with it, and every other change of the extractable
+ * energy (losses, drain, a correction of the estimate, learning) leaves
+ * the value as it is and so changes the cost price; the first time the
+ * value is extractable kWh x initial_price; at (almost) nothing
+ * extractable the value is 0; returns the cost price in EUR/kWh, NAN if
+ * nothing is extractable */
+#define BS_COST_MIN_KWH	0.1
+
+double bs_cost(bs_state_t *st, double extractable_kwh, double paid_eur, double delivered_kwh,
+		double initial_price);
 
 #endif /* INCLUDE_DOMOCTOPUS_BATSOC_H */

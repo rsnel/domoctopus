@@ -108,7 +108,7 @@ static void test_names(void) {
 	CHECK(!bs_state_set(&st, "last_full", 17e8) && st.last_full == 17e8, "state by name");
 	CHECK(bs_state_set(&st, "x", 1) == -1, "unknown state");
 	bs_state_foreach(&st, count_state, NULL);
-	CHECK(state_n == 32, "32 values of state: %d", state_n);
+	CHECK(state_n == 35, "35 values of state (32 + cost): %d", state_n);
 
 	bs_flags(BS_FULL|BS_LEARN, buf, sizeof(buf));
 	CHECK(!strcmp(buf, "full,learn"), "%s", buf);
@@ -135,8 +135,105 @@ static void test_values(void) {
 			v.updated == 1764000000.0, "power %g soh %g rest %g", v.power, v.soh, v.rest_min);
 }
 
+static const bs_extract_params_t xp = { .power = 13800, .soc_floor = 0.20, .v_min = 44.8,
+	.i_max = 456, .units = 3, .loss = { 25.8, 0.0094, 1.15e-5 }, .step = 30 };
+
+static void test_extractable(void) {
+	bs_consts_t c;
+	bs_state_t st;
+	bs_extract_t o, o2;
+	bs_extract_params_t p = xp;
+
+	bs_consts_default(&c);
+	bs_state_new(&st);
+	st.init = 1;
+
+	// full to 20 %: about 0.8 x 3164 Ah x 51.6 V DC, less at the AC side
+	st.soc = 1.0;
+	bs_extractable(&st, &c, &p, &o);
+	CHECK(o.limit == BS_LIMIT_RESERVE && fabs(o.soc_end - 0.2) < 1e-9, "to the reserve %d %f", o.limit, o.soc_end);
+	CHECK(o.kwh_dc > 125 && o.kwh_dc < 135 && o.kwh_ac > 118 && o.kwh_ac < 126, "full: %.2f DC %.2f AC",
+			o.kwh_dc, o.kwh_ac);
+	// the inverter losses at 4600 W each: 25.8 + 43.2 + 243.3 = 312 W
+	CHECK(fabs(o.kwh_ac/o.kwh_dc - 13800/(13800 + 3*312.4)) < 0.002, "inverter efficiency %.4f",
+			o.kwh_ac/o.kwh_dc);
+	CHECK(fabs(o.hours - o.kwh_ac*1000/13800) < 1e-9, "constant power");
+	// the drain counts: without it more comes out
+	c.i_drain = 0;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(fabs(o2.kwh_dc/o.kwh_dc - (1 + 1.055*o.hours/(0.8*3164 - 1.055*o.hours))) < 0.01,
+			"drain: %.2f against %.2f kWh", o2.kwh_dc, o.kwh_dc);
+	bs_consts_default(&c);
+	// a smaller step gives (almost) the same
+	p.step = 5;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(fabs(o2.kwh_ac - o.kwh_ac) < 0.05, "step 30 s against 5 s: %.3f %.3f", o.kwh_ac, o2.kwh_ac);
+	p = xp;
+
+	// half: half as much, from the same reserve
+	st.soc = 0.6;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(fabs(o2.kwh_ac/o.kwh_ac - 0.5) < 0.01, "0.6: half of full %.2f", o2.kwh_ac);
+	// at or below the reserve: nothing
+	st.soc = 0.2;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(o2.kwh_ac == 0 && o2.limit == BS_LIMIT_NONE, "at the reserve");
+	st.soc = 0.1;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(o2.kwh_ac == 0 && o2.limit == BS_LIMIT_NONE, "below the reserve");
+	// polarisation after a long discharge: lower voltage, but the same charge
+	st.soc = 0.6; st.v1 = 0.3; st.v2 = 0.6;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(o2.v_end < o.v_end && o2.kwh_ac < 0.5*o.kwh_ac*1.01, "polarised: %.2f V", o2.v_end);
+	st.v1 = st.v2 = 0;
+
+	// the voltage ends it near empty
+	st.soc = 0.3; p.soc_floor = 0;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(o2.limit == BS_LIMIT_VOLTAGE && o2.soc_end > 0 && o2.soc_end < 0.05 && o2.v_end >= 44.8,
+			"voltage limit at %.3f, %.2f V", o2.soc_end, o2.v_end);
+	// the BMS limits the current: less power, so longer
+	p = xp; p.i_max = 150; st.soc = 0.6;
+	bs_extractable(&st, &c, &p, &o2);
+	CHECK(o2.i_end <= 150 + 1e-9 && o2.hours > 1.5*0.5*o.hours, "150 A: %.1f h", o2.hours);
+}
+
+static void test_cost(void) {
+	bs_state_t st;
+	double price;
+
+	bs_state_new(&st);
+	// the first time: the initial price
+	price = bs_cost(&st, 100, 0, 0, 0.20);
+	CHECK(fabs(price - 0.20) < 1e-12 && st.cost_value == 20, "initial %.4f", price);
+	// 10 kWh more for 1 EUR: (20 + 1)/110
+	price = bs_cost(&st, 110, 1.0, 0, 0.99);
+	CHECK(fabs(price - 21.0/110) < 1e-12, "charged cheap %.4f", price);
+	// 30 kWh delivered, 30 kWh less: the price stays
+	price = bs_cost(&st, 80, 0, 30, 0.99);
+	CHECK(fabs(price - 21.0/110) < 1e-12, "delivered %.4f", price);
+	// losses and drain: less energy, the same value, the price rises
+	price = bs_cost(&st, 79, 0, 0, 0.99);
+	CHECK(fabs(price - (21.0 - 30*21.0/110)/79) < 1e-12, "drain %.4f", price);
+	// charging at a negative price lowers it
+	double v = st.cost_value;
+	price = bs_cost(&st, 89, -0.5, 0, 0.99);
+	CHECK(fabs(st.cost_value - (v - 0.5)) < 1e-12 && price < v/79, "paid to charge %.4f", price);
+	// down to the reserve: nothing left, no price, the value gone
+	price = bs_cost(&st, 0, 0, 89, 0.99);
+	CHECK(isnan(price) && st.cost_value == 0, "empty");
+	// from empty: what charging costs
+	price = bs_cost(&st, 10, 2.5, 0, 0.99);
+	CHECK(fabs(price - 0.25) < 1e-12, "from empty %.4f", price);
+	// stored by name
+	CHECK(!bs_state_set(&st, "cost_value", 3) && st.cost_value == 3 &&
+			!bs_state_set(&st, "cost_kwh", 12) && !bs_state_set(&st, "cost_init", 1), "cost by name");
+}
+
 int main(int argc, char *argv[]) {
 	test_names();
+	test_extractable();
+	test_cost();
 	test_values();
 	test_ref(argc > 1 ? argv[1] : "test_batsoc.ref");
 	printf("test_batsoc: %d checks, %d failures\n", checks, failures);
