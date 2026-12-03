@@ -979,8 +979,22 @@ function renderPrices() {
 	const units = h.heating_ftxp20 + h.heating_ftxp25;
 	const heatGas = { name: "gas boiler", cls: "gas", color: "gas", label: "boiler",
 		segs: gas.segs.map(g => ({ start: g.start, end: g.end, v: g.v === null ? null : g.v/h.gas_efficiency })) };
-	const heatAirco = { name: "airco", cls: "buy", color: "buy", label: "airco",
-		segs: buy.segs.map(g => ({ start: g.start, end: g.end, v: g.v === null ? null : g.v/h.cop })) };
+	// the airco: from the plan where there is one (the electricity as the
+	// planner prices it, with the battery: what it was stored for, or the
+	// sell price when it would be sold), before that buy / COP
+	const dp = S && S.day_planner, hpFrom = dp && dp.hp_heat ? dp.hp_heat_from : null;
+	const planned = t => hpFrom === null ? undefined : dp.hp_heat[Math.floor((t - hpFrom)/900)];
+	const heatAirco = { name: hpFrom === null ? "airco" : "airco (as planned, with the battery)", cls: "buy", color: "buy", label: "airco",
+		segs: buy.segs.flatMap(g => {
+			const out = [];
+			// split the electricity segments in quarters where the plan has them
+			for (let t = g.start; t < g.end; t = Math.min(g.end, t + 900 - (t % 900))) {
+				const p = planned(t), end = Math.min(g.end, t + 900 - (t % 900));
+				out.push({ start: t, end: end, v: p !== undefined && p !== null ? 100000*p :
+					(g.v === null ? null : g.v/h.cop) });
+			}
+			return out;
+		}) };
 	const a = v(heatAirco, now), b = v(heatGas, now);
 	stepChart({ el: hbox, t0: t0, t1: t1, now: now, rows: quarters, strip: strips.heat,
 		aria: "price of a kWh of heat: gas boiler and airco",
@@ -988,7 +1002,7 @@ function renderPrices() {
 		legend: 'now: boiler <b>' + ct(b) + '</b>, airco <b>' + ct(a) + '</b> ct/kWh heat' +
 			(a !== null && b !== null ? ' · cheaper now: <b>' + (a < b ? "airco" : "boiler") + '</b>' : '') +
 			' · boiler ' + (100*h.gas_efficiency).toFixed(0) + '% (upper calorific value), airco COP ' + h.cop.toFixed(2) +
-			' (' + (units ? units + ' unit' + (units > 1 ? 's' : '') + ' heating' : 'one unit') + ' at ' + (100*h.load).toFixed(0) +
+			' (' + (units ? units + ' unit' + (units > 1 ? 's' : '') + ' (heating, or set to heat)' : 'one unit') + ' at ' + (100*h.load).toFixed(0) +
 			'%, outside ' + h.t_out.toFixed(1) + ' °C now, for the whole chart)' });
 }
 

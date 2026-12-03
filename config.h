@@ -398,7 +398,10 @@ typedef struct config_s {
 	int dayplan_days;		/* look back at most this many days for the net load */
 	int dayplan_extend;		/* h of predicted prices after the known ones (NED), 0: none */
 	int dayplan_fit_days;		/* days of prices and NED data to fit on */
-	int dayplan_heat_pump;
+	int dayplan_heat_pump;		/* decide heat pump or gas per quarter (the rooms
+					   with an airco) */
+	int dayplan_heat_min_run;	/* s, a choice stays at least this long */
+	double dayplan_heat_margin;	/* the other must be this much cheaper to switch */
 
 	/* airco_defaults: remote: domoctopus sends the room temperature (env)
 	 * and the band around the setpoint (target) to Faikout every

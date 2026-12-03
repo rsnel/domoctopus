@@ -119,7 +119,8 @@ static void test_good(const char *path) {
 			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 28 &&
 			c.airco_remote == 1 && c.airco_control_interval == 60 && c.airco_band == 0.5 &&
 			c.airco_send == 0 && c.plan_derate_from == 65 && c.plan_derate_to == 78 &&
-			c.plan_derate_min == 4000,
+			c.plan_derate_min == 4000 && c.dayplan_heat_min_run == 3600 &&
+			c.dayplan_heat_margin == 0.10,
 			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");

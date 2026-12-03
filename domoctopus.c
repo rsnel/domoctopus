@@ -4839,6 +4839,7 @@ static struct {
 	int predicted;			/* quarters of the plan after the known prices */
 	long long plan_end;		/* the end of the plan, with the predicted ones */
 	int warned_ned;
+	long long heat_since;		/* the start of the quarter where cmd_heat began */
 	/* of this quarter */
 	int cmd_heat;
 	double cmd_eprice, cmd_gas_heat;
@@ -5115,20 +5116,43 @@ static double dayplan_gas_price(long long s) {
 	return g;
 }
 
-/* the COP of the heat pump at t_out: the indoor units that heat a room
- * all running (cop.c); NAN if nothing heats a room or t_out is unknown */
-static double dayplan_cop(config_t *c, double t_out) {
-	int n = 0, ftxp25 = 0;
+/* the indoor units for the COP (the chart of the price of heat and the
+ * planner use the same): the ones that heat now; none: the ones set to
+ * heat in HA (they start when the heat pump is cheaper); none: one FTXP20;
+ * under data.mutex */
+static void heat_units(data_t *d, int *n20, int *n25) {
+	config_t *c = &d->cfg;
+
+	*n20 = *n25 = 0;
+	for (int i = 0; i < c->no_aircos; i++) {
+		json_t *s = c->aircos[i].state;
+		const char *mode = json_string_value(json_object_get(s, "mode"));
+		if (!s || !json_is_true(json_object_get(s, "power")) || !mode ||
+				(strcasecmp(mode, "heat") && strcasecmp(mode, "H"))) continue;
+		if (c->aircos[i].ftxp25) (*n25)++;
+		else (*n20)++;
+	}
+	if (*n20 + *n25) return;
+	for (int i = 0; i < c->no_aircos; i++) {
+		if (c->aircos[i].am_mode != AM_HEAT || !c->aircos[i].no_rooms) continue;
+		if (c->aircos[i].ftxp25) (*n25)++;
+		else (*n20)++;
+	}
+}
+
+/* the COP of the heat pump at t_out (heat_units, cop.c); NAN if t_out is
+ * unknown */
+static double dayplan_cop(data_t *d, double t_out) {
+	int n20, n25, n;
 	double cop;
 
-	for (int i = 0; i < c->no_aircos; i++)
-		if (c->aircos[i].no_rooms) {
-			n++;
-			if (c->aircos[i].ftxp25) ftxp25 = 1;
-		}
-	if (!n || isnan(t_out)) return NAN;
+	if (isnan(t_out)) return NAN;
+	pthread_mutex_lock(&d->mutex);
+	heat_units(d, &n20, &n25);
+	pthread_mutex_unlock(&d->mutex);
+	n = n20 + n25 ? n20 + n25 : 1;
 	if (n > 5) n = 5;
-	cop = cop_5mxm90n(n, t_out, DAYPLAN_HEAT_LOAD, ftxp25, NULL, NULL);
+	cop = cop_5mxm90n(n, t_out, DAYPLAN_HEAT_LOAD, n25 > 0, NULL, NULL);
 	return cop > 0 ? cop : NAN;
 }
 
@@ -5301,7 +5325,7 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 	dp_params_t p;
 
 	dayplan.t_out = dayplan_t_out(d);
-	dayplan.cop = dayplan_cop(c, dayplan.t_out);
+	dayplan.cop = dayplan_cop(d, dayplan.t_out);
 	dayplan_params(d, emax, &p);
 	for (int k = 0; k < known; k++) {
 		double g, gas = dayplan_gas_price(dayplan.plan_start + (long long)k*DAYPLAN_QUARTER);
@@ -5313,6 +5337,36 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 		dayplan.heat[k] = isnan(dayplan.cop) || isnan(gas) || isnan(dayplan.eprice[k]) ? -1 :
 			dayplan.eprice[k]/dayplan.cop < dayplan.gas_heat[k];
 		e = e2 < 0 ? 0 : e2 > emax ? emax : e2;
+	}
+
+	// against flipping: from the choice in force (this quarter or the one
+	// before), a choice stays at least heat_min_run s, and the other must
+	// be heat_margin cheaper to switch to it
+	long long q = dayplan.plan_start, since = 0;
+	int cur = -1;
+	if (dayplan.cmd_start && dayplan.cmd_heat >= 0 && (dayplan.cmd_start == q ||
+				dayplan.cmd_start == q - DAYPLAN_QUARTER)) {
+		cur = dayplan.cmd_heat;
+		since = dayplan.heat_since;
+	}
+	for (int k = 0; k < known; k++) {
+		long long s = q + (long long)k*DAYPLAN_QUARTER;
+		int raw = dayplan.heat[k];
+		double hp = dayplan.eprice[k]/dayplan.cop, gas = dayplan.gas_heat[k];
+
+		if (raw < 0) {
+			cur = -1;
+			continue;
+		}
+		if (cur < 0) {
+			cur = raw;
+			since = s;
+		} else if (raw != cur && s - since >= c->dayplan_heat_min_run &&
+				(raw ? hp < gas*(1 - c->dayplan_heat_margin) : gas < hp*(1 - c->dayplan_heat_margin))) {
+			cur = raw;
+			since = s;
+		}
+		dayplan.heat[k] = cur;
 	}
 }
 
@@ -5443,6 +5497,16 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 					"cost price" : "median buy price"));
 		json_object_set_new(j, "expected_saving", json_real(round(100*(without - with - used*price))/100));
 	}
+	// the price of a kWh of heat from the heat pump per quarter, as the
+	// planner sees it (the electricity at the margin / COP), for the chart
+	if (c->dayplan_heat_pump && isfinite(dayplan.cop)) {
+		json_t *hp = json_array();
+		for (int k = k0; k < dayplan.plan.n; k++)
+			json_array_append_new(hp, isfinite(dayplan.eprice[k]) ?
+					json_real(round(100000*dayplan.eprice[k]/dayplan.cop)/100000) : json_null());
+		json_object_set_new(j, "hp_heat_from", json_integer(dayplan.plan_start + (long long)k0*DAYPLAN_QUARTER));
+		json_object_set_new(j, "hp_heat", hp);
+	}
 	json_object_set_new(j, "forecast_unknown_first", unknown ? json_integer(unknown_first) : json_null());
 	json_object_set_new(j, "predicted_until", dayplan.predicted ? json_integer(dayplan.plan_end) : json_null());
 	if (dayplan.fit.n) json_object_set_new(j, "price_fit", json_pack("{s: i, s: f, s: f, s: f}",
@@ -5550,9 +5614,13 @@ static void dayplan_manage(data_t *d) {
 
 	if (newq) {
 		// the command of this quarter, kept until the next
+		long long prev = dayplan.cmd_start;
 		dayplan.cmd_start = q;
 		dayplan.cmd = dp_command(&dayplan.plan, 0, e);
 		dayplan.cmd_e = e;
+		// a new choice, or none before it: it starts now
+		if (dayplan.heat[0] != dayplan.cmd_heat || prev != q - DAYPLAN_QUARTER)
+			dayplan.heat_since = q;
 		dayplan.cmd_heat = dayplan.heat[0];
 		dayplan.cmd_eprice = c->dayplan_heat_pump ? dayplan.eprice[0] : NAN;
 		dayplan.cmd_gas_heat = c->dayplan_heat_pump ? dayplan.gas_heat[0] : NAN;
@@ -9062,8 +9130,8 @@ static json_t *get_prices(data_t *d) {
 }
 
 /* what turns the gas and electricity prices into prices of heat, now:
- * the boiler efficiency and the COP of the aircos, for as many units as
- * are heating now (at least one), each at HEAT_LOAD of its output, at the
+ * the boiler efficiency and the COP of the aircos, for the units of
+ * heat_units() (as the planner), each at HEAT_LOAD of its output, at the
  * median of the fresh outdoor temperatures; the same COP for the whole
  * chart, there is no weather forecast */
 #define HEAT_LOAD		0.5	/* maintaining the temperature */
@@ -9084,14 +9152,7 @@ static json_t *heat_json(data_t *d) {
 	for (int i = 0; i < c->no_outdoor && n < 16; i++)
 		if (c->outdoor[i]->valid && !c->outdoor[i]->offline && now - c->outdoor[i]->when <= OUTDOOR_MAX_AGE)
 			t[n++] = c->outdoor[i]->temp;
-	for (int i = 0; i < c->no_aircos; i++) {
-		json_t *s = c->aircos[i].state;
-		const char *mode = json_string_value(json_object_get(s, "mode"));
-		if (!s || !json_is_true(json_object_get(s, "power")) || !mode ||
-				(strcasecmp(mode, "heat") && strcasecmp(mode, "H"))) continue;
-		if (c->aircos[i].ftxp25) n25++;
-		else n20++;
-	}
+	heat_units(d, &n20, &n25);
 	pthread_mutex_unlock(&d->mutex);
 
 	if (n) {
