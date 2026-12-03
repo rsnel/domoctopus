@@ -699,7 +699,9 @@ function renderSolar() {
 				'<details><summary>the plan (' + dp.runs.length + ' changes)</summary>' +
 				kv(dp.runs.map(r => [t(r.start) + (r.predicted ? " (predicted)" : ""), H(esc(r.command) + (r.heat ? ", " + (r.heat === "heat_pump" ?
 					"heat pump" : "gas") : "") + ' <span class="muted">' +
-					num(r.kwh, "kWh", 0) + ", " + num(r.buy, "€/kWh", 3) + '</span>')])) + '</details>' +
+					num(r.kwh, "kWh", 0) + ", " + (r.quarters > 1 ? "mean " : "") + num(r.buy, "€/kWh", 3) +
+					(r.quarters > 1 && r.buy_max > r.buy_min ? " (" + r.buy_min.toFixed(3) + "–" + r.buy_max.toFixed(3) + ")" : "") +
+					'</span>')])) + '</details>' +
 				'<p class="muted" style="font-size:12px">' + (dp.mode === "on" ?
 				"battery_plan takes its command from the planner" :
 				"dry run: stored in the table dayplan, battery_plan follows the table commands") + '</p>';

@@ -5913,6 +5913,16 @@ static void dayplan_store(data_t *d, double soc) {
 }
 
 /* the plan as JSON: what is expected from now on with the forecast */
+/* a run of the plan (quarters with the same command and heat): the buy
+ * price over its quarters, mean, lowest and highest (EUR/kWh) */
+static void dayplan_run_close(json_t *run, double sum, int n, double lo, double hi) {
+	if (!run || !n) return;
+	json_object_set_new(run, "quarters", json_integer(n));
+	json_object_set_new(run, "buy", json_real(round(10000*sum/n)/10000));
+	json_object_set_new(run, "buy_min", json_real(round(10000*lo)/10000));
+	json_object_set_new(run, "buy_max", json_real(round(10000*hi)/10000));
+}
+
 static char *dayplan_json(data_t *d, double e, double emax, double soc, int known) {
 	config_t *c = &d->cfg;
 	dp_params_t p;
@@ -5928,6 +5938,9 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	// the planned state of charge (%): from the estimate now, the energy
 	// above the reserve as a straight line up to 100 %
 	json_t *soc_plan = json_array();
+	json_t *run = NULL;		/* the run of the plan being filled */
+	double rsum = 0, rmin = INFINITY, rmax = -INFINITY;
+	int rn = 0;
 	double per_kwh = emax > 0 ? (100 - c->soc_reserve)/emax : 0;
 #define DAYPLAN_PCT(x)	fmin(100, fmax(0, round(10*(soc + ((x) - e0)*per_kwh))/10))
 
@@ -5954,16 +5967,24 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		}
 		if (cmd != last || heat != last_heat || predicted != last_predicted) {
 			const char *h = dayplan_heat_name(heat);
-			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f, s: o, s: b}",
-						"start", dayplan.plan_start + (long long)k*DAYPLAN_QUARTER,
-						"command", bp_command_name(cmd), "kwh", round(10*e)/10,
-						"buy", round(10000*q->buy)/10000,
-						"heat", h ? json_string(h) : json_null(),
-						"predicted", predicted));
+			dayplan_run_close(run, rsum, rn, rmin, rmax);
+			run = json_pack("{s: I, s: s, s: f, s: o, s: b}",
+					"start", dayplan.plan_start + (long long)k*DAYPLAN_QUARTER,
+					"command", bp_command_name(cmd), "kwh", round(10*e)/10,
+					"heat", h ? json_string(h) : json_null(), "predicted", predicted);
+			json_array_append_new(runs, run);
+			rsum = rn = 0;
+			rmin = INFINITY;
+			rmax = -INFINITY;
 			last = cmd;
 			last_heat = heat;
 			last_predicted = predicted;
 		}
+		// the buy price over the run: mean, lowest, highest
+		rsum += q->buy;
+		rn++;
+		if (q->buy < rmin) rmin = q->buy;
+		if (q->buy > rmax) rmax = q->buy;
 		with += dp_cost(g, q->buy, q->sell);
 		without += dp_cost(q->net, q->buy, q->sell);
 		if (e - e2 - p.loss > 0) moved += (e - e2 - p.loss)*p.eta;
@@ -5973,6 +5994,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		json_array_append_new(soc_plan, json_pack("[I, f]",
 					dayplan.plan_start + (long long)(k + 1)*DAYPLAN_QUARTER, DAYPLAN_PCT(e)));
 	}
+	dayplan_run_close(run, rsum, rn, rmin, rmax);
 #undef DAYPLAN_PCT
 	j = json_pack("{s: s, s: s, s: I, s: I, s: I, s: f, s: f, s: f, s: f, s: f, s: f, s: f, "
 			"s: i, s: i, s: o}",
