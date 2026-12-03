@@ -214,6 +214,7 @@ struct room_s {
 	opening_t *openings;
 	int no_openings;
 	int open_delay;			/* s an opening must be open to stop heating */
+	int cooling_only;		/* not heated: not in the indoor temperature */
 
 	/* domoctopus/radiator_<id>/... */
 	char *action, *setpoint_state, *setpoint_command, *mode_state,

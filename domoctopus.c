@@ -4974,6 +4974,26 @@ static double dayplan_t_out(data_t *d) {
 	return n%2 ? t[n/2] : (t[n/2 - 1] + t[n/2])/2;
 }
 
+/* the indoor temperature: the mean of the rooms that are heated (a heat
+ * source, not cooling_only) with a valid temperature; NAN if none */
+static double dayplan_t_in(data_t *d) {
+	config_t *c = &d->cfg;
+	double sum = 0;
+	int n = 0;
+
+	pthread_mutex_lock(&d->mutex);
+	for (int i = 0; i < c->no_rooms; i++) {
+		room_t *r = &c->rooms[i];
+		if (r->cooling_only || !r->temp_valid ||
+				!(r->no_zones || r->no_radiators || r->no_aircos)) continue;
+		sum += r->temp;
+		n++;
+	}
+	pthread_mutex_unlock(&d->mutex);
+
+	return n ? sum/n : NAN;
+}
+
 /* the net load of this quarter, on every round of mangrid; a finished
  * quarter goes to the table netload, with the counters (NULL if a
  * counter is not known at both ends) and the outdoor temperature */
@@ -4987,8 +5007,8 @@ static void dayplan_measure(data_t *d, time_t t) {
 	dayplan.acc_last = now;
 	if (q != dayplan.acc_start) {
 		double v[DAYPLAN_COUNTERS], diff[DAYPLAN_COUNTERS], t_out = dayplan_t_out(d);
-		double hp[DAYPLAN_AIRCOS];
-		my_bool null[DAYPLAN_COUNTERS], t_null = isnan(t_out);
+		double hp[DAYPLAN_AIRCOS], t_in = dayplan_t_in(d);
+		my_bool null[DAYPLAN_COUNTERS], t_null = isnan(t_out), tin_null = isnan(t_in);
 		int na = d->cfg.no_aircos < DAYPLAN_AIRCOS ? d->cfg.no_aircos : DAYPLAN_AIRCOS;
 
 		dayplan_counters(d, v, hp);
@@ -5009,7 +5029,7 @@ static void dayplan_measure(data_t *d, time_t t) {
 		if (dayplan.acc_start && dayplan.acc_s >= DAYPLAN_COVER) {
 			double kwh = dayplan.acc_kwh*DAYPLAN_QUARTER/dayplan.acc_s;
 			long long start = dayplan.acc_start;
-			MYSQL_BIND param[6] = {
+			MYSQL_BIND param[7] = {
 				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &kwh },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_HP],
@@ -5019,11 +5039,13 @@ static void dayplan_measure(data_t *d, time_t t) {
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_DHW],
 					.is_null = &null[DAYPLAN_DHW] },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_out, .is_null = &t_null },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_in, .is_null = &tin_null },
 			};
 			dayplan_hist_put(start, kwh);
 			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
-						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out ) "
-						"VALUES ( ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out, "
+						"netload_t_in ) VALUES ( ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+						"netload_t_in = VALUES(netload_t_in), "
 						"netload_kwh = VALUES(netload_kwh), "
 						"netload_hp_kwh = VALUES(netload_hp_kwh), "
 						"netload_heat_kwh = VALUES(netload_heat_kwh), "

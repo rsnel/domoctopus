@@ -671,6 +671,7 @@ static int parse_rooms(config_t *c, json_t *j) {
 					"openings", &openings,
 					"open_delay", &room->open_delay)) return -1;
 
+		room->cooling_only = cooling_only;
 		if (room->open_delay < 0 || room->open_delay > 3600)
 			return fail(where, "open_delay must be between 0 and 3600");
 		if (openings && parse_openings(c, room, where, openings)) return -1;

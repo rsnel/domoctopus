@@ -10,8 +10,10 @@ CREATE TABLE IF NOT EXISTS netload (
 	netload_hp_kwh DOUBLE NULL,			-- of it the heat pump (the Wh of the Faikins)
 	netload_heat_kwh DOUBLE NULL,			-- the boiler for heating (EMS-ESP nrgheat)
 	netload_dhw_kwh DOUBLE NULL,			-- the boiler for hot water (dhw.nrg)
-	netload_t_out DOUBLE NULL			-- C outside at the end of the quarter
+	netload_t_out DOUBLE NULL,			-- C outside at the end of the quarter
+	netload_t_in DOUBLE NULL			-- C inside: the mean of the heated rooms
 );
+-- an older table: ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_t_in DOUBLE NULL;
 
 -- the command the planner chose for every quarter, at its start (next to
 -- the table commands, to compare in dry_run)
