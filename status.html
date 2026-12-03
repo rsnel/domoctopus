@@ -702,7 +702,7 @@ function renderSolar() {
 						'Run ned_fetch.py --days-back 28 again and look at what it says about "load" on stderr. ' : '') + ned.fit_quarters + ' of ' + ned.fit_needed +
 					' quarters of measured NED data with prices (ned_fetch.py --days-back 28 fills it)</p>') +
 				(ned.days.length ? '<table><tr><th>Day</th><th class="num">wind + sun</th><th class="num">range</th>' +
-					'<th class="num">est. price</th><th class="num">cheapest</th><th class="num">dearest</th><th></th></tr>' +
+					'<th class="num">est. price</th><th class="num">lowest</th><th class="num">highest</th><th></th></tr>' +
 					ned.days.map(x =>
 					'<tr title="' + num(x.wind_gwh, "", 0) + ' GWh wind, ' + num(x.solar_gwh, "", 0) + ' GWh sun, ' +
 					num(x.load_gwh, "", 0) + ' GWh load' + (x.quarters < 96 ? ', ' + x.quarters + ' quarters' : '') +
@@ -721,8 +721,8 @@ function renderSolar() {
 				const keep = full >= 0.5 ? "keeps the battery largely full for it" :
 					full <= 0.2 ? "empties the battery before it, to refill when it is cheap" : "keeps part of it";
 				html += '<p><b>Planner:</b> prices known until ' + dayTime(dpn.until) + ', estimated from NED until ' +
-					dayTime(dpn.predicted_until) + '. Estimated most expensive ' + eur(pp.max) + ' at ' + dayTime(pp.max_at) +
-					', cheapest ' + eur(pp.min) + ' at ' + dayTime(pp.min_at) + ' (mean ' + eur(pp.mean) + '). ' +
+					dayTime(dpn.predicted_until) + '. Estimated highest ' + eur(pp.max) + ' at ' + dayTime(pp.max_at) +
+					', lowest ' + eur(pp.min) + ' at ' + dayTime(pp.min_at) + ' (mean ' + eur(pp.mean) + '). ' +
 					'At the end of the known prices the plan has ' + num(dpn.known_end_kwh, "kWh", 0) + ' of ' +
 					num(dpn.kwh_max, "kWh", 0) + ' above the reserve: it ' + keep + '.</p>';
 			} else if (dpn) html += '<p class="muted"><b>Planner:</b> no estimated prices after the known ones ' +
