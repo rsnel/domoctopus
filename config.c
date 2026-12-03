@@ -1290,14 +1290,18 @@ int config_load(config_t *c, const char *path) {
 	c->airco_control_interval = 60;
 	c->airco_band = 0.5;
 	c->airco_keep_floor = 1;
+	c->airco_cool_from = 20;
+	c->airco_cool_margin = 2;
 	if (airco_defaults) {
 		const char *control = "remote", *send = "dry_run";
 		json_t *cop;
-		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: s, s?: i, s?: F, s?: o, s?: b}",
+		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: s, s?: i, s?: F, s?: o, s?: b, s?: F, s?: F}",
 					"send", &send, "control", &control,
 					"control_interval", &c->airco_control_interval,
 					"band", &c->airco_band, "cop", &cop,
-					"keep_floor_heating", &c->airco_keep_floor)) return -1;
+					"keep_floor_heating", &c->airco_keep_floor,
+					"auto_cool_from", &c->airco_cool_from,
+					"auto_cool_margin", &c->airco_cool_margin)) return -1;
 		if (!strcmp(send, "dry_run")) c->airco_send = 0;
 		else if (!strcmp(send, "on")) c->airco_send = 1;
 		else return fail("airco_defaults", "send must be \"dry_run\" or \"on\"");
@@ -1308,6 +1312,8 @@ int config_load(config_t *c, const char *path) {
 			return fail("airco_defaults", "control_interval must be between 10 and 600 (s)");
 		if (c->airco_band < 0.1 || c->airco_band > 3)
 			return fail("airco_defaults", "band must be between 0.1 and 3 (C)");
+		if (c->airco_cool_margin < 0.5 || c->airco_cool_margin > 10)
+			return fail("airco_defaults", "auto_cool_margin must be between 0.5 and 10 (C)");
 	}
 
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||

@@ -24,8 +24,9 @@
 /* the mode chosen for an airco (one select per airco: the basement is
  * one airco for all its rooms); heat: the day planner decides between
  * the heat pump (the airco heats to the setpoint of its room) and gas
- * (the airco is off, the gas zones heat) */
-typedef enum { AM_OFF, AM_HEAT, AM_COOL, AM_DRY, AM_MODES } am_mode_t;
+ * (the airco is off, the gas zones heat); auto: domoctopus chooses heat,
+ * cool or off (am_auto), the default of an airco without a choice */
+typedef enum { AM_OFF, AM_HEAT, AM_COOL, AM_DRY, AM_AUTO, AM_MODES } am_mode_t;
 
 const char *am_mode_name(int mode);
 int am_mode_lookup(const char *name);	/* -1 if unknown */
@@ -34,6 +35,16 @@ int am_mode_lookup(const char *name);	/* -1 if unknown */
  * else its mode, -1 for a mode that is neither (fan_only, auto) or not
  * known */
 int am_running(int power, const char *mode);
+
+/* the mode for auto: below cool_from C outside (or not known) heat (if
+ * one of its rooms is heated, can_heat, otherwise off); from cool_from
+ * on cool when a room is at least margin above its setpoint, until all
+ * rooms are back at setpoint + margin/2 (cooling: it cooled last time),
+ * otherwise off; temp[i], setpoint[i] of its n rooms (NAN: unknown);
+ * every auto airco sees the same t_out, so they never heat and cool at
+ * the same time */
+int am_auto(double t_out, double cool_from, double margin, const double *temp,
+		const double *setpoint, int n, int can_heat, int cooling);
 
 /* the outdoor unit (5MXM90N) heats or cools, never both: a conflict is
  * an airco that heats (or is meant to) while another cools or dries;

@@ -526,8 +526,16 @@ and the zones comes later.
 
 The mode of every airco is chosen in Home Assistant, a select per airco
 (the basement is one airco for all its rooms): heat (the planner decides
-heat pump or gas), cool, dry (dehumidify, the basement in summer) or off;
-retained on domoctopus/<airco>/mode/state and restored at startup. The
+heat pump or gas), cool, dry (dehumidify, the basement in summer), off or
+auto; retained on domoctopus/<airco>/mode/state and restored at startup.
+Auto, also for an airco without a choice: domoctopus picks the mode.
+Below auto_cool_from C outside (airco_defaults, default 20; the outdoor
+temperature of the day planner, unknown counts as cold) it heats (heat
+pump or gas as with heat; off if none of its rooms is heated, all
+cooling_only); from auto_cool_from on it cools when one of its rooms is
+auto_cool_margin (default 2) C above its setpoint, until all are back
+within half of that, otherwise it is off. Every auto airco sees the same
+outdoor temperature, so they never heat and cool at once. The
 5MXM90N is one outdoor unit: it heats or cools, never both, so an airco
 that heats (chosen or by hand) while another cools or dries is a
 conflict: a warning in the log and the binary sensor "Airco conflict"

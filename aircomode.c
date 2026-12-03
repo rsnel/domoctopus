@@ -21,7 +21,7 @@
 #include <math.h>
 #include "aircomode.h"
 
-static const char *am_names[AM_MODES] = { "off", "heat", "cool", "dry" };
+static const char *am_names[AM_MODES] = { "off", "heat", "cool", "dry", "auto" };
 
 const char *am_mode_name(int mode) {
 	return mode >= 0 && mode < AM_MODES ? am_names[mode] : "?";
@@ -40,6 +40,16 @@ int am_running(int power, const char *mode) {
 	if (!strcmp(mode, "cool") || !strcmp(mode, "C")) return AM_COOL;
 	if (!strcmp(mode, "dry") || !strcmp(mode, "D")) return AM_DRY;
 	return -1;
+}
+
+int am_auto(double t_out, double cool_from, double margin, const double *temp,
+		const double *setpoint, int n, int can_heat, int cooling) {
+	if (!isfinite(t_out) || t_out < cool_from) return can_heat ? AM_HEAT : AM_OFF;
+	for (int i = 0; i < n; i++) {
+		if (!isfinite(temp[i]) || !isfinite(setpoint[i])) continue;
+		if (temp[i] >= setpoint[i] + (cooling ? margin/2 : margin)) return AM_COOL;
+	}
+	return AM_OFF;
 }
 
 /* heats, or cools (cool and dry), or neither */

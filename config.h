@@ -418,6 +418,8 @@ typedef struct config_s {
 	 * floor heating is slow, the airco boosts on top of it; only the
 	 * radiators (valves, TRVs) of the room close; 0: everything closes */
 	int airco_keep_floor;
+	double airco_cool_from;		/* C outside, auto: cool from here on, below heat */
+	double airco_cool_margin;	/* C, auto: cool a room this much above its setpoint */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

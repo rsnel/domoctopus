@@ -6533,7 +6533,9 @@ static void airco_manage(data_t *d) {
 	static char *wanted_published[AIRCO_MAX];
 	static char *sent[AIRCO_MAX];		/* the last control message sent */
 	static time_t sent_when[AIRCO_MAX];	/* monotonic */
-	int cv_auto, econo, fresh_[AIRCO_MAX], heats[AIRCO_MAX];
+	int cv_auto, econo, fresh_[AIRCO_MAX], heats[AIRCO_MAX], can_heat[AIRCO_MAX], is_auto[AIRCO_MAX];
+	static int auto_cooling[AIRCO_MAX];
+	double t_out;
 	static int behind_published = -1;
 	static char behind_why[256];
 	config_t *c = &d->cfg;
@@ -6570,6 +6572,9 @@ static void airco_manage(data_t *d) {
 				json_string_value(json_object_get(a->state, "mode")));
 		// the setpoint of its room (the highest of its rooms)
 		setpoint[i] = NAN;
+		can_heat[i] = 0;
+		for (int r = 0; r < a->no_rooms; r++)
+			if (!a->rooms[r]->cooling_only) can_heat[i] = 1;
 		for (int r = 0; r < a->no_rooms; r++)
 			if (a->rooms[r]->setpoint_valid && !(a->rooms[r]->setpoint <= setpoint[i]))
 				setpoint[i] = a->rooms[r]->setpoint;
@@ -6581,6 +6586,20 @@ static void airco_manage(data_t *d) {
 		}
 	}
 	pthread_mutex_unlock(&d->mutex);
+
+	// auto (and no choice): domoctopus chooses heat, cool or off; from
+	// here on chosen[] is what the airco should do
+	t_out = dayplan_t_out(d);
+	for (int i = 0; i < n; i++) {
+		is_auto[i] = chosen[i] < 0 || chosen[i] == AM_AUTO;
+		if (!is_auto[i]) {
+			auto_cooling[i] = 0;
+			continue;
+		}
+		chosen[i] = am_auto(t_out, c->airco_cool_from, c->airco_cool_margin, rtemp[i], rsp[i],
+				nrooms[i], can_heat[i], auto_cooling[i]);
+		auto_cooling[i] = chosen[i] == AM_COOL;
+	}
 
 	// economic while the battery is discharged to the grid for profit
 	pthread_mutex_lock(&d->solar_mutex);
@@ -6606,9 +6625,14 @@ static void airco_manage(data_t *d) {
 		if (!c->aircos[i].am_command) continue;
 		am_wanted(chosen[i], heat, setpoint[i], &w);
 		if (!cv_auto) w.why = "not controlled: the CV auto switch is off";
-		else if (chosen[i] < 0) w.why = "not controlled: no mode chosen";
+		else if (is_auto[i] && chosen[i] == AM_OFF) w.why = !can_heat[i] &&
+			!(isfinite(t_out) && t_out >= c->airco_cool_from) ? "auto: its rooms are not heated" :
+				"auto: warm outside, no room too warm";
+		else if (is_auto[i] && chosen[i] == AM_COOL) w.why = "auto: warm outside, a room too warm";
+		char cname[32];
+		snprintf(cname, sizeof(cname), is_auto[i] ? "auto (%s)" : "%s", am_mode_name(chosen[i]));
 		j = json_pack("{s: s, s: s, s: b, s: o, s: o, s: s, s: o, s: b}",
-				"airco", names[i], "chosen", chosen[i] < 0 ? "none" : am_mode_name(chosen[i]),
+				"airco", names[i], "chosen", cname,
 				"power", w.power, "mode", w.mode ? json_string(w.mode) : json_null(),
 				"target", isfinite(w.target) ? json_real(w.target) : json_null(),
 				"why", w.why, "running", running[i] < 0 ? json_null() :

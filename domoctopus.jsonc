@@ -350,6 +350,11 @@
 		// with floor heating (zones) keeps it (slow, the airco boosts on
 		// top of it), only its radiators and TRVs close; false: all closes
 		"keep_floor_heating": true,
+		// mode auto (also an airco without a mode chosen in HA): heat
+		// below auto_cool_from C outside, above it cool a room that is
+		// auto_cool_margin C above its setpoint, otherwise off
+		"auto_cool_from": 20,
+		"auto_cool_margin": 2,
 		// COP as function of outdoor temperature (datasheet), linear in
 		// between; TODO per model
 		"cop": [ [-7, 2.4], [2, 3.0], [7, 3.9], [12, 4.5] ]

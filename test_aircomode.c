@@ -95,6 +95,22 @@ int main(void) {
 		CHECK(c.room == 0 && c.env == 21.0 && isnan(c.lo), "no setpoint: env only");
 	}
 
+	// auto: heat in winter, cool on a hot day when a room is too warm
+	{
+		double temp[2] = { 23.0, 21.0 }, sp[2] = { 20.0, 20.0 };
+		CHECK(am_mode_lookup("auto") == AM_AUTO, "auto is a mode");
+		CHECK(am_auto(5.0, 20.0, 2.0, temp, sp, 2, 1, 0) == AM_HEAT, "winter: heat");
+		CHECK(am_auto(NAN, 20.0, 2.0, temp, sp, 2, 1, 0) == AM_HEAT, "unknown outside: heat");
+		CHECK(am_auto(5.0, 20.0, 2.0, temp, sp, 2, 0, 0) == AM_OFF, "winter, cooling only: off");
+		CHECK(am_auto(25.0, 20.0, 2.0, temp, sp, 2, 1, 0) == AM_COOL, "hot, 3 above: cool");
+		temp[0] = 21.5;
+		CHECK(am_auto(25.0, 20.0, 2.0, temp, sp, 2, 1, 0) == AM_OFF, "hot, 1.5 above: off");
+		CHECK(am_auto(25.0, 20.0, 2.0, temp, sp, 2, 1, 1) == AM_COOL, "cooling, until 1 above");
+		temp[0] = 20.9;
+		temp[1] = 20.5;
+		CHECK(am_auto(25.0, 20.0, 2.0, temp, sp, 2, 1, 1) == AM_OFF, "cooled down: off");
+	}
+
 	printf("test_aircomode: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }
