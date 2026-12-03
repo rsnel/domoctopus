@@ -863,9 +863,12 @@ static void keep_json(json_t **old, json_t *j) {
 	*old = j;
 }
 
-/* a room only takes part if domoctopus can heat it (aircos: later) */
+/* a room only takes part if domoctopus can heat (or cool) it: gas
+ * (zones, radiators) or an airco; a room with only an airco gets a
+ * climate entity, a temperature and a setpoint, but never asks the
+ * boiler for heat */
 static int room_controlled(const room_t *r) {
-	return r->no_zones || r->no_radiators;
+	return r->no_zones || r->no_radiators || r->no_aircos;
 }
 
 /* seconds after connecting to MQTT within which the retained setpoints
@@ -1066,7 +1069,13 @@ void warmtevraag(data_t *d) {
 			r->by_airco = by_airco;
 			r->floor_only = floor_only;
 		}
-		if (r->heat_off || (by_airco && !floor_only)) {
+		if (!r->no_zones && !r->no_radiators) {
+			// only an airco: nothing for the boiler
+			r->open = false;
+			mq_publishf(d->m, r->action, r->heat_off ? "off" : r->mode == MODE_OFF ? "off" :
+					by_airco && r->temp_valid && r->setpoint_valid &&
+					r->setpoint > r->temp ? "heating" : "idle");
+		} else if (r->heat_off || (by_airco && !floor_only)) {
 			for (int k = 0; k < r->no_radiators; k++)
 				if (r->radiators[k]->type == RADIATOR_VALVE)
 					set_relay(d, &r->radiators[k]->relay, 0);
@@ -2683,8 +2692,8 @@ static void add_config_topics(data_t *d) {
 	for (int i = 0; i < c->no_rooms; i++) {
 		room_t *r = &c->rooms[i];
 		if (!room_controlled(r)) {
-			VERBOSE("room %s has no zones or radiators, it is not "
-					"controlled (yet)", r->id);
+			VERBOSE("room %s has no zones, radiators or aircos, it is "
+					"not controlled", r->id);
 			continue;
 		}
 		add_topic(d, r->setpoint_command, r, on_room_setpoint_command, NULL, on_room_init, 0);
