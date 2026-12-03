@@ -6090,6 +6090,8 @@ static long long heatloss_day(long long t) {
 	return mktime(&tm);
 }
 
+static void dayplan_t_forecast(data_t *d, long long q, int n, double *out);
+
 static void heatloss_update(data_t *d, long long t, time_t now) {
 	config_t *c = &d->cfg;
 	static hl_quarter_t q[HEATLOSS_MAXQ];
@@ -6140,6 +6142,28 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 	j = json_pack("{s: I, s: i, s: i, s: f, s: o}", "time", (json_int_t)t,
 			"days_with_data", heatloss.nd, "days_needed", HL_MIN_DAYS,
 			"boiler_efficiency", c->boiler_efficiency, "days", days);
+	// the coming days: the heat at the forecast temperature (de_weather.py)
+	if (heatloss.fit.days) {
+		json_t *fc = json_array();
+		long long day0 = heatloss_day(t);
+		for (int k = 0; k < 3; k++) {
+			long long ds = heatloss_day(day0 + k*86400LL + 43200), de = heatloss_day(ds + 86400 + 43200);
+			int n = (de - ds)/DAYPLAN_QUARTER, m = 0;
+			double heat = 0, sum = 0, tf[100];
+			if (n > 100) break;
+			dayplan_t_forecast(d, ds, n, tf);
+			for (int i = 0; i < n; i++) {
+				if (isnan(tf[i])) continue;
+				heat += hl_heat(&heatloss.fit, heatloss.t_in, tf[i], 0.25);
+				sum += tf[i];
+				m++;
+			}
+			if (m < n*3/4) continue;	/* too little of the day forecast */
+			json_array_append_new(fc, json_pack("{s: I, s: f, s: f, s: i}", "start", (json_int_t)ds,
+						"t_out", round(10*sum/m)/10, "heat", round(10*heat*n/m)/10, "quarters", m));
+		}
+		json_object_set_new(j, "forecast", fc);
+	}
 	if (heatloss.fit.days) json_object_set_new(j, "fit", json_pack("{s: f, s: f, s: f, s: i, s: f}",
 				"w_per_k", round(1000*heatloss.fit.h), "gains_w", round(1000*heatloss.fit.gains),
 				"rms_kwh", round(10*heatloss.fit.rms)/10, "days", heatloss.fit.days,
@@ -6156,7 +6180,7 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
  * the quarters from q on, into dayplan.t_fc; NAN where there is none */
 typedef struct dayplan_tfc_row_s {
 	long long start, q;
-	double t;
+	double t, *out;
 	int n;
 } dayplan_tfc_row_t;
 
@@ -6164,14 +6188,14 @@ static void dayplan_tfc_row(void *priv) {
 	dayplan_tfc_row_t *r = priv;
 	long long k = (r->start - r->q)/DAYPLAN_QUARTER;
 
-	if (k >= 0 && k < r->n) dayplan.t_fc[k] = r->t;
+	if (k >= 0 && k < r->n) r->out[k] = r->t;
 }
 
-static void dayplan_t_forecast(data_t *d, long long q, int n) {
+static void dayplan_t_forecast(data_t *d, long long q, int n, double *out) {
 	static time_t failed;
 	time_t now = monotonic_s();
 	long long from = q, to = q + (long long)n*DAYPLAN_QUARTER;
-	dayplan_tfc_row_t r = { .q = q, .n = n };
+	dayplan_tfc_row_t r = { .q = q, .n = n, .out = out };
 	MYSQL_BIND param[2] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &to },
@@ -6181,7 +6205,7 @@ static void dayplan_t_forecast(data_t *d, long long q, int n) {
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t },
 	};
 
-	for (int k = 0; k < n; k++) dayplan.t_fc[k] = NAN;
+	for (int k = 0; k < n; k++) out[k] = NAN;
 	if (failed && now - failed < HEATLOSS_RETRY) return;
 	if (do_mysql_query_rows(d, result, "SELECT ned_start, ned_volume FROM ned WHERE ned_type = 203 "
 				"AND ned_classification = 1 AND ned_start >= ? AND ned_start < ? "
@@ -6266,7 +6290,7 @@ static void dayplan_manage(data_t *d) {
 		total++;
 	}
 	dayplan.predicted = total - known;
-	dayplan_t_forecast(d, q, total);
+	dayplan_t_forecast(d, q, total, dayplan.t_fc);
 	for (int k = 0; k < total; k++) {
 		long long s = q + (long long)k*DAYPLAN_QUARTER;
 		double kwh = 0, hp, t_hist;

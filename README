@@ -425,6 +425,29 @@ about 63 GW is out now, the largest units with the date they come back,
 and per day the power out at noon. It is not (yet) in the price model:
 over the fit_days it hardly changes, so the fit can't learn its effect.
 
+Heat loss of the house
+----------------------
+
+Per quarter the table netload keeps what the boiler used for heating
+(EMS-ESP nrgheat), what the heat pump used, and the outdoor and indoor
+temperature (netload_t_in: the mean of the heated rooms; an older table:
+ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_t_in DOUBLE NULL).
+Every hour domoctopus makes days of the last fit_days days (heatloss.c):
+the heat that went in (boiler x heat_price.gas.boiler_efficiency, heat
+pump x its COP at the outdoor temperature) against the degree-hours
+(inside minus outside), and a straight line through the heating days
+gives the heat loss of the house (W/K) and the free heat (W: people,
+appliances, sun); below the balance temperature the house needs heating.
+The status page shows them, the last days, and with the outdoor
+temperature forecast (de_weather.py, type 203: De Bilt) the heat of the
+coming days, also as m3 of gas.
+
+The planner uses it in the forecast of the net load: the heat pump use
+of the same quarter of an earlier day is scaled with the heat the house
+needs then and at the forecast temperature, and with the COP at both
+(at most x3); unchanged when that day needed no heat or a temperature is
+missing.
+
 Zonneplan prices
 ----------------
 
