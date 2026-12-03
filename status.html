@@ -245,6 +245,17 @@ function value(v) {
 	return esc(v);
 }
 
+// the French nuclear fleet (plants_fetch.py): how much is out, which units
+function frNuclear(fr, now) {
+	if (!fr) return "";
+	const old = now - fr.fetched > 3*3600 ? " " + pill("fetched " + dayTime(fr.fetched), "warn") : "";
+	return '<br><b>France (nuclear)</b> ' + num(fr.now_mw/1000, "GW", 1) + ' of about ' +
+		num(fr.fleet_mw/1000, "GW", 0) + ' unavailable now' + old +
+		(fr.units.length ? '<br><span class="muted" style="font-size:12px">' + fr.units.map(u =>
+			esc(u.name) + ' ' + num(u.mw, "MW", 0) + (u.mw < u.pmax ? ' of ' + num(u.pmax, "MW", 0) : '') +
+			' until ' + dayTime(u.until)).join(", ") + '</span>' : '');
+}
+
 // the price model with the German weather: used, or why not
 function deModel(de) {
 	return !de ? "" : !de.quarters ? "; without the German weather (no data)" :
@@ -697,7 +708,7 @@ function renderSolar() {
 	// NED: is the data there, the coming days, what the planner makes of it
 	const ned = S.ned, dpn = S.day_planner;
 	if (ned !== undefined) {
-		if (!ned) html += '<div class="card"><h3>NED (wind and sun) ' + pill("no data", "warn") +
+		if (!ned) html += '<div class="card"><h3>Outlook (wind, sun, power stations) ' + pill("no data", "warn") +
 			'</h3><p class="muted">no table ned yet, or not read yet (ned.sql, ned_fetch.py from cron)</p></div>';
 		else {
 			const now = S.time, ser = ned.series || [];
@@ -707,13 +718,14 @@ function renderSolar() {
 			const ok = age < 3*3600 && fc && fc > now + 86400 && until("load", "current");
 			const pc = v => v === null ? "–" : num(100*v, "%", 0);
 			const eur = v => v === null ? "–" : num(100*v, "ct", 1);
-			html += '<div class="card" style="grid-column: 1 / -1"><h3>NED (wind and sun) ' + (ok ? pill("ok", "on") : pill(!until("load", "current") ? "load missing" : age >= 3*3600 ?
+			html += '<div class="card" style="grid-column: 1 / -1"><h3>Outlook (wind, sun, power stations) ' + (ok ? pill("ok", "on") : pill(!until("load", "current") ? "load missing" : age >= 3*3600 ?
 				"fetched " + Math.round(age/3600) + " h ago" : "short forecast", "warn")) + '</h3>' +
 				'<p>' + [["wind", "wind on land"], ["wind_offshore", "wind at sea"], ["solar", "solar"], ["load", "load"]].map(([k, name]) =>
 					'<b>' + name + '</b> measured until ' + (until(k, "current") ? dayTime(until(k, "current")) : "–") +
 					', forecast until ' + (until(k, "forecast") ? dayTime(until(k, "forecast")) : "–")).join("<br>") +
 				'<br><b>Germany (weather)</b> ' + (until("de_wind", "forecast") ? 'until ' + dayTime(until("de_wind", "forecast")) :
 					'<span class="muted">none (de_weather.py --sql | mariadb stroom, from cron)</span>') +
+				frNuclear(ned.fr_nuclear, now) +
 				'<br><span class="muted" style="font-size:12px">last fetched ' + (last ? dayTime(last) : "never") + '</span></p>' +
 				(ned.fit ? '<p>Price model: per hour of the day, ' + num(ned.fit.slope, "€/kWh", 3) +
 					' per unit of share of wind and sun in the load (rms ' + num(100*ned.fit.rms, "ct", 1) + ', ' +
@@ -724,6 +736,7 @@ function renderSolar() {
 					' quarters of measured NED data with prices (ned_fetch.py --days-back 28 fills it)</p>') +
 				(ned.days.length ? '<table><tr><th>Day</th><th class="num">wind + sun</th><th class="num">range</th>' +
 					'<th class="num">DE wind</th><th class="num">DE sun</th>' +
+					(ned.fr_nuclear ? '<th class="num">FR nuclear out</th>' : '') +
 					'<th class="num">est. price</th><th class="num">lowest</th><th class="num">highest</th><th></th></tr>' +
 					ned.days.map(x =>
 					'<tr title="' + num(x.wind_gwh, "", 0) + ' GWh wind, ' + num(x.solar_gwh, "", 0) + ' GWh sun, ' +
@@ -732,13 +745,16 @@ function renderSolar() {
 					'</td><td class="num muted">' + pc(x.share_min) + "–" + pc(x.share_max) +
 					'</td><td class="num">' + pc(x.de_wind === undefined ? null : x.de_wind) +
 					'</td><td class="num">' + pc(x.de_solar === undefined ? null : x.de_solar) +
+					(ned.fr_nuclear ? '</td><td class="num">' + (x.fr_nuclear_out_mw === undefined ? "–" :
+						num(x.fr_nuclear_out_mw/1000, "GW", 1)) : '') +
 					'</td><td class="num">' + (x.price === null ? "–" : eur(x.price)) +
 					'</td><td class="num">' + (x.price === null ? "" : eur(x.price_min) + ' <span class="muted">' + hhmm(x.price_min_at) + '</span>') +
 					'</td><td class="num">' + (x.price === null ? "" : eur(x.price_max) + ' <span class="muted">' + hhmm(x.price_max_at) + '</span>') +
 					'</td><td>' + (x.kind ? pill(x.kind, x.kind.startsWith("much") ? "on" : "warn") : "") + '</td></tr>').join("") +
 					'</table><p class="muted" style="font-size:12px">wind + sun: the forecast share in the load of the ' +
 					'Netherlands; DE wind, DE sun: the German index from the weather forecast (0–100 %: the share of ' +
-					'what the turbines and panels could give); est. price: buy, from the price model (the known prices ' +
+					'what the turbines and panels could give); ' + (ned.fr_nuclear ? 'FR nuclear out: unavailable ' +
+					'at noon (REMIT); ' : '') + 'est. price: buy, from the price model (the known prices ' +
 					'are in the chart above)</p>' :
 					'<p class="muted">no forecast</p>');
 			// what the planner concludes from it

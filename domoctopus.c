@@ -5330,6 +5330,107 @@ static json_t *dayplan_de_json(void) {
 	return o;
 }
 
+static void dayplan_nothing(void *priv) { }
+
+/* the outages of the French nuclear fleet (plants_fetch.py, the table
+ * plant_outage): per unit the largest loss at a time */
+#define PLANT_MAX	400
+#define PLANT_LIST	8		/* units listed on the status page */
+typedef struct plant_row_s {
+	char name[65];
+	unsigned long name_len;
+	long long start, end;
+	double mw, pmax;
+	int n;
+	struct { char name[65]; long long start, end; double mw, pmax; } o[PLANT_MAX];
+} plant_row_t;
+
+static void plant_row(void *priv) {
+	plant_row_t *r = priv;
+
+	if (r->n == PLANT_MAX) return;
+	snprintf(r->o[r->n].name, sizeof(r->o[r->n].name), "%.*s", (int)r->name_len, r->name);
+	r->o[r->n].start = r->start;
+	r->o[r->n].end = r->end;
+	r->o[r->n].mw = r->mw;
+	r->o[r->n].pmax = r->pmax;
+	r->n++;
+}
+
+/* MW lost at t; with list: the units (largest loss first, at most
+ * PLANT_LIST) as [name, MW, of MW, until] */
+static double plant_lost(const plant_row_t *r, long long t, json_t *list) {
+	int k[PLANT_MAX], m = 0;
+	double sum = 0;
+
+	for (int i = 0; i < r->n; i++) {
+		int j;
+		if (!(r->o[i].start <= t && t < r->o[i].end)) continue;
+		for (j = 0; j < m; j++) if (!strcmp(r->o[k[j]].name, r->o[i].name)) break;
+		if (j == m) k[m++] = i;
+		else if (r->o[i].mw > r->o[k[j]].mw) k[j] = i;
+	}
+	for (int j = 0; j < m; j++) sum += r->o[k[j]].mw;
+	if (list) {
+		// largest first (m is small: selection)
+		for (int a = 0; a < m && a < PLANT_LIST; a++) {
+			int b = a;
+			for (int c = a + 1; c < m; c++) if (r->o[k[c]].mw > r->o[k[b]].mw) b = c;
+			int t2 = k[a]; k[a] = k[b]; k[b] = t2;
+			json_array_append_new(list, json_pack("{s: s, s: f, s: f, s: I}",
+						"name", r->o[k[a]].name, "mw", round(r->o[k[a]].mw),
+						"pmax", round(r->o[k[a]].pmax), "until", (json_int_t)r->o[k[a]].end));
+		}
+	}
+	return sum;
+}
+
+static json_t *plants_json(data_t *d, long long now, json_t *days) {
+	static plant_row_t r;
+	long long from = now, to = now + NED_DAYS*86400LL, fetched = 0;
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &to },
+	};
+	MYSQL_BIND res[5] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.name, .buffer_length = sizeof(r.name) - 1,
+			.length = &r.name_len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.end },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.mw },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.pmax },
+	};
+	MYSQL_BIND fres[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &fetched } };
+	json_t *units, *o;
+
+	static long long failed;	/* no table: try again after a day, not every hour */
+
+	r.n = 0;
+	if (failed && now - failed < 86400) return json_null();
+	failed = 0;
+	if (do_mysql_query_rows(d, fres, "SELECT COALESCE(MAX(po_fetched), 0) FROM plant_outage",
+				NULL, dayplan_nothing, NULL)) {
+		VERBOSE("no table plant_outage (plant_outage.sql, plants_fetch.py): the French "
+				"nuclear fleet is not shown; trying again in a day");
+		failed = now;
+		return json_null();
+	}
+	if (!fetched) return json_null();
+	if (do_mysql_query_rows(d, res, "SELECT po_name, po_start, po_end, po_pmax - po_pavail, "
+				"po_pmax FROM plant_outage WHERE po_fuel LIKE 'Nucl%aire' AND po_end > ? "
+				"AND po_start < ? ORDER BY po_start", param, plant_row, &r)) return json_null();
+	units = json_array();
+	o = json_pack("{s: I, s: f, s: i}", "fetched", (json_int_t)fetched,
+			"now_mw", round(plant_lost(&r, now, units)), "fleet_mw", 63000);
+	json_object_set_new(o, "units", units);
+	for (size_t i = 0; i < json_array_size(days); i++) {
+		json_t *dj = json_array_get(days, i);
+		long long noon = json_integer_value(json_object_get(dj, "start")) + 12*3600;
+		json_object_set_new(dj, "fr_nuclear_out_mw", json_real(round(plant_lost(&r, noon, NULL))));
+	}
+	return o;
+}
+
 static void ned_status(data_t *d, long long q) {
 	ned_row_t r = { 0 };
 	long long from = q, to = q + NED_DAYS*86400LL;
@@ -5398,6 +5499,7 @@ static void ned_status(data_t *d, long long q) {
 				"slope", round(10000*dayplan.fit.slope)/10000, "rms", round(10000*dayplan.fit.rms)/10000,
 				"spread", round(10000*dayplan.fit.spread)/10000));
 	json_object_set_new(j, "de", dayplan_de_json());
+	json_object_set_new(j, "fr_nuclear", plants_json(d, time(NULL), days));
 	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(j);
 	pthread_mutex_lock(&d->solar_mutex);
@@ -5405,8 +5507,6 @@ static void ned_status(data_t *d, long long q) {
 	d->ned_json = text;
 	pthread_mutex_unlock(&d->solar_mutex);
 }
-
-static void dayplan_nothing(void *priv) { }
 
 /* the model with the German wind and solar index, on the m quarters that
  * have it: used when on the last quarter of them it predicts better than

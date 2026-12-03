@@ -407,6 +407,18 @@ the last quarter better (at least 2% lower rms) than the Dutch share
 alone; the status page shows both. A predicted quarter without the German
 index uses the Dutch model.
 
+The French nuclear fleet matters too (on cold, still days France imports).
+Under REMIT every outage of a big unit is published; plants_fetch.py reads
+EDF's own export (www.edf.fr/doaat/export/light/csv, no key): per
+publication the latest version, if active, with the power that is left.
+Without --sql it prints the nuclear power unavailable per day and the
+units that are out; with --sql it fills the table plant_outage
+(plant_outage.sql), e.g. every hour from cron: plants_fetch.py --sql |
+mariadb stroom. The status page (Outlook) then shows how much of the
+about 63 GW is out now, the largest units with the date they come back,
+and per day the power out at noon. It is not (yet) in the price model:
+over the fit_days it hardly changes, so the fit can't learn its effect.
+
 Heat pump or gas (day_planner "heat_pump")
 ------------------------------------------
 
