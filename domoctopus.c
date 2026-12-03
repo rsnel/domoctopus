@@ -5324,10 +5324,10 @@ static json_t *ned_series;
 static void ned_series_row(void *priv) {
 	ned_row_t *r = priv;
 	static const char *names[] = { [1] = "wind", [2] = "solar", [51] = "wind_offshore", [59] = "load",
-		[201] = "de_wind", [202] = "de_solar" };
+		[201] = "de_wind", [202] = "de_solar", [203] = "nl_temp" };
 
 	json_array_append_new(ned_series, json_pack("{s: s, s: s, s: I, s: I}",
-				"type", r->type >= 0 && r->type <= 202 && names[r->type] ? names[r->type] : "?",
+				"type", r->type >= 0 && r->type <= 203 && names[r->type] ? names[r->type] : "?",
 				"classification", r->cl == 1 ? "forecast" : "current",
 				"until", (json_int_t)(r->start + DAYPLAN_QUARTER), "fetched", (json_int_t)r->fetched));
 }

@@ -25,6 +25,8 @@
 #     is interpolated to the middle of the quarter
 #   de_solar (type 202): the mean radiation over the solar points / 1000
 #     W/m2 (Open-Meteo: the mean of the preceding hour)
+#   nl_temp (type 203): the outdoor temperature (C, 2 m) of De Bilt in the
+#     middle of the quarter, for the heat demand of the house
 #
 # They go into the table ned (ned.sql) next to NED's Dutch data, a quarter
 # that has passed as measured (classification 2), else as forecast (1);
@@ -50,29 +52,32 @@ import urllib.request
 
 URL = "https://api.open-meteo.com/v1/forecast"
 USER_AGENT = os.environ.get("DE_WEATHER_USER_AGENT", "de_weather/1.0 (domoctopus)")
-WIND, SOLAR = 201, 202
-TYPES = { WIND: "de_wind", SOLAR: "de_solar" }
+WIND, SOLAR, TEMP = 201, 202, 203
+TYPES = { WIND: "de_wind", SOLAR: "de_solar", TEMP: "nl_temp" }
 FORECAST, CURRENT = 1, 2
 QUARTER = 900
 
-# (latitude, longitude, weight as wind point, weight as solar point):
-# the wind on land in the north and east, the wind at sea (North Sea,
-# Baltic; about an eighth of the German wind power), the sun in the south
+# (latitude, longitude, weight as wind point, weight as solar point,
+# weight as temperature point): the wind on land in the north and east,
+# the wind at sea (North Sea, Baltic; about an eighth of the German wind
+# power), the sun in the south; the outdoor temperature of the
+# Netherlands (De Bilt) for the heat demand of the house
 WEIGHT_SEA = 0.06
 POINTS = [
-	(54.5, 9.3, 1, 0),		# Schleswig-Holstein
-	(53.3, 7.6, 1, 0),		# Ostfriesland
-	(52.8, 9.8, 1, 1),		# Lower Saxony
-	(53.6, 12.4, 1, 0),		# Mecklenburg
-	(52.4, 13.0, 1, 1),		# Brandenburg
-	(51.9, 11.6, 1, 0),		# Saxony-Anhalt
-	(51.5, 7.5, 1, 1),		# North Rhine-Westphalia
-	(54.2, 6.5, WEIGHT_SEA*7, 0),	# North Sea (German Bight)
-	(54.8, 14.0, WEIGHT_SEA*2, 0),	# Baltic
-	(48.4, 11.6, 0, 2),		# Bavaria, north of Munich
-	(49.4, 11.1, 0, 1),		# Franconia
-	(48.7, 9.2, 0, 2),		# Baden-Wuerttemberg
-	(51.1, 13.4, 0, 1),		# Saxony
+	(54.5, 9.3, 1, 0, 0),		# Schleswig-Holstein
+	(53.3, 7.6, 1, 0, 0),		# Ostfriesland
+	(52.8, 9.8, 1, 1, 0),		# Lower Saxony
+	(53.6, 12.4, 1, 0, 0),		# Mecklenburg
+	(52.4, 13.0, 1, 1, 0),		# Brandenburg
+	(51.9, 11.6, 1, 0, 0),		# Saxony-Anhalt
+	(51.5, 7.5, 1, 1, 0),		# North Rhine-Westphalia
+	(54.2, 6.5, WEIGHT_SEA*7, 0, 0),	# North Sea (German Bight)
+	(54.8, 14.0, WEIGHT_SEA*2, 0, 0),	# Baltic
+	(48.4, 11.6, 0, 2, 0),		# Bavaria, north of Munich
+	(49.4, 11.1, 0, 1, 0),		# Franconia
+	(48.7, 9.2, 0, 2, 0),		# Baden-Wuerttemberg
+	(51.1, 13.4, 0, 1, 0),		# Saxony
+	(52.10, 5.18, 0, 0, 1),		# De Bilt (KNMI)
 ]
 
 class ApiError(Exception):
@@ -126,16 +131,23 @@ def indices(locations, now):
 		h = loc.get("hourly") or {}
 		t = [int(x) for x in h.get("time", [])]
 		if not t: raise ApiError("no hourly data in the answer")
-		series.append((t, h.get("wind_speed_100m", []), h.get("shortwave_radiation", [])))
+		series.append((t, h.get("wind_speed_100m", []), h.get("shortwave_radiation", []),
+			h.get("temperature_2m", [])))
 	start = max(s[0][0] for s in series)
 	end = min(s[0][-1] for s in series)
 	start += -start % QUARTER
 	out = {}
 	for q in range(start, end, QUARTER):
 		mid = q + QUARTER//2
-		w = sw = s = ss = 0.0
+		w = sw = s = ss = tt = st = 0.0
 		ok = True
-		for (lat, lon, ww, ws), (t, wind, rad) in zip(POINTS, series):
+		for (lat, lon, ww, ws, wt), (t, wind, rad, temp) in zip(POINTS, series):
+			if wt and st >= 0:
+				v = interp(t, temp, mid) if temp else None
+				if v is None: st = -1	# no temperature: the others still count
+				else:
+					tt += wt*v
+					st += wt
 			if ww:
 				v = interp(t, wind, mid)
 				if v is None: ok = False; break
@@ -146,6 +158,7 @@ def indices(locations, now):
 				if r is None: ok = False; break
 				s += ws*max(r, 0)/1000
 				ss += ws
+		if st > 0: out[(q, TEMP)] = tt/st
 		if not ok: continue
 		out[(q, WIND)] = w/sw
 		out[(q, SOLAR)] = s/ss
@@ -158,7 +171,7 @@ def fetch(days_back, days_ahead, opener=None, now=None):
 	params = [
 		("latitude", ",".join(str(p[0]) for p in POINTS)),
 		("longitude", ",".join(str(p[1]) for p in POINTS)),
-		("hourly", "wind_speed_100m,shortwave_radiation"),
+		("hourly", "wind_speed_100m,shortwave_radiation,temperature_2m"),
 		("wind_speed_unit", "ms"), ("timeformat", "unixtime"), ("timezone", "GMT"),
 		("past_days", days_back), ("forecast_days", days_ahead),
 	]
@@ -183,15 +196,18 @@ def selftest():
 		def __exit__(self, *a): pass
 	t0 = 1796083200		# 2026-12-01 00:00 UTC
 	hours = [t0 + 3600*k for k in range(6)]
-	def loc(wind, rad):
-		return { "hourly": { "time": hours, "wind_speed_100m": wind, "shortwave_radiation": rad } }
+	def loc(wind, rad, temp=None):
+		h = { "time": hours, "wind_speed_100m": wind, "shortwave_radiation": rad }
+		if temp is not None: h["temperature_2m"] = temp
+		return { "hourly": h }
 	asked = []
 	def opener(req, timeout=None):
 		asked.append(req.full_url)
 		assert "past_days=30" in req.full_url and "forecast_days=8" in req.full_url, req.full_url
 		# every point: wind 3, 6, 12, 12, 30, 30 m/s; sun 0, 0, 500, 1000, 1000, 1000 W/m2
-		return Answer(json.dumps([loc([3, 6, 12, 12, 30, 30], [0, 0, 500, 1000, 1000, 1000])
-			for p in POINTS]).encode())
+		# De Bilt: -2, 0, 2, 4, 6, 8 C
+		return Answer(json.dumps([loc([3, 6, 12, 12, 30, 30], [0, 0, 500, 1000, 1000, 1000],
+			[-2, 0, 2, 4, 6, 8] if p[4] else None) for p in POINTS]).encode())
 	assert power_curve(2) == 0 and power_curve(12) == 1 and power_curve(26) == 0
 	assert abs(power_curve(6) - (216 - 27)/(1728 - 27)) < 1e-12
 	r = fetch(30, 8, opener, now=t0 + 2*3600)
@@ -208,9 +224,14 @@ def selftest():
 	assert d[(t0 + 4*3600, WIND)][1] == 0.0
 	# the last hour has no sun of the hour after it: no quarters after 04:45
 	assert max(q for q, typ in d) == t0 + 4*3600 + 2700, max(q for q, typ in d)
+	# the temperature of De Bilt in the middle of the quarter: 01:07:30 -> 0.25 C
+	assert abs(d[(t0 + 3600, TEMP)][1] - 0.25) < 1e-9 and d[(t0 + 3600, TEMP)][0] == CURRENT, d[(t0 + 3600, TEMP)]
 	# the SQL
 	s = sql(r[:2], 5)
 	assert s.startswith("REPLACE INTO ned") and "(%d, 201, 2, 0.000, " % t0 in s, s
+	# without temperature: the wind and the sun still
+	i = indices([loc([3, 6, 12, 12, 30, 30], [0, 0, 500, 1000, 1000, 1000]) for p in POINTS], t0)
+	assert (t0, WIND) in i and not any(typ == TEMP for q, typ in i)
 	# a point missing in the answer
 	try:
 		indices([loc([3]*6, [0]*6)], t0)
