@@ -90,19 +90,57 @@ int main(void) {
 			"H %.4f kW/K, gains %.3f kW, %d days (the warm one not)", f.h, f.gains, f.days);
 	CHECK(f.rms < 1.0, "rms %.3f kWh/day", f.rms);
 	CHECK(fabs(hl_balance(&f, 20) - (20 - 0.4/0.25)) < 0.3, "balance %.2f C", hl_balance(&f, 20));
-	CHECK(fabs(hl_heat(&f, 20, 4, 24) - (0.25*16 - 0.4)*24) < 2 && hl_heat(&f, 20, 25, 24) == 0 &&
-			isnan(hl_heat(&f, NAN, 4, 1)), "the heat for a day");
+	CHECK(fabs(hl_heat(&f, 20, 4, NAN, 24) - (0.25*16 - 0.4)*24) < 2 && hl_heat(&f, 20, 25, NAN, 24) == 0 &&
+			isnan(hl_heat(&f, NAN, 4, NAN, 1)), "the heat for a day");
+	CHECK(f.sun == 0 && f.sun_days == 0 && hl_heat(&f, 20, 4, 3, 24) == hl_heat(&f, 20, 4, NAN, 24),
+			"no sun in the data (pv 0 every day): without the sun term");
 
 	// without the heat pump counter required: day 11 counts its quarter too
 	CHECK(hl_days(q, n, 0.9, cop, 0, utc_day, days, DAYS + 2) == DAYS - 1, "hp not required");
 	// too few days
 	CHECK(hl_fit(days, 5, &f) == -1 && f.days == 0 && isnan(hl_balance(&f, 20)) &&
-			isnan(hl_heat(&f, 20, 0, 1)), "5 days: no fit");
+			isnan(hl_heat(&f, 20, 0, NAN, 1)), "5 days: no fit");
 	// no spread: all days the same
 	{
 		hl_day_t same[10];
 		for (int i = 0; i < 10; i++) same[i] = days[0];
 		CHECK(hl_fit(same, 10, &f) == -1, "no spread: no fit");
+	}
+
+	// the sun: 0.3 kWh of heat per kWh of the panels; pv differs per day
+	// (independent of the temperature), between 10:00 and 14:00
+	{
+		int m = 0;
+		for (int d = 0; d < DAYS; d++)
+			for (int k = 0; k < 96; k++) {
+				hl_quarter_t *x = &q[m++];
+				double out = (d%13) + 3*sin(k*2*M_PI/96), pv = k >= 40 && k < 56 ? ((d*7)%5)*0.4 : 0;
+				double p = 0.25*(20 - out) - 0.4 - 0.3*pv;	/* kW */
+				x->t_in = 20;
+				x->t_out = out;
+				x->pv_kwh = pv/4;
+				x->heat_kwh = 0.6*p/4/0.9;
+				x->hp_kwh = 0.4*p/4/cop(out);
+			}
+		q[3*96 + 45].pv_kwh = -1;	/* day 3: one quarter curtailed */
+		nd = hl_days(q, n, 0.9, cop, 1, utc_day, days, DAYS + 2);
+		CHECK(nd == DAYS && isnan(days[3].pv) && fabs(days[2].pv - 4*0.4*4) < 1e-9,
+				"pv per day: %.2f kWh; unknown with a curtailed quarter", days[2].pv);
+		CHECK(hl_fit(days, nd, &f) == 0 && fabs(f.h - 0.25) < 0.005 && fabs(f.gains - 0.4) < 0.02 &&
+				fabs(f.sun - 0.3) < 0.01 && f.sun_days == DAYS - 1,
+				"with the sun: H %.4f, G %.3f, S %.3f, %d days", f.h, f.gains, f.sun, f.sun_days);
+		CHECK(fabs(hl_heat(&f, 20, 4, 1.6, 1) - (0.25*16 - 0.4 - 0.3*1.6)) < 0.01,
+				"the heat with 1.6 kW of the panels");
+		// the panels say nothing about the heat: no sun term
+		for (int i = 0; i < n; i++) q[i].pv_kwh = ((i*37)%11)/40.0*(q[i].heat_kwh > 0);
+		for (int i = 0; i < n; i++) {
+			double p = 0.25*(20 - q[i].t_out) - 0.4;
+			q[i].heat_kwh = 0.6*p/4/0.9;
+			q[i].hp_kwh = 0.4*p/4/cop(q[i].t_out);
+		}
+		nd = hl_days(q, n, 0.9, cop, 1, utc_day, days, DAYS + 2);
+		CHECK(hl_fit(days, nd, &f) == 0 && fabs(f.h - 0.25) < 0.005 && f.sun < 0.02,
+				"pv unrelated: S %.4f (sun_days %d)", f.sun, f.sun_days);
 	}
 
 	printf("test_heatloss: %d checks, %d failures\n", checks, failures);

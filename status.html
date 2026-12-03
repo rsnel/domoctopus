@@ -711,28 +711,36 @@ function renderSolar() {
 	const hl = S.heatloss;
 	if (hl) {
 		const f = hl.fit, m3 = kwh => kwh/hl.boiler_efficiency/9.7694;
-		html += '<div class="card"><h3>Heat loss of the house ' + (f ? pill(f.days + " days", "on") :
+		html += '<div class="card wide"><h3>Heat loss of the house ' + (f ? pill(f.days + " days", "on") :
 			pill(hl.days_with_data + " of " + hl.days_needed + " days", "warn")) + '</h3>';
 		if (!f) html += '<p class="muted">not enough days yet with the boiler, the heat pump and the indoor and ' +
 			'outdoor temperature in netload (heating days: at least 2 kWh of heat)</p>';
 		else html += kv([
 			["heat loss", H(num(f.w_per_k, "W/K", 0) + ' <span class="muted">(per degree between inside and outside)</span>')],
-			["free heat", H(num(f.gains_w, "W", 0) + ' <span class="muted">(people, appliances, sun)</span>')],
-			["heating from", H("below " + num(f.balance, "°C", 1) + ' <span class="muted">outside</span>')],
+			["free heat", H(num(f.gains_w, "W", 0) + ' <span class="muted">(people, appliances' +
+				(f.sun_days ? ')' : ', sun)') + '</span>')],
+			["sun", f.sun_days ? H(num(f.sun, "kWh", 2) + ' <span class="muted">of heat per kWh of the solar panels (' +
+				f.sun_days + ' days)</span>') : H('<span class="muted">in the free heat (not enough days with the solar panels yet)</span>')],
+			["heating from", H("below " + num(f.balance, "°C", 1) + ' <span class="muted">outside' +
+				(f.sun_days ? ', without sun' : '') + '</span>')],
 			["fit", H('± ' + num(f.rms_kwh, "kWh", 1) + ' a day')]]) +
 			(hl.forecast && hl.forecast.length ? '<table><tr><th>Day</th><th class="num">outside</th>' +
-				'<th class="num">heat needed</th><th class="num">as gas</th></tr>' + hl.forecast.map(x =>
+				'<th class="num">sun</th><th class="num">heat needed</th><th class="num">as gas</th></tr>' + hl.forecast.map(x =>
 				'<tr><td>' + dayName(x.start) + '</td><td class="num">' + num(x.t_out, "°C", 1) + '</td><td class="num">' +
+				("pv" in x ? num(x.pv, "kWh", 0) : "–") + '</td><td class="num">' +
 				num(x.heat, "kWh", 0) + '</td><td class="num">' + num(m3(x.heat), "m³", 1) + '</td></tr>').join("") +
 				'</table>' : '');
 		if (hl.days.length) html += '<details><summary>the last ' + hl.days.length + ' days</summary><table><tr><th>Day</th>' +
-			'<th class="num">inside</th><th class="num">outside</th><th class="num">heat</th><th class="num">heat pump</th></tr>' +
+			'<th class="num">inside</th><th class="num">outside</th><th class="num">sun</th><th class="num">heat</th>' +
+			'<th class="num">heat pump</th></tr>' +
 			hl.days.map(x => '<tr><td>' + dayName(x.start) + '</td><td class="num">' + num(x.t_in, "°C", 1) +
-				'</td><td class="num">' + num(x.t_out, "°C", 1) + '</td><td class="num">' + num(x.heat, "kWh", 0) +
+				'</td><td class="num">' + num(x.t_out, "°C", 1) + '</td><td class="num">' +
+				(x.pv === null || x.pv === undefined ? "–" : num(x.pv, "kWh", 0)) + '</td><td class="num">' + num(x.heat, "kWh", 0) +
 				'</td><td class="num">' + (x.heat > 0 ? num(100*x.hp_heat/x.heat, "%", 0) : "–") + '</td></tr>').join("") +
 			'</table></details>';
 		html += '<p class="muted" style="font-size:12px">heat = boiler (heating) × ' + hl.boiler_efficiency +
-			' + heat pump × COP; a straight line through the heating days</p></div>';
+			' + heat pump × COP; a straight line through the heating days; sun: what the solar panels made ' +
+			'(the coming days: NED\'s solar forecast scaled to them)</p></div>';
 	}
 
 	// NED: is the data there, the coming days, what the planner makes of it

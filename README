@@ -437,7 +437,14 @@ the heat that went in (boiler x heat_price.gas.boiler_efficiency, heat
 pump x its COP at the outdoor temperature) against the degree-hours
 (inside minus outside), and a straight line through the heating days
 gives the heat loss of the house (W/K) and the free heat (W: people,
-appliances, sun); below the balance temperature the house needs heating.
+appliances); below the balance temperature the house needs heating. The
+solar panels measure the sun: netload_solar_kwh (NULL in a quarter that
+solar control limited them; an older table: ALTER TABLE netload ADD
+COLUMN IF NOT EXISTS netload_solar_kwh DOUBLE NULL) is a third term, the
+heat that comes in through the windows per kWh of the panels, once there
+are 7 heating days with it and it makes the heat less (else the sun
+stays in the free heat). For the coming days NED's solar forecast is
+scaled to our panels (their ratio in the same quarters of the last days).
 The status page shows them, the last days, and with the outdoor
 temperature forecast (de_weather.py, type 203: De Bilt) the heat of the
 coming days, also as m3 of gas.

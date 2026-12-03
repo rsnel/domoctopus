@@ -25,6 +25,7 @@ int hl_days(const hl_quarter_t *q, int n, double eff, double (*cop)(double t_out
 	int nd = 0;
 	hl_day_t cur = { 0 };
 	double sum_in = 0, sum_out = 0;
+	int pv_missing = 0;
 
 	for (int i = 0; i <= n; i++) {
 		long long ds = i < n ? day_start(q[i].start) : 0;
@@ -38,12 +39,14 @@ int hl_days(const hl_quarter_t *q, int n, double eff, double (*cop)(double t_out
 				cur.hp_heat *= s;
 				cur.heat = cur.gas_heat + cur.hp_heat;
 				cur.dh *= s;
+				cur.pv = pv_missing ? NAN : cur.pv*s;
 				days[nd++] = cur;
 			}
 			if (i == n) break;
 			memset(&cur, 0, sizeof(cur));
 			cur.start = ds;
 			sum_in = sum_out = 0;
+			pv_missing = 0;
 		}
 		const hl_quarter_t *x = &q[i];
 		if (x->heat_kwh < 0 || isnan(x->t_in) || isnan(x->t_out) ||
@@ -52,6 +55,8 @@ int hl_days(const hl_quarter_t *q, int n, double eff, double (*cop)(double t_out
 		cur.gas_heat += x->heat_kwh*eff;
 		if (x->hp_kwh > 0) cur.hp_heat += x->hp_kwh*cop(x->t_out);
 		cur.dh += (x->t_in - x->t_out)/4;
+		if (x->pv_kwh < 0) pv_missing = 1;
+		else cur.pv += x->pv_kwh;
 		sum_in += x->t_in;
 		sum_out += x->t_out;
 	}
@@ -59,27 +64,69 @@ int hl_days(const hl_quarter_t *q, int n, double eff, double (*cop)(double t_out
 	return nd;
 }
 
+/* least squares heat = a dh + b (+ c pv), on the heating days (with pv
+ * when sun); 0, or -1 */
+static int hl_solve(const hl_day_t *days, int n, int sun, double *a, double *b, double *c, int *m) {
+	double s[3][4] = { { 0 } };	/* normal equations in (a, b, c) */
+	int k = sun ? 3 : 2;
+
+	*m = 0;
+	for (int i = 0; i < n; i++) {
+		double x[3] = { days[i].dh, 1, days[i].pv };
+		if (days[i].heat < HL_MIN_HEAT || (sun && isnan(days[i].pv))) continue;
+		for (int r = 0; r < k; r++) {
+			for (int l = 0; l < k; l++) s[r][l] += x[r]*x[l];
+			s[r][3] += x[r]*days[i].heat;
+		}
+		(*m)++;
+	}
+	if (*m < HL_MIN_DAYS) return -1;
+	// Gauss-Jordan; a (nearly) singular system: no spread
+	for (int col = 0; col < k; col++) {
+		int p = col;
+		for (int r = col + 1; r < k; r++) if (fabs(s[r][col]) > fabs(s[p][col])) p = r;
+		if (fabs(s[p][col]) < 1e-9*(1 + fabs(s[0][0]))) return -1;
+		for (int l = 0; l < 4; l++) { double t = s[col][l]; s[col][l] = s[p][l]; s[p][l] = t; }
+		for (int r = 0; r < k; r++) {
+			if (r == col) continue;
+			double f = s[r][col]/s[col][col];
+			for (int l = col; l < 4; l++) s[r][l] -= f*s[col][l];
+		}
+	}
+	// the spread of dh: with all days the same it is not the heat loss
+	{
+		double sx = 0, sxx = 0;
+		for (int i = 0; i < n; i++) {
+			if (days[i].heat < HL_MIN_HEAT || (sun && isnan(days[i].pv))) continue;
+			sx += days[i].dh;
+			sxx += days[i].dh*days[i].dh;
+		}
+		if (*m*sxx - sx*sx <= 1e-6*(*m)*sxx) return -1;
+	}
+	*a = s[0][3]/s[0][0];
+	*b = s[1][3]/s[1][1];
+	*c = sun ? s[2][3]/s[2][2] : 0;
+	return *a > 0 ? 0 : -1;		/* more heat when it is warmer: no fit */
+}
+
 int hl_fit(const hl_day_t *days, int n, hl_fit_t *f) {
-	double sx = 0, sy = 0, sxx = 0, sxy = 0, e2 = 0;
-	int m = 0;
+	double a, b, c = 0, e2 = 0;
+	int m, sun = 1;
 
 	memset(f, 0, sizeof(*f));
-	for (int i = 0; i < n; i++) {
-		if (days[i].heat < HL_MIN_HEAT) continue;
-		sx += days[i].dh;
-		sy += days[i].heat;
-		sxx += days[i].dh*days[i].dh;
-		sxy += days[i].dh*days[i].heat;
-		m++;
+	// with the sun: only when it makes the heat less (the windows let it in)
+	if (hl_solve(days, n, 1, &a, &b, &c, &m) || c >= 0) {
+		sun = 0;
+		c = 0;
+		if (hl_solve(days, n, 0, &a, &b, &c, &m)) return -1;
 	}
-	if (m < HL_MIN_DAYS || m*sxx - sx*sx <= 1e-9*m*sxx) return -1;
-	double a = (m*sxy - sx*sy)/(m*sxx - sx*sx), b = (sy - a*sx)/m;
-	if (a <= 0) return -1;		/* more heat when it is warmer: no fit */
 	f->h = a;
 	f->gains = -b/24;
+	f->sun = -c;
+	f->sun_days = sun ? m : 0;
 	for (int i = 0; i < n; i++) {
-		if (days[i].heat < HL_MIN_HEAT) continue;
-		double r = days[i].heat - (a*days[i].dh + b);
+		if (days[i].heat < HL_MIN_HEAT || (sun && isnan(days[i].pv))) continue;
+		double r = days[i].heat - (a*days[i].dh + b + (sun ? c*days[i].pv : 0));
 		e2 += r*r;
 	}
 	f->rms = sqrt(e2/m);
@@ -88,11 +135,11 @@ int hl_fit(const hl_day_t *days, int n, hl_fit_t *f) {
 	return 0;
 }
 
-double hl_heat(const hl_fit_t *f, double t_in, double t_out, double hours) {
+double hl_heat(const hl_fit_t *f, double t_in, double t_out, double pv_kw, double hours) {
 	double p;
 
 	if (!f->days || isnan(t_in) || isnan(t_out)) return NAN;
-	p = f->h*(t_in - t_out) - f->gains;
+	p = f->h*(t_in - t_out) - f->gains - (isnan(pv_kw) ? 0 : f->sun*pv_kw);
 	return p > 0 ? p*hours : 0;
 }
 

@@ -25,17 +25,21 @@
  * minus the outdoor temperature, x hours); a straight line through the
  * heating days
  *
- *   heat (kWh/day) = H x degree-hours - G x 24
+ *   heat (kWh/day) = H x degree-hours - G x 24 - S x pv
  *
- * gives H, the heat loss (kW/K: walls, windows, ventilation), and G, the
- * free heat (kW: people, appliances, sun) on top of what was paid for;
- * the house needs no heating above the balance temperature t_in - G/H */
+ * gives H, the heat loss (kW/K: walls, windows, ventilation), G, the
+ * free heat (kW: people, appliances) on top of what was paid for, and S,
+ * the sun: the heat that comes in through the windows per kWh that the
+ * solar panels make (pv, kWh/day; the panels measure the sun); without
+ * enough days with pv S is 0 and the sun is in G (its mean); the house
+ * needs no heating above the balance temperature t_in - (G + sun)/H */
 
 typedef struct hl_quarter_s {
 	long long start;		/* unix time */
 	double heat_kwh;		/* the boiler for heating, < 0: unknown */
 	double hp_kwh;			/* the heat pump (electricity), < 0: unknown */
 	double t_in, t_out;		/* C, NAN: unknown */
+	double pv_kwh;			/* the solar panels, < 0: unknown (curtailed) */
 } hl_quarter_t;
 
 typedef struct hl_day_s {
@@ -45,11 +49,14 @@ typedef struct hl_day_s {
 	double heat;			/* kWh, both */
 	double dh;			/* degree-hours, K h */
 	double t_in, t_out;		/* C, the means */
+	double pv;			/* kWh of the solar panels, NAN: not every quarter */
 } hl_day_t;
 
 typedef struct hl_fit_s {
 	double h;			/* kW/K */
 	double gains;			/* kW */
+	double sun;			/* kWh of heat per kWh of the solar panels, 0: no sun term */
+	int sun_days;			/* heating days with pv, 0: fitted without it */
 	double rms;			/* kWh per day */
 	int days;			/* 0: no fit */
 } hl_fit_t;
@@ -64,13 +71,18 @@ typedef struct hl_fit_s {
 int hl_days(const hl_quarter_t *q, int n, double eff, double (*cop)(double t_out),
 		int hp_required, long long (*day_start)(long long t), hl_day_t *days, int max);
 
-/* the fit on the heating days; 0, or -1 if too few or no spread */
+/* the fit on the heating days: with the sun when at least HL_MIN_DAYS of
+ * them have pv (and it helps: S > 0), else without; 0, or -1 if too few
+ * or no spread */
 int hl_fit(const hl_day_t *days, int n, hl_fit_t *f);
 
-/* the heat (kWh) for hours at t_in inside and t_out outside: never < 0 */
-double hl_heat(const hl_fit_t *f, double t_in, double t_out, double hours);
+/* the heat (kWh) for hours at t_in inside and t_out outside, with pv_kw
+ * the mean power of the solar panels in those hours (NAN: unknown, as
+ * none): never < 0 */
+double hl_heat(const hl_fit_t *f, double t_in, double t_out, double pv_kw, double hours);
 
-/* the balance temperature: above it no heating; NAN without a fit */
+/* the balance temperature (without sun): above it no heating; NAN
+ * without a fit */
 double hl_balance(const hl_fit_t *f, double t_in);
 
 #endif /* INCLUDE_DOMOCTOPUS_HEATLOSS_H */
