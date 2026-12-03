@@ -631,7 +631,7 @@ function renderSolar() {
 			(dp.command ? " " + pill(dp.command, "on") : "") + '</h3>';
 		if (!dp.command) html += '<p class="muted">no plan yet (prices, state of charge)</p>';
 		else {
-			const t = x => new Date(x*1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+			const t = x => dayTime(x);
 			html += kv([["this quarter", H(esc(dp.command) + ", " + num(dp.kwh, "kWh", 1) + " of " +
 					num(dp.kwh_max, "kWh", 1) + " above the reserve (" + num(dp.soc, "%", 1) + ")")],
 				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)" +
@@ -699,7 +699,7 @@ function renderSolar() {
 					" at full power" + (soc.extract_limit === "voltage" ? " " + pill("voltage limits", "warn") : ""))],
 				["cost price", soc.cost_price === undefined ? "–" : soc.cost_price === null ? "– (nothing extractable)" :
 					H(num(soc.cost_price, "€/kWh", 3) + ", value " + num(soc.cost_value, "€", 2))],
-				["last full charge", soc.last_full ? new Date(soc.last_full).toLocaleString() : "never"],
+				["last full charge", soc.last_full ? dayTime(new Date(soc.last_full).getTime()/1000) : "never"],
 				["capacity", H(num(soc.cap_kwh, "kWh", 1) + ", " + num(soc.cap_ah, "Ah", 0) +
 					", state of health " + num(soc.soh, "%", 1))],
 				["learned", H(num(soc.r0, "mΩ", 3) + ", charge factor " + esc(String(soc.eta_chg)) +
@@ -738,7 +738,7 @@ async function refresh() {
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
 		renderBoiler(); renderSensors(); renderAircos(); renderMangrid(); renderCluster(); renderSolar();
 		restoreDetails(open);
-		$("meta").textContent = "updated " + new Date(S.time*1000).toLocaleTimeString([], { hourCycle: "h23" }) +
+		$("meta").textContent = "updated " + hhmmss(S.time) +
 			" · running " + duration(S.uptime);
 		$("err").style.display = "none";
 	} catch (e) {
@@ -752,8 +752,13 @@ async function refresh() {
 let P = null, priceTimer = null;
 
 function ct(m) { return m === null || m === undefined ? "–" : (m/1000).toFixed(2); }
-// always 24 hours, whatever the locale of the browser
-function hhmm(t) { return new Date(t*1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); }
+// always 24 hours, whatever the locale of the browser: formatted by hand
+// (hourCycle is not respected by every browser), never AM/PM
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function hhmm(t) { const d = new Date(t*1000); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); }
+function hhmmss(t) { const d = new Date(t*1000); return hhmm(t) + ":" + pad2(d.getSeconds()); }
+// day and time: "Thu 3 Dec 14:15"
+function dayTime(t) { return dayName(t) + " " + hhmm(t); }
 function quarter(r, next) { return dayName(r) + ' ' + hhmm(r) + '–' + hhmm(next); }
 function dayName(t) { return new Date(t*1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); }
 
@@ -911,7 +916,8 @@ function renderPrices() {
 			hhmm(G[gs][0]) + ' – ' + dayName(gasEnd) + ' ' + hhmm(gasEnd) : '') + (P.gas_error ? ' · ' + esc(P.gas_error) : '') });
 
 	// the price of a kWh of heat: gas / boiler efficiency, electricity /
-	// COP; from 0:00 until one of the two prices is not known
+	// COP; on the same time axis as the electricity price (aligned), a
+	// line stops where its price is not known
 	const h = P.heat || {};
 	const ht1 = gasEnd !== null ? Math.min(t1, gasEnd) : null;
 	if (!h.cop || !h.gas_efficiency || ht1 === null || ht1 <= t0) {
@@ -925,7 +931,7 @@ function renderPrices() {
 	const heatAirco = { name: "airco", cls: "buy", color: "buy", label: "airco",
 		segs: buy.segs.map(g => ({ start: g.start, end: g.end, v: g.v === null ? null : g.v/h.cop })) };
 	const a = v(heatAirco, now), b = v(heatGas, now);
-	stepChart({ el: hbox, t0: t0, t1: ht1, now: now, rows: quarters.filter(q => q.start < ht1),
+	stepChart({ el: hbox, t0: t0, t1: t1, now: now, rows: quarters,
 		aria: "price of a kWh of heat: gas boiler and airco",
 		series: [ heatGas, heatAirco ],
 		legend: 'now: boiler <b>' + ct(b) + '</b>, airco <b>' + ct(a) + '</b> ct/kWh heat' +
