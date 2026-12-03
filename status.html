@@ -654,7 +654,7 @@ function renderSolar() {
 					num(dp.expected_cost, "€", 2) + " with it − " + (dp.battery_kwh >= 0 ? num(dp.battery_kwh, "kWh", 1) +
 					" out of the battery" : num(-dp.battery_kwh, "kWh", 1) + " into the battery (counts +)") +
 					" × " + num(dp.battery_price, "€/kWh", 3) + " (" + esc(dp.battery_price_source || "") + ")</span>" +
-					(dp.forecast_unknown ? " " + H('<span title="no net load measured in the same quarter of the last days: 0 kWh assumed">' +
+					(dp.forecast_unknown ? " " + ('<span title="no net load measured in the same quarter of the last days: 0 kWh assumed">' +
 						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast" +
 						(dp.forecast_unknown_first ? " (from " + dayTime(dp.forecast_unknown_first) + ")" : ""), "warn") + '</span>') : ""))],
 				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.price_fit ? [["prices after that (NED)",
