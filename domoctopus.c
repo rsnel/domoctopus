@@ -6534,6 +6534,7 @@ static void airco_manage(data_t *d) {
 	static char *sent[AIRCO_MAX];		/* the last control message sent */
 	static time_t sent_when[AIRCO_MAX];	/* monotonic */
 	int cv_auto, econo, fresh_[AIRCO_MAX], heats[AIRCO_MAX], can_heat[AIRCO_MAX], is_auto[AIRCO_MAX];
+	int rooms_on[AIRCO_MAX];
 	static int auto_cooling[AIRCO_MAX];
 	double t_out;
 	static int behind_published = -1;
@@ -6573,16 +6574,22 @@ static void airco_manage(data_t *d) {
 		// the setpoint of its room (the highest of its rooms)
 		setpoint[i] = NAN;
 		can_heat[i] = 0;
-		for (int r = 0; r < a->no_rooms; r++)
+		// a room whose climate is off in HA doesn't count: no setpoint;
+		// all its rooms off: the airco is off
+		rooms_on[i] = 0;
+		for (int r = 0; r < a->no_rooms; r++) {
+			if (a->rooms[r]->mode == MODE_OFF) continue;
+			rooms_on[i]++;
 			if (!a->rooms[r]->cooling_only) can_heat[i] = 1;
-		for (int r = 0; r < a->no_rooms; r++)
 			if (a->rooms[r]->setpoint_valid && !(a->rooms[r]->setpoint <= setpoint[i]))
 				setpoint[i] = a->rooms[r]->setpoint;
+		}
 		// the temperature and setpoint of every room, for remote control
 		nrooms[i] = a->no_rooms < 8 ? a->no_rooms : 8;
 		for (int r = 0; r < nrooms[i]; r++) {
 			rtemp[i][r] = a->rooms[r]->temp_valid ? a->rooms[r]->temp : NAN;
-			rsp[i][r] = a->rooms[r]->setpoint_valid ? a->rooms[r]->setpoint : NAN;
+			rsp[i][r] = a->rooms[r]->setpoint_valid && a->rooms[r]->mode != MODE_OFF ?
+				a->rooms[r]->setpoint : NAN;
 		}
 	}
 	pthread_mutex_unlock(&d->mutex);
@@ -6600,6 +6607,11 @@ static void airco_manage(data_t *d) {
 				nrooms[i], can_heat[i], auto_cooling[i]);
 		auto_cooling[i] = chosen[i] == AM_COOL;
 	}
+	for (int i = 0; i < n; i++)
+		if (!rooms_on[i]) {
+			chosen[i] = AM_OFF;
+			auto_cooling[i] = 0;
+		}
 
 	// economic while the battery is discharged to the grid for profit
 	pthread_mutex_lock(&d->solar_mutex);
@@ -6625,6 +6637,8 @@ static void airco_manage(data_t *d) {
 		if (!c->aircos[i].am_command) continue;
 		am_wanted(chosen[i], heat, setpoint[i], &w);
 		if (!cv_auto) w.why = "not controlled: the CV auto switch is off";
+		else if (!rooms_on[i]) w.why = c->aircos[i].no_rooms > 1 ?
+			"the climate of its rooms is off" : "the climate of its room is off";
 		else if (is_auto[i] && chosen[i] == AM_OFF) w.why = !can_heat[i] &&
 			!(isfinite(t_out) && t_out >= c->airco_cool_from) ? "auto: its rooms are not heated" :
 				"auto: warm outside, no room too warm";

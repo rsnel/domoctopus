@@ -535,7 +535,9 @@ pump or gas as with heat; off if none of its rooms is heated, all
 cooling_only); from auto_cool_from on it cools when one of its rooms is
 auto_cool_margin (default 2) C above its setpoint, until all are back
 within half of that, otherwise it is off. Every auto airco sees the same
-outdoor temperature, so they never heat and cool at once. The
+outdoor temperature, so they never heat and cool at once. A room whose
+climate is off in HA doesn't count (its setpoint is ignored); an airco
+whose rooms are all off is off, whatever its mode. The
 5MXM90N is one outdoor unit: it heats or cools, never both, so an airco
 that heats (chosen or by hand) while another cools or dries is a
 conflict: a warning in the log and the binary sensor "Airco conflict"
