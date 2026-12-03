@@ -13,9 +13,10 @@
 //
 // Values marked TODO are guesses or unknown.
 //
-// Not used yet (read in a later version): aircos (except as source of
-// sensors), airco_defaults, fans, heat_price, and humidity, cool_for and
-// cooling_only in rooms.
+// Not used yet (read in a later version): cool_for and cooling_only in
+// rooms, the cop curve of airco_defaults (cop.c is used), and of
+// heat_price everything except boiler_efficiency and outdoor_temperature
+// (heat pump or gas is decided by day_planner: heat_min_run, heat_margin).
 {
 	"timezone": "Europe/Amsterdam",			// of the P1 meter
 
