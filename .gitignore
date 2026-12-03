@@ -18,3 +18,4 @@ test_trafo
 test_dayplan
 __pycache__/
 test_aircomode
+test_heatloss
