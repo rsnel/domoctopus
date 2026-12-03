@@ -643,8 +643,11 @@ function renderSolar() {
 		if (!bp.plan) html += '<p class="muted">no decision yet (waiting for the energy meter)</p>';
 		else {
 			const rng = bp.lo === null ? "– (no meter)" : num(bp.lo, "W", 0) + " … " + num(bp.hi, "W", 0);
-			const rows = [["command in the database", bp.command_valid ? bp.command :
-					H(pill(bp.command, "bad") + " (treated as IDLE)")],
+			const src = bp.command_source === "day_planner" ? "from the day planner" :
+				"from the table commands" + (!("dayplan" in bp) ? "" : bp.dayplan === null ? " (the day planner has no plan)" :
+				" (the day planner, dry run: " + bp.dayplan + ")");
+			const rows = [["command", H((bp.command_valid ? esc(bp.command) : pill(bp.command, "bad") + " (treated as IDLE)") +
+					' <span class="muted">' + src + '</span>')],
 				["plan", H(esc(bp.plan) + (bp.plan === "Idle" ? "" : (bp.plan === "Zero Export" ? ", estimate " : ", ") +
 					num(bp.setpoint, "W", 0) + " AC (+ delivering)"))],
 				["the fuses allow", H(rng)],
@@ -656,10 +659,6 @@ function renderSolar() {
 			if ("max_power" in bp) rows.push(["max power", H(num(bp.max_power, "W", 0) + (bp.trafo_temp === null ? "" :
 				' <span class="muted">(hottest transformer ' + num(bp.trafo_temp, "°C", 1) + ')</span>') +
 				(bp.trafo_bumpy ? " " + pill("bumpy reading: " + bp.trafo_bumpy, "warn") : ""))]);
-			if ("dayplan" in bp) rows.push(["day planner", bp.dayplan === null ? "– (no plan)" :
-				H(esc(bp.dayplan) + " " + pill(bp.dayplan === bp.command ? "agrees" : "differs",
-					bp.dayplan === bp.command ? "on" : "warn") +
-					(bp.command_source === "day_planner" ? " " + pill("in use", "on") : ""))]);
 			html += kv(rows) + '<p class="muted" style="font-size:12px">' + (bp.mode === "active" ?
 				"Automatic: this is written to the battery inverter" : bp.mode === "standby" ?
 				"choose Automatic as battery mode in Home Assistant to let this steer the battery" :

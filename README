@@ -142,9 +142,9 @@ read-only status page on http://<host>:8088/ (refreshes every 5 s):
   inverter
 - battery control: mode, setpoint, when it was last written and
   interference (someone else steering the cluster)
-- battery plan (dry run): the command in the database, the plan, the
-  range the fuses allow, the state of the battery, why, and what
-  command_from_db published (agrees or differs)
+- battery plan: the command and where it comes from (the day planner, or
+  the table commands when there is no plan), the plan, the range the
+  fuses allow, the state of the battery, why
 - battery state of charge (batsoc): state of charge and its
   uncertainty, energy stored and to full, last full charge, the learned
   capacity, state of health, resistance, and the age of the last row
