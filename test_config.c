@@ -158,8 +158,14 @@ static void test_good(const char *path) {
 			ph[3] == PHASE_L3, "phases sb40 L2, si60 all, sb15left L1, sb15right L3");
 
 	// heat price: outdoor sensors, boiler efficiency, FTXP25
-	CHECK(c.no_outdoor == 4 && !strcmp(c.outdoor[0]->id, "outside_kelderhal") &&
-			!strcmp(c.outdoor[3]->id, "outside_boiler"), "outdoor sensors");
+	CHECK(c.no_outdoor == 4 && !strcmp(c.outdoor[0]->id, "outside_salon") &&
+			!strcmp(c.outdoor[3]->id, "outside_voor") &&
+			!strcmp(c.outdoor[3]->topic, "rtl_433/Nexus-TH/1") &&
+			!strcmp(c.outdoor[3]->temperature_path, "temperature_C"),
+			"outdoor sensors: the outdoor unit and rtl_433");
+	CHECK(c.airco_keep_floor == 1, "keep_floor_heating");
+	broken("keep floor", "\"keep_floor_heating\": true", "\"keep_floor_heating\": 1",
+			"airco_defaults");
 	CHECK(c.boiler_efficiency == 0.94, "boiler efficiency %.2f", c.boiler_efficiency);
 	int f25 = 0;
 	for (int i = 0; i < c.no_aircos; i++) if (c.aircos[i].ftxp25) f25++;
@@ -308,7 +314,7 @@ static void test_broken(void) {
 			"at most one inverter can be mangrid battery");
 	broken("indoor", "\"indoor\": \"ftxp25\"", "\"indoor\": \"ftxp35\"",
 			"aircos.airco_omvormers: indoor must be \"ftxp20\" or \"ftxp25\"");
-	broken("outdoor sensor", "\"outside_boiler\" ]", "\"outside_garden\" ]",
+	broken("outdoor sensor", "\"outside_voor\" ]", "\"outside_garden\" ]",
 			"heat_price.outdoor_temperature: unknown sensor outside_garden");
 	broken("efficiency", "\"boiler_efficiency\": 0.94", "\"boiler_efficiency\": 9.4",
 			"heat_price.gas: boiler_efficiency must be a number between 0.5 and 1.1");

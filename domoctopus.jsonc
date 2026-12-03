@@ -345,6 +345,10 @@
 		"control": "remote",
 		"control_interval": 60,				// Faikin falls back if not repeated
 		"band": 0.5,					// target = [setpoint - band, setpoint + band]
+		// while an airco heats a room, its gas heating stops; true: a room
+		// with floor heating (zones) keeps it (slow, the airco boosts on
+		// top of it), only its radiators and TRVs close; false: all closes
+		"keep_floor_heating": true,
 		// COP as function of outdoor temperature (datasheet), linear in
 		// between; TODO per model
 		"cop": [ [-7, 2.4], [2, 3.0], [7, 3.9], [12, 4.5] ]
@@ -400,7 +404,10 @@
 		"outside_kelderhal":  { "airco": "airco_kelderhal", "temperature": "outside" },
 		"outside_salon":      { "airco": "airco_salon", "temperature": "outside" },
 		"outside_sportkamer": { "airco": "airco_sportkamer", "temperature": "outside" },
-		"outside_boiler":     { "topic": "ems-esp/boiler_data", "temperature": "outdoortemp" },	// TODO if there is a sensor
+		// rtl_433 (433 MHz weather sensors, one topic per channel)
+		"outside_dakterras":  { "topic": "rtl_433/Nexus-TH/2", "temperature": "temperature_C", "humidity": "humidity" },
+		"outside_patio":      { "topic": "rtl_433/Nexus-TH/3", "temperature": "temperature_C", "humidity": "humidity" },
+		"outside_voor":       { "topic": "rtl_433/Nexus-TH/1", "temperature": "temperature_C", "humidity": "humidity" },
 
 		// internal temperatures of the si60, published by domoctopus itself;
 		// the sb40 has one too, but domoctopus doesn't read it yet
@@ -573,12 +580,11 @@
 			}
 		},
 		// median of the fresh readings
-		"outdoor_temperature": [ "outside_kelderhal", "outside_salon", "outside_sportkamer", "outside_boiler" ],
+		// the median of the fresh ones: the outdoor unit (the three aircos
+		// share one 5MXM90N, so one of them) and the three rtl_433 sensors
+		"outdoor_temperature": [ "outside_salon", "outside_dakterras", "outside_patio", "outside_voor" ],
 
 		"hysteresis": 0.10,				// switch only if 10% cheaper
-		"min_switch_interval": 1800,			// seconds between switches
-		// floor heating is slow: never switch a room with floor heating to
-		// the airco only, let the airco boost on top of it
-		"keep_floor_heating": true
+		"min_switch_interval": 1800			// seconds between switches
 	}
 }

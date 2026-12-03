@@ -438,7 +438,10 @@ control again every control_interval s.
 With "send": "on" the rooms of an airco that is sent to heat get no gas:
 their valve radiators close, their TRVs go to preset off, their floor
 zones close and they don't ask the boiler for heat (as with an open
-window); HA shows the room as heating. airco_manage confirms this every
+window); HA shows the room as heating. With "keep_floor_heating": true
+in airco_defaults (the default) a room with floor zones keeps its floor
+heating (slow, the airco boosts on top of it): only its radiators and
+TRVs close, the zones work as always. airco_manage confirms this every
 10 s; without a confirmation for 2 minutes (domoctopus or the Faikout
 stalls) the gas heating takes over again. In the dry run the gas heating
 works as always. When a room heated by an airco stays more than 1 C

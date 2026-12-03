@@ -1280,13 +1280,15 @@ int config_load(config_t *c, const char *path) {
 	c->airco_remote = 1;
 	c->airco_control_interval = 60;
 	c->airco_band = 0.5;
+	c->airco_keep_floor = 1;
 	if (airco_defaults) {
 		const char *control = "remote", *send = "dry_run";
 		json_t *cop;
-		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: s, s?: i, s?: F, s?: o}",
+		if (unpack(airco_defaults, "airco_defaults", "{s?: s, s?: s, s?: i, s?: F, s?: o, s?: b}",
 					"send", &send, "control", &control,
 					"control_interval", &c->airco_control_interval,
-					"band", &c->airco_band, "cop", &cop)) return -1;
+					"band", &c->airco_band, "cop", &cop,
+					"keep_floor_heating", &c->airco_keep_floor)) return -1;
 		if (!strcmp(send, "dry_run")) c->airco_send = 0;
 		else if (!strcmp(send, "on")) c->airco_send = 1;
 		else return fail("airco_defaults", "send must be \"dry_run\" or \"on\"");

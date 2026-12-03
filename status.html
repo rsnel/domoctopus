@@ -327,7 +327,9 @@ function renderRooms() {
 		if (!r.controlled) state = '<span class="muted">not controlled</span>';
 		else if (r.heat_off) state = pill("inhibited", "warn");
 		else if (r.mode === "off") state = pill("off");
-		else state = onoff(r.open, "heating", "idle", "heat");
+		else if (r.by_airco && !r.floor_only) state = pill("airco heats", "on");
+		else state = onoff(r.open, "heating", "idle", "heat") +
+			(r.floor_only ? " " + pill("+ airco, radiators off", "on") : "");
 		// why: the openings with heat_off that are open (long enough),
 		// and those that will inhibit the heating after open_delay
 		const name = o => o.type + " " + o.id.replace(/^(raam|deur|window|door)_/, "");

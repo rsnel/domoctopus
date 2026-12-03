@@ -1056,13 +1056,18 @@ void warmtevraag(data_t *d) {
 
 		SUBVERBOSE(LOG_HEATING, "room %s set %3.1f (%s) current %4.2f (%s), mode: %s", r->id, r->setpoint, r->setpoint_valid?"valid":"invalid", r->temp, r->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, r->mode));
 		// the heat pump (an airco) heats it: no gas, as an open window
+		// (airco_keep_floor: its floor heating stays, the radiators close)
 		int by_airco = r->airco_heats && now - r->airco_heats < AIRCO_HEATS_FRESH;
-		if (by_airco != r->by_airco) {
-			VERBOSE("room %s: %s", r->id, by_airco ? "heated by the airco (heat pump), "
-					"gas heating off" : "gas heating allowed again");
+		int floor_only = by_airco && c->airco_keep_floor && r->no_zones;
+		if (by_airco != r->by_airco || floor_only != r->floor_only) {
+			VERBOSE("room %s: %s", r->id, !by_airco ? "gas heating allowed again" :
+					floor_only ? "heated by the airco (heat pump), floor heating "
+					"stays, radiators off" : "heated by the airco (heat pump), "
+					"gas heating off");
 			r->by_airco = by_airco;
+			r->floor_only = floor_only;
 		}
-		if (r->heat_off || by_airco) {
+		if (r->heat_off || (by_airco && !floor_only)) {
 			for (int k = 0; k < r->no_radiators; k++)
 				if (r->radiators[k]->type == RADIATOR_VALVE)
 					set_relay(d, &r->radiators[k]->relay, 0);
@@ -1073,12 +1078,12 @@ void warmtevraag(data_t *d) {
 			if (r->setpoint > r->temp && r->mode == MODE_AUTO) {
 				for (int k = 0; k < r->no_radiators; k++)
 					if (r->radiators[k]->type == RADIATOR_VALVE)
-						set_relay(d, &r->radiators[k]->relay, 1);
+						set_relay(d, &r->radiators[k]->relay, !floor_only);
 				mq_publishf(d->m, r->action, d->pump_active_for_heating?"heating":"idle");
 				r->open = true;
 				vraag = true;
 				// radiators need the higher supply temperature
-				if (r->no_radiators) {
+				if (r->no_radiators && !floor_only) {
 					hot = true;
 					if (r->setpoint - r->temp > deficit) {
 						deficit = r->setpoint - r->temp;
@@ -1180,7 +1185,9 @@ void warmtevraag(data_t *d) {
 
 	for (int i = 0; i < c->no_radiators; i++) {
 		radiator_t *r = &c->radiators[i];
-		if (r->type == RADIATOR_TRV) force_radiator(d, r->room->open, r, now);
+		// the airco heats the room: its TRVs close (also when the floor
+		// heating of the room stays open)
+		if (r->type == RADIATOR_TRV) force_radiator(d, r->room->open && !r->room->by_airco, r, now);
 	}
 }
 
@@ -8965,7 +8972,7 @@ static json_t *status_json(data_t *d) {
 						"age", age_json(now, o->heard)));
 		}
 
-		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: o, s: o, s: s, s: b, s: b, s: i, s: o, "
+		json_array_append_new(a, json_pack("{s: s, s: s?, s: b, s: o, s: o, s: s, s: b, s: b, s: b, s: b, s: i, s: o, "
 					"s: s, s: o, s: o, s: o, s: o}",
 					"id", r->id, "name", r->name,
 					"controlled", room_controlled(r),
@@ -8973,6 +8980,7 @@ static json_t *status_json(data_t *d) {
 					"setpoint", number_or_null(r->setpoint_valid, r->setpoint),
 					"mode", strenum_to_string(&hvacmode, r->mode),
 					"open", r->open, "heat_off", r->heat_off,
+					"by_airco", r->by_airco, "floor_only", r->floor_only,
 					"open_delay", r->open_delay, "openings", openings,
 					"combine", r->combine == COMBINE_PRIORITY ? "priority" :
 						r->combine == COMBINE_MEDIAN ? "median" : "mean",

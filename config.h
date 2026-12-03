@@ -233,6 +233,7 @@ struct room_s {
 	 * under data.mutex): its gas heating stays off while this is fresh */
 	time_t airco_heats;		/* monotonic, 0: no */
 	int by_airco;			/* warmtevraag: that is fresh */
+	int floor_only;			/* by_airco, but its zones stay (airco_keep_floor) */
 	time_t behind_since;		/* monotonic, the airco heats and it is
 					   more than AIRCO_BEHIND below its setpoint */
 };
@@ -410,8 +411,11 @@ typedef struct config_s {
 	int airco_send;			/* 0: dry run, 1: the control messages are sent */
 	int airco_remote;
 	int airco_control_interval;	/* s */
-	double airco_band;		/* C, target = [setpoint - band, setpoint + band] */		/* decide heat pump or gas per quarter (the rooms
-					   with an airco) */
+	double airco_band;		/* C, target = [setpoint - band, setpoint + band] */
+	/* a room with floor heating (zones) keeps it while its airco heats:
+	 * floor heating is slow, the airco boosts on top of it; only the
+	 * radiators (valves, TRVs) of the room close; 0: everything closes */
+	int airco_keep_floor;
 } config_t;
 
 /* read and check the configuration; on error return -1, with the
