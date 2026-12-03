@@ -54,6 +54,7 @@
 #include "batsoc.h"
 #include "trafo.h"
 #include "dayplan.h"
+#include "heatloss.h"
 #include "aircomode.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
@@ -682,6 +683,7 @@ typedef struct data_s {
 	/* day_planner: the last plan as JSON (mangrid writes, http reads) */
 	char *dayplan_json;
 	char *ned_json;			/* NED: the data and the coming days, the same */
+	char *heatloss_json;		/* the heat loss of the house, the same */
 	char *airco_json;		/* the modes of the aircos, the same */
 
 	/* battery_control: the mode and setpoint of the cluster from the
@@ -6009,6 +6011,117 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 }
 
 /* on every round of mangrid: measure, and plan when due */
+/* the heat loss of the house (heatloss.c) from the table netload, every
+ * hour, on the last fit_days days; the status page gets it as JSON */
+#define HEATLOSS_REFRESH	3600	/* s */
+#define HEATLOSS_RETRY		86400	/* s, after the query failed (no netload_t_in) */
+#define HEATLOSS_SHOW		14	/* days on the status page */
+#define HEATLOSS_MAXQ		(60*96 + 96)
+
+static struct {
+	hl_fit_t fit;
+	hl_day_t days[61];
+	int nd;
+	time_t fetched, failed;		/* monotonic */
+	double t_in;			/* C, the mean of the last day with data */
+} heatloss;
+
+typedef struct heatloss_row_s {
+	long long start;
+	double heat, hp, t_in, t_out;
+	my_bool heat_null, hp_null, in_null, out_null;
+	int n;
+	hl_quarter_t *q;
+} heatloss_row_t;
+
+static void heatloss_row(void *priv) {
+	heatloss_row_t *r = priv;
+
+	if (r->n == HEATLOSS_MAXQ) return;
+	r->q[r->n] = (hl_quarter_t){ .start = r->start, .heat_kwh = r->heat_null ? -1 : r->heat,
+		.hp_kwh = r->hp_null ? -1 : r->hp, .t_in = r->in_null ? NAN : r->t_in,
+		.t_out = r->out_null ? NAN : r->t_out };
+	r->n++;
+}
+
+/* the COP of the heat pump at t_out, as the status page estimates it: one
+ * unit at half its output */
+static double heatloss_cop(double t_out) {
+	return cop_5mxm90n(1, t_out, 0.5, 0, NULL, NULL);
+}
+
+static long long heatloss_day(long long t) {
+	struct tm tm;
+	time_t x = t;
+
+	localtime_r(&x, &tm);
+	tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+	return mktime(&tm);
+}
+
+static void heatloss_update(data_t *d, long long t, time_t now) {
+	config_t *c = &d->cfg;
+	static hl_quarter_t q[HEATLOSS_MAXQ];
+	heatloss_row_t r = { .q = q };
+	long long from = heatloss_day(t - c->dayplan_fit_days*86400LL);
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[5] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.heat, .is_null = &r.heat_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.hp, .is_null = &r.hp_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t_in, .is_null = &r.in_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t_out, .is_null = &r.out_null },
+	};
+	json_t *j, *days;
+	char *text;
+
+	if (heatloss.failed && now - heatloss.failed < HEATLOSS_RETRY) return;
+	if (heatloss.fetched && now - heatloss.fetched < HEATLOSS_REFRESH) return;
+	heatloss.fetched = now;
+	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_heat_kwh, netload_hp_kwh, "
+				"netload_t_in, netload_t_out FROM netload WHERE netload_start >= ? "
+				"ORDER BY netload_start", param, heatloss_row, &r)) {
+		VERBOSE("heat loss: unable to read netload_t_in (ALTER TABLE netload ADD COLUMN IF "
+				"NOT EXISTS netload_t_in DOUBLE NULL), trying again in a day");
+		heatloss.failed = now;
+		return;
+	}
+	heatloss.failed = 0;
+	heatloss.nd = hl_days(q, r.n, c->boiler_efficiency, heatloss_cop, c->no_aircos > 0,
+			heatloss_day, heatloss.days, sizeof(heatloss.days)/sizeof(heatloss.days[0]));
+	if (heatloss.nd) heatloss.t_in = heatloss.days[heatloss.nd - 1].t_in;
+	int was = heatloss.fit.days;
+	if (hl_fit(heatloss.days, heatloss.nd, &heatloss.fit)) {
+		if (was) VERBOSE("heat loss: no fit anymore (%d days with data)", heatloss.nd);
+	} else if (!was) VERBOSE("heat loss: %.0f W/K, free heat %.0f W, %d heating days, rms %.1f "
+			"kWh/day", 1000*heatloss.fit.h, 1000*heatloss.fit.gains, heatloss.fit.days,
+			heatloss.fit.rms);
+
+	days = json_array();
+	for (int i = heatloss.nd > HEATLOSS_SHOW ? heatloss.nd - HEATLOSS_SHOW : 0; i < heatloss.nd; i++) {
+		hl_day_t *x = &heatloss.days[i];
+		json_array_append_new(days, json_pack("{s: I, s: i, s: f, s: f, s: f, s: f, s: f, s: f}",
+					"start", (json_int_t)x->start, "quarters", x->quarters,
+					"heat", round(10*x->heat)/10, "gas_heat", round(10*x->gas_heat)/10,
+					"hp_heat", round(10*x->hp_heat)/10, "dh", round(x->dh),
+					"t_in", round(10*x->t_in)/10, "t_out", round(10*x->t_out)/10));
+	}
+	j = json_pack("{s: I, s: i, s: i, s: f, s: o}", "time", (json_int_t)t,
+			"days_with_data", heatloss.nd, "days_needed", HL_MIN_DAYS,
+			"boiler_efficiency", c->boiler_efficiency, "days", days);
+	if (heatloss.fit.days) json_object_set_new(j, "fit", json_pack("{s: f, s: f, s: f, s: i, s: f}",
+				"w_per_k", round(1000*heatloss.fit.h), "gains_w", round(1000*heatloss.fit.gains),
+				"rms_kwh", round(10*heatloss.fit.rms)/10, "days", heatloss.fit.days,
+				"balance", round(10*hl_balance(&heatloss.fit, heatloss.t_in))/10));
+	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
+	json_decref(j);
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->heatloss_json);
+	d->heatloss_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
 static void dayplan_manage(data_t *d) {
 	config_t *c = &d->cfg;
 	time_t t = time(NULL), now = monotonic_s();
@@ -6019,6 +6132,7 @@ static void dayplan_manage(data_t *d) {
 
 	dayplan_measure(d, t);
 	dayplan_hist_load(d, now);
+	heatloss_update(d, t, now);
 	changed = dayplan_prices(d, q, now);
 	{	// the end of the known prices, for the forecast of NED after it
 		long long until = q;
@@ -9380,6 +9494,12 @@ static json_t *status_json(data_t *d) {
 	if (c->dayplan_mode != PLAN_MODE_OFF && c->dayplan_extend) {
 		pthread_mutex_lock(&d->solar_mutex);
 		json_object_set_new(s, "ned", d->ned_json ? json_loads(d->ned_json, 0, NULL) : json_null());
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
+	if (c->dayplan_mode != PLAN_MODE_OFF) {
+		pthread_mutex_lock(&d->solar_mutex);
+		json_object_set_new(s, "heatloss", d->heatloss_json ?
+				json_loads(d->heatloss_json, 0, NULL) : json_null());
 		pthread_mutex_unlock(&d->solar_mutex);
 	}
 	if (c->dayplan_mode != PLAN_MODE_OFF && c->dayplan_heat_pump && c->no_aircos) {
