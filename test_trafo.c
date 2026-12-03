@@ -113,9 +113,33 @@ static void test_slaves(void) {
 	CHECK(!f.suspect && f.offset_n == 0, "slaves 0.0: unknown");
 }
 
+/* bumpy: suspect, or a jump less than hold s ago */
+static void test_bumpy(void) {
+	trafo_t f;
+	double t;
+
+	trafo_init(&f);
+	CHECK(!trafo_bumpy(&f, 0, 1800), "no reading: not bumpy");
+	for (t = 0; t < 700; t += 7) trafo_update(&f, t, 60, 60);
+	CHECK(!trafo_bumpy(&f, t, 1800), "steady: not bumpy");
+	// a jump of 4 K and back (within TRAFO_SLAVE_DIFF: not suspect)
+	trafo_update(&f, t, 64, 60);
+	t += 7;
+	trafo_update(&f, t, 60, 60);	// the jump back
+	t += 7;
+	trafo_update(&f, t, 60, 60);
+	CHECK(!f.suspect && trafo_bumpy(&f, t, 1800), "a jump (trusted again): still bumpy");
+	for (t += 7; t < 2600; t += 7) trafo_update(&f, t, 60, 60);
+	CHECK(!trafo_bumpy(&f, t, 1800), "half an hour calm: not bumpy");
+	// a false high reading: suspect (and a jump)
+	trafo_update(&f, t, 110, 60);
+	CHECK(f.suspect && trafo_bumpy(&f, t, 0), "suspect: bumpy, also with hold 0");
+}
+
 int main(void) {
 	test_no_slaves();
 	test_slaves();
+	test_bumpy();
 	printf("test_trafo: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }

@@ -551,12 +551,14 @@ already read are used as long as they cover the present time.
 
 CHARGE and DISCHARGE run at max_power, but automatically less when a
 transformer gets hot (derate): the hottest plausible temperature of the
-master and the slaves (trafo.c), up to "from" (65) degrees C max_power,
-linearly down to min_power (4000 W) at "to" (78, the real maximum is
-about 80), in steps of 100 W; without a temperature max_power. The plan
-shows max_power and trafo_temp. A hotter transformer makes the bad
-contact of the PTC jump more often, so this also keeps the false stops
-away; with it max_power can go above 9000 again.
+master and the slaves (trafo.c), up to "from" (82) degrees C max_power,
+linearly down to min_power (4000 W) at "to" (90), in steps of 100 W;
+without a temperature max_power. And at most bumpy_power (default
+min_power) while the reading of a transformer is bumpy: suspect (trafo.c),
+or a jump less than bumpy_hold (1800) s ago. The Sunny Island acts on the
+raw reading, and a false high jump at full power stops the cluster; once
+the reading is calm again, max_power comes back. The plan shows
+max_power, trafo_temp and trafo_bumpy (master, slave 1 or slave 2).
 
 First the rules of the script:
 

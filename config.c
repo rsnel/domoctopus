@@ -880,9 +880,11 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 	c->plan_horizon = 300;
 	c->plan_refresh = 30;
 	c->plan_compare_topic = NULL;
-	c->plan_derate_from = 65;
-	c->plan_derate_to = 78;
+	c->plan_derate_from = 82;
+	c->plan_derate_to = 90;
 	c->plan_derate_min = 4000;
+	c->plan_bumpy_power = NAN;	// min_power
+	c->plan_bumpy_hold = 1800;
 	json_t *derate = NULL;
 	if (!j) return 0;
 	if (unpack(j, "battery_plan", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: i, s?: s, "
@@ -893,14 +895,18 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 				"horizon", &c->plan_horizon, "refresh", &c->plan_refresh,
 				"compare_topic", &c->plan_compare_topic, "derate", &derate)) return -1;
 	if (json_is_false(derate)) c->plan_derate_from = c->plan_derate_to = 0;
-	else if (derate && unpack(derate, "battery_plan.derate", "{s?: F, s?: F, s?: F}",
+	else if (derate && unpack(derate, "battery_plan.derate", "{s?: F, s?: F, s?: F, s?: F, s?: F}",
 				"from", &c->plan_derate_from, "to", &c->plan_derate_to,
-				"min_power", &c->plan_derate_min)) return -1;
+				"min_power", &c->plan_derate_min, "bumpy_power", &c->plan_bumpy_power,
+				"bumpy_hold", &c->plan_bumpy_hold)) return -1;
+	if (isnan(c->plan_bumpy_power)) c->plan_bumpy_power = c->plan_derate_min;
 	if (c->plan_derate_to && (c->plan_derate_from < 20 || c->plan_derate_to <= c->plan_derate_from ||
 				c->plan_derate_to > 120))
 		return fail("battery_plan.derate", "needs 20 <= from < to <= 120 (degrees C)");
-	if (c->plan_derate_min < 0)
-		return fail("battery_plan.derate", "min_power must be positive (W)");
+	if (c->plan_derate_min < 0 || c->plan_bumpy_power < 0)
+		return fail("battery_plan.derate", "min_power and bumpy_power must be positive (W)");
+	if (c->plan_bumpy_hold < 0 || c->plan_bumpy_hold > 86400)
+		return fail("battery_plan.derate", "bumpy_hold must be between 0 and 86400 (s)");
 	if (!strcmp(mode, "off")) c->plan_mode = PLAN_MODE_OFF;
 	else if (!strcmp(mode, "dry_run")) c->plan_mode = PLAN_MODE_DRY_RUN;
 	else if (!strcmp(mode, "on")) c->plan_mode = PLAN_MODE_ON;

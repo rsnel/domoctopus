@@ -72,4 +72,9 @@ void trafo_init(trafo_t *f);
  * otherwise; a reading of exactly 0.0 (a dropout) is ignored */
 int trafo_update(trafo_t *f, double t, double raw, double slaves);
 
+/* the reading is bumpy at t: suspect now, or a jump less than hold s ago
+ * (the Sunny Island acts on the raw reading: a jump to a false high value
+ * at full power stops it); 0 before the first reading */
+int trafo_bumpy(const trafo_t *f, double t, double hold);
+
 #endif /* INCLUDE_DOMOCTOPUS_TRAFO_H */

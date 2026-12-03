@@ -358,6 +358,8 @@ typedef struct config_s {
 	double plan_derate_from;	/* C, the hottest plausible transformer: */
 	double plan_derate_to;		/* from max_power down to min_power at to */
 	double plan_derate_min;		/* W */
+	double plan_bumpy_power;	/* W, at most while a transformer reading is bumpy */
+	double plan_bumpy_hold;		/* s, after the last jump */
 	double plan_soc_min;		/* %, at or below no discharge */
 	double plan_vbat_min;		/* V, at or below no discharge */
 	double plan_bias;		/* W, added to the zero export estimate */

@@ -626,7 +626,8 @@ function renderSolar() {
 					", BMS " + (bp.battery_valid ? num(bp.soc, "%", 0) + ", " + num(bp.vbat, "V", 2) : pill("no data", "bad")))],
 				["why", bp.reason]];
 			if ("max_power" in bp) rows.push(["max power", H(num(bp.max_power, "W", 0) + (bp.trafo_temp === null ? "" :
-				' <span class="muted">(hottest transformer ' + num(bp.trafo_temp, "°C", 1) + ')</span>'))]);
+				' <span class="muted">(hottest transformer ' + num(bp.trafo_temp, "°C", 1) + ')</span>') +
+				(bp.trafo_bumpy ? " " + pill("bumpy reading: " + bp.trafo_bumpy, "warn") : ""))]);
 			if ("dayplan" in bp) rows.push(["day planner", bp.dayplan === null ? "– (no plan)" :
 				H(esc(bp.dayplan) + " " + pill(bp.dayplan === bp.command ? "agrees" : "differs",
 					bp.dayplan === bp.command ? "on" : "warn") +

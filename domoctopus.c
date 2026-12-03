@@ -6243,18 +6243,28 @@ static void plan_manage(data_t *d) {
 
 	int false_stop = 0;
 	double trafo_temp = NAN;
+	const char *bumpy = NULL;	// a transformer with a bumpy reading
 	if (bat->trafo_topic) {
 		pthread_mutex_lock(&bat->trafo_mutex);
 		false_stop = trafo_any_false_stop(bat);
 		// the hottest plausible transformer, for the derating
 		if (bat->trafo.init) trafo_temp = bat->trafo.value;
-		for (int k = 0; k < CLUSTER_SLAVES; k++)
+		if (trafo_bumpy(&bat->trafo, now_d, c->plan_bumpy_hold)) bumpy = "master";
+		for (int k = 0; k < CLUSTER_SLAVES; k++) {
 			if (bat->trafo_slave[k].init && !(bat->trafo_slave[k].value <= trafo_temp))
 				trafo_temp = bat->trafo_slave[k].value;
+			if (!bumpy && trafo_bumpy(&bat->trafo_slave[k], now_d, c->plan_bumpy_hold))
+				bumpy = k ? "slave 2" : "slave 1";
+		}
 		pthread_mutex_unlock(&bat->trafo_mutex);
 	}
 	p.max_power = bp_derate(c->plan_max_power, trafo_temp, c->plan_derate_from,
 			c->plan_derate_to, c->plan_derate_min);
+	// a bumpy reading: the Sunny Island acts on the raw one, a false high
+	// jump at full power stops the cluster; less power until it is calm
+	if (bumpy && c->plan_derate_to && p.max_power > c->plan_bumpy_power)
+		p.max_power = c->plan_bumpy_power;
+	else bumpy = NULL;
 
 	pthread_mutex_lock(&bat->mutex);
 	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
@@ -6266,6 +6276,11 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&bat->mutex);
 
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
+	if (bumpy && (o.effective == BP_CHARGE || o.effective == BP_DISCHARGE)) {
+		size_t len = strlen(reason);
+		snprintf(reason + len, sizeof(reason) - len, "; the transformer reading of the %s "
+				"is bumpy: at most %.0f W", bumpy, p.max_power);
+	}
 	if (false_stop) {
 		size_t len = strlen(reason);
 		snprintf(reason + len, sizeof(reason) - len, "; the cluster probably stopped on a "
@@ -6293,7 +6308,7 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: f, s: f}",
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: o, s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
@@ -6315,6 +6330,7 @@ static void plan_manage(data_t *d) {
 			"trafo_false_stop", false_stop,
 			"max_power", p.max_power,
 			"trafo_temp", isnan(trafo_temp) ? json_null() : json_real(round(10*trafo_temp)/10),
+			"trafo_bumpy", bumpy ? json_string(bumpy) : json_null(),
 			"soc", in.soc,
 			"vbat", in.vbat);
 	if (c->dayplan_mode != PLAN_MODE_OFF) {

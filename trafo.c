@@ -113,3 +113,8 @@ out:
 	f->raw_t = t;
 	return ret;
 }
+
+int trafo_bumpy(const trafo_t *f, double t, double hold) {
+	if (!f->init) return 0;
+	return f->suspect || (f->jumps && t - f->last_jump_t < hold);
+}
