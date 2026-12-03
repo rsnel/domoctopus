@@ -1286,6 +1286,29 @@ void on_radiator_availability(data_t *d, const struct mosquitto_message *msg, vo
 	r->offline = offline;
 }
 
+/* <sensor>/availability (zigbee2mqtt): while offline its last reading
+ * does not count (room temperatures, the outdoor temperature) */
+void on_sensor_availability(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	sensor_t *s = priv;
+	char payload[64];
+	int offline;
+
+	if (msg->payloadlen < 0 || msg->payloadlen >= (int)sizeof(payload)) return;
+	memcpy(payload, msg->payload, msg->payloadlen);
+	payload[msg->payloadlen] = '\0';
+
+	if (strstr(payload, "offline")) offline = 1;
+	else if (strstr(payload, "online")) offline = 0;
+	else {
+		WARNING("%s: unknown availability %s", msg->topic, payload);
+		return;
+	}
+
+	if (offline && !s->offline) WARNING("sensor %s is offline, its readings don't count", s->id);
+	else if (!offline && s->offline) VERBOSE("sensor %s is online again", s->id);
+	s->offline = offline;
+}
+
 void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
 	keep_json(&d->thermostat_json, j);
 	d->thermostat_heard = monotonic_s();
@@ -2731,6 +2754,9 @@ static void add_config_topics(data_t *d) {
 		if (!(st->sensors = realloc(st->sensors, (st->no_sensors + 1)*sizeof(*st->sensors))))
 			FATAL("out of memory");
 		st->sensors[st->no_sensors++] = s;
+		// its availability (two sensors on one device: the first one)
+		if (s->availability_topic && !shashtbl_search_elt_bykey(&d->topics, s->availability_topic))
+			add_topic(d, s->availability_topic, s, NULL, on_sensor_availability, NULL, 0);
 	}
 }
 
@@ -4896,7 +4922,7 @@ static double dayplan_t_out(data_t *d) {
 
 	pthread_mutex_lock(&d->mutex);
 	for (int i = 0; i < c->no_outdoor && n < 16; i++)
-		if (c->outdoor[i]->valid && now - c->outdoor[i]->when <= 3600)
+		if (c->outdoor[i]->valid && !c->outdoor[i]->offline && now - c->outdoor[i]->when <= 3600)
 			t[n++] = c->outdoor[i]->temp;
 	if (!n) for (int i = 0; i < c->no_aircos; i++) {
 		json_t *o = json_object_get(c->aircos[i].state, "outside");
@@ -8578,6 +8604,7 @@ static json_t *status_json(data_t *d) {
 		if (se->linkquality) json_object_set_new(o, "linkquality",
 				json_integer(se->linkquality));
 		if (se->channel) json_object_set_new(o, "channel", json_integer(se->channel));
+		if (se->availability_topic) json_object_set_new(o, "offline", se->offline ? json_true() : json_false());
 		json_array_append_new(a, o);
 	}
 	json_object_set_new(s, "sensors", a);
@@ -8902,7 +8929,7 @@ static json_t *heat_json(data_t *d) {
 
 	pthread_mutex_lock(&d->mutex);
 	for (int i = 0; i < c->no_outdoor && n < 16; i++)
-		if (c->outdoor[i]->valid && now - c->outdoor[i]->when <= OUTDOOR_MAX_AGE)
+		if (c->outdoor[i]->valid && !c->outdoor[i]->offline && now - c->outdoor[i]->when <= OUTDOOR_MAX_AGE)
 			t[n++] = c->outdoor[i]->temp;
 	for (int i = 0; i < c->no_aircos; i++) {
 		json_t *s = c->aircos[i].state;

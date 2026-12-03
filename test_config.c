@@ -130,6 +130,13 @@ static void test_good(const char *path) {
 	CHECK(r && !strcmp(r->sensors[1].sensor->topic, "ems-esp/thermostat_data") &&
 			!strcmp(r->sensors[1].sensor->temperature_path, "hc1.currtemp"), "thermostat sensor");
 	CHECK(r && !strcmp(r->sensors[3].sensor->topic, "state/salon.daikin.iot"), "faikin topic");
+	CHECK(r && !r->sensors[1].sensor->availability_topic && !r->sensors[3].sensor->availability_topic,
+			"thermostat, airco: no availability topic");
+	r = room(&c, "dakterraskeuken");
+	CHECK(r && r->sensors[0].sensor->availability_topic &&
+			!strcmp(r->sensors[0].sensor->availability_topic, "zigbee2mqtt/sensor_dakterraskeuken/availability"),
+			"zigbee2mqtt: <topic>/availability");
+	r = room(&c, "salon");
 	CHECK(r && !strcmp(r->current_temperature, "domoctopus/radiator_salon/current_temperature"), "topic");
 
 	r = room(&c, "douchekamer");
@@ -357,6 +364,12 @@ static void test_room_temperature(void) {
 	r.max_age = 0;
 	r.combine = COMBINE_PRIORITY;
 	CHECK(room_temperature(&r, 1000000, &t) && t == 22.0, "max_age 0: never too old");
+
+	// an offline sensor (its availability topic) does not count
+	s[0].offline = 1;
+	CHECK(room_temperature(&r, 1000, &t) && t == 20.0, "a offline: priority falls back to b: %f", t);
+	s[1].offline = s[2].offline = 1;
+	CHECK(!room_temperature(&r, 1000, &t), "all offline: no temperature");
 }
 
 static void test_path(void) {

@@ -462,7 +462,7 @@ function renderSensors() {
 		'<td class="num">' + ("battery" in s ? (s.battery !== null && s.battery <= 10 ? pill(s.battery + " %", "bad") : num(s.battery, "%", 0)) : "") + '</td>' +
 		'<td class="num">' + ("linkquality" in s ? s.linkquality : "") + '</td>' +
 		'<td>' + (used[s.id] || []).map(esc).join(", ") + (s.channel ? ' <span class="muted">· home/temp ch ' + s.channel + '</span>' : "") + '</td>' +
-		'<td>' + fresh(s.age, 3600) + '</td></tr>');
+		'<td>' + (s.offline ? pill("offline", "bad") + " " : "") + fresh(s.age, 3600) + '</td></tr>');
 	$("sensors_t").innerHTML = '<table><tr><th>Sensor</th><th class="num">Temp</th><th class="num">Humidity</th>' +
 		'<th class="num">Battery</th><th class="num">LQI</th><th>Rooms</th><th>Last reading</th></tr>' + rows.join("") + '</table>';
 }

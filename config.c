@@ -159,7 +159,7 @@ int json_path_bool(json_t *j, const char *path, int *out) {
 }
 
 static int sensor_fresh(const sensor_t *s, int max_age, time_t now) {
-	return s->valid && (max_age == 0 || now - s->when <= max_age);
+	return s->valid && !s->offline && (max_age == 0 || now - s->when <= max_age);
 }
 
 static int cmp_double(const void *a, const void *b) {
@@ -534,20 +534,21 @@ static int parse_sensors(config_t *c, json_t *j) {
 	json_object_foreach(j, id, s) {
 		sensor_t *sensor = &c->sensors[i++];
 		char where[128];
-		const char *topic = NULL, *radiator = NULL, *airco = NULL;
+		const char *topic = NULL, *radiator = NULL, *airco = NULL, *availability = NULL;
 		int thermostat = 0, sources;
 
 		snprintf(where, sizeof(where), "sensors.%s", id);
 		if (check_id(where, id)) return -1;
 		sensor->id = id;
 
-		if (unpack(s, where, "{s?: s, s?: s, s?: s, s?: b, s?: s, s?: s, s?: s, s?: i}",
+		if (unpack(s, where, "{s?: s, s?: s, s?: s, s?: b, s?: s, s?: s, s?: s, s?: i, s?: s}",
 					"topic", &topic, "radiator", &radiator,
 					"airco", &airco, "thermostat", &thermostat,
 					"temperature", &sensor->temperature_path,
 					"humidity", &sensor->humidity_path,
 					"battery", &sensor->battery_path,
-					"channel", &sensor->channel)) return -1;
+					"channel", &sensor->channel,
+					"availability", &availability)) return -1;
 
 		sources = !!topic + !!radiator + !!airco + !!thermostat;
 		if (sources != 1)
@@ -555,6 +556,16 @@ static int parse_sensors(config_t *c, json_t *j) {
 
 		if (topic) {
 			sensor->topic = topic;
+			// zigbee2mqtt: <topic>/availability (if enabled there),
+			// "availability": "" for none
+			if (availability) sensor->availability_topic = *availability ? availability : NULL;
+			else if (!strncmp(topic, "zigbee2mqtt/", 12)) {
+				char *a;
+				if (asprintf(&a, "%s/availability", topic) < 0) return fail(where, "out of memory");
+				sensor->availability_topic = a;
+			}
+		} else if (availability) {
+			return fail(where, "availability only with topic");
 		} else if (radiator) {
 			radiator_t *r = find_radiator(c, radiator);
 			if (!r) return fail(where, "unknown radiator %s", radiator);

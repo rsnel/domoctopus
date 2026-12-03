@@ -98,6 +98,7 @@ typedef struct sensor_s {
 	const char *humidity_path;	/* NULL if not there */
 	const char *battery_path;	/* NULL if not there */
 	int channel;			/* > 0: republish on home/temp */
+	const char *availability_topic;	/* online/offline (zigbee2mqtt), NULL: none */
 
 	/* state */
 	double temp, humidity;
@@ -105,6 +106,7 @@ typedef struct sensor_s {
 	bool valid;
 	time_t when;			/* monotonic, last reading */
 	bool warned_missing;		/* its value was not in a message */
+	bool offline;			/* its availability topic says so */
 } sensor_t;
 
 typedef struct room_sensor_s {

@@ -362,7 +362,10 @@
 	// temperature (and humidity) sources; a sensor can be on the topic of a
 	// radiator, airco or the thermostat, then only the path is given
 	// channel: also published on home/temp (as before), only for the
-	// sensors that had one
+	// sensors that had one; availability: a topic with online/offline (while
+	// offline its readings don't count), default <topic>/availability for
+	// zigbee2mqtt/... topics (enable availability in zigbee2mqtt), "" for
+	// none
 	"sensors": {
 		"sensor_salon":           { "topic": "zigbee2mqtt/sensor_salon", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 5 },
 		"sensor_recreatiekamer":  { "topic": "zigbee2mqtt/sensor_recreatiekamer", "temperature": "temperature", "humidity": "humidity", "battery": "battery", "channel": 1 },

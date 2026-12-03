@@ -1,4 +1,3 @@
-- check availability topic of sensors (sensor_dakterraskeuken)
 - fix ned download script
 - automatically reduce max power
 - can you also monitor the transformer temps of slave 1 and slave 2 (the same way as you do the master, take temps from CAN)
