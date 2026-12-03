@@ -4839,6 +4839,13 @@ static struct {
 	int ned_n;
 	long long ned_start[DAYPLAN_NED_MAX];
 	double ned_share[DAYPLAN_NED_MAX];
+	double ned_de[DAYPLAN_NED_MAX][2];	/* German wind, solar index; NAN: none */
+	/* the model with the German weather (de_weather.py): fitted on the
+	 * quarters that have it, used when it predicts better on quarters it
+	 * has not seen (holdout) than the Dutch share alone */
+	dp_pricefit_t fit_de;
+	int use_de, de_quarters;
+	double hold_nl, hold_de;		/* EUR/kWh, NAN: not tested */
 	int fit_quarters;		/* quarters of prices and NED there were to fit on */
 	int predicted;			/* quarters of the plan after the known prices */
 	long long plan_end;		/* the end of the plan, with the predicted ones */
@@ -5162,15 +5169,17 @@ static double dayplan_cop(data_t *d, double t_out) {
 
 typedef struct dayplan_fit_row_s {
 	long long start, buy, sell;
-	double share;
-	my_bool buy_null, sell_null, share_null;
-	int n;
-	double *x, *b, *s;
-	int *h;
+	double share, dew, des;
+	my_bool buy_null, sell_null, share_null, dew_null, des_null;
+	int n, m;			/* rows, rows with the German index */
 } dayplan_fit_row_t;
 
 static double dayplan_fx[DAYPLAN_FIT_MAX], dayplan_fb[DAYPLAN_FIT_MAX], dayplan_fs[DAYPLAN_FIT_MAX];
 static int dayplan_fh[DAYPLAN_FIT_MAX];
+/* the rows with the German index: share, wind, solar; and the share alone */
+static double dayplan_dx[3*DAYPLAN_FIT_MAX], dayplan_d1[DAYPLAN_FIT_MAX];
+static double dayplan_db[DAYPLAN_FIT_MAX], dayplan_ds[DAYPLAN_FIT_MAX];
+static int dayplan_dh[DAYPLAN_FIT_MAX];
 
 static void dayplan_fit_row(void *priv) {
 	dayplan_fit_row_t *r = priv;
@@ -5181,6 +5190,15 @@ static void dayplan_fit_row(void *priv) {
 	dayplan_fs[r->n] = r->sell/1e5;
 	dayplan_fh[r->n] = r->start/3600%24;
 	r->n++;
+	if (r->dew_null || r->des_null) return;
+	dayplan_dx[3*r->m] = r->share;
+	dayplan_dx[3*r->m + 1] = r->dew;
+	dayplan_dx[3*r->m + 2] = r->des;
+	dayplan_d1[r->m] = r->share;
+	dayplan_db[r->m] = r->buy/1e5;
+	dayplan_ds[r->m] = r->sell/1e5;
+	dayplan_dh[r->m] = r->start/3600%24;
+	r->m++;
 }
 
 static void dayplan_ned_row(void *priv) {
@@ -5189,13 +5207,29 @@ static void dayplan_ned_row(void *priv) {
 	if (dayplan.ned_n == DAYPLAN_NED_MAX || r->share_null) return;
 	dayplan.ned_start[dayplan.ned_n] = r->start;
 	dayplan.ned_share[dayplan.ned_n] = r->share;
+	dayplan.ned_de[dayplan.ned_n][0] = r->dew_null ? NAN : r->dew;
+	dayplan.ned_de[dayplan.ned_n][1] = r->des_null ? NAN : r->des;
 	dayplan.ned_n++;
+}
+
+/* the estimated buy price in a quarter of hour (UTC) with the Dutch
+ * share and the German wind and solar index (NAN: not known) */
+static double dayplan_predict(int hour, double share, double dew, double des) {
+	if (dayplan.use_de && isfinite(dew) && isfinite(des)) {
+		double x[3] = { share, dew, des };
+		return dp_fit_buyk(&dayplan.fit_de, hour, x);
+	}
+	return dp_fit_buy(&dayplan.fit, hour, share);
 }
 
 /* the share of wind (on land, at sea) and solar in the load of the
  * Netherlands, per quarter, from the table ned */
 #define DAYPLAN_SHARE "SUM(IF(ned_type IN (1, 2, 51), ned_volume, 0))/" \
 	"NULLIF(SUM(IF(ned_type = 59, ned_volume, 0)), 0)"
+/* the German wind (201) and solar (202) index of de_weather.py */
+#define DAYPLAN_DE "MAX(IF(ned_type = 201, ned_volume, NULL)), MAX(IF(ned_type = 202, ned_volume, NULL))"
+/* a quarter counts when the four Dutch series are there */
+#define DAYPLAN_NL4 "HAVING SUM(ned_type IN (1, 2, 51, 59)) = 4"
 
 /* the state of the NED data (ned_fetch.py) and the coming days, for the
  * status page: per type and classification how far it goes, per day of
@@ -5207,18 +5241,19 @@ static void dayplan_ned_row(void *priv) {
 
 typedef struct ned_row_s {
 	long long type, cl, start, fetched;
-	double wind, solar, load;
-	my_bool null;
+	double wind, solar, load, dew, des;
+	my_bool null, dew_null, des_null;
 } ned_row_t;
 
 static json_t *ned_series;
 
 static void ned_series_row(void *priv) {
 	ned_row_t *r = priv;
-	static const char *names[] = { [1] = "wind", [2] = "solar", [51] = "wind_offshore", [59] = "load" };
+	static const char *names[] = { [1] = "wind", [2] = "solar", [51] = "wind_offshore", [59] = "load",
+		[201] = "de_wind", [202] = "de_solar" };
 
 	json_array_append_new(ned_series, json_pack("{s: s, s: s, s: I, s: I}",
-				"type", r->type >= 0 && r->type < 60 && names[r->type] ? names[r->type] : "?",
+				"type", r->type >= 0 && r->type <= 202 && names[r->type] ? names[r->type] : "?",
 				"classification", r->cl == 1 ? "forecast" : "current",
 				"until", (json_int_t)(r->start + DAYPLAN_QUARTER), "fetched", (json_int_t)r->fetched));
 }
@@ -5229,6 +5264,8 @@ typedef struct ned_day_s {
 	double share, wind, solar, load, smin, smax, pmin, pmax, psum;
 	long long smin_at, smax_at, pmin_at, pmax_at;
 	int pn;
+	double dew, des;		/* sums of the German index */
+	int dn;
 } ned_day_t;
 
 static ned_day_t ned_days[NED_DAYS + 2];
@@ -5262,8 +5299,14 @@ static void ned_forecast_row(void *priv) {
 	day->load += r->load;
 	if (share < day->smin) { day->smin = share; day->smin_at = r->start; }
 	if (share > day->smax) { day->smax = share; day->smax_at = r->start; }
+	if (!r->dew_null && !r->des_null) {
+		day->dew += r->dew;
+		day->des += r->des;
+		day->dn++;
+	}
 	if (dayplan.fit.n) {
-		double p = dp_fit_buy(&dayplan.fit, r->start/3600%24, share);
+		double p = dayplan_predict(r->start/3600%24, share, r->dew_null ? NAN : r->dew,
+				r->des_null ? NAN : r->des);
 		day->psum += p;
 		day->pn++;
 		if (p < day->pmin) { day->pmin = p; day->pmin_at = r->start; }
@@ -5273,6 +5316,18 @@ static void ned_forecast_row(void *priv) {
 
 static json_t *ned_num(double x, double scale) {
 	return isfinite(x) ? json_real(round(x*scale)/scale) : json_null();
+}
+
+/* the model with the German weather: quarters, holdout, used, slopes */
+static json_t *dayplan_de_json(void) {
+	json_t *o = json_pack("{s: i, s: o, s: o, s: b}", "quarters", dayplan.de_quarters,
+			"holdout_rms", ned_num(dayplan.hold_de, 10000),
+			"holdout_rms_nl", ned_num(dayplan.hold_nl, 10000), "used", dayplan.use_de);
+	if (dayplan.use_de) json_object_set_new(o, "slopes", json_pack("[f, f, f]",
+				round(10000*dayplan.fit_de.slopes[0])/10000,
+				round(10000*dayplan.fit_de.slopes[1])/10000,
+				round(10000*dayplan.fit_de.slopes[2])/10000));
+	return o;
 }
 
 static void ned_status(data_t *d, long long q) {
@@ -5288,11 +5343,13 @@ static void ned_status(data_t *d, long long q) {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.fetched },
 	};
-	MYSQL_BIND fres[4] = {
+	MYSQL_BIND fres[6] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.wind, .is_null = &r.null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.solar },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.load },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.dew, .is_null = &r.dew_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.des, .is_null = &r.des_null },
 	};
 	json_t *j, *days = json_array();
 	char *text;
@@ -5308,9 +5365,9 @@ static void ned_status(data_t *d, long long q) {
 	ned_ndays = 0;
 	if (!do_mysql_query_rows(d, fres, "SELECT ned_start, "
 				"SUM(IF(ned_type IN (1, 51), ned_volume, 0)), "
-				"SUM(IF(ned_type = 2, ned_volume, 0)), SUM(IF(ned_type = 59, ned_volume, 0)) "
-				"FROM ned WHERE ned_classification = 1 AND ned_start >= ? AND ned_start < ? "
-				"GROUP BY ned_start HAVING COUNT(*) = 4 ORDER BY ned_start", param,
+				"SUM(IF(ned_type = 2, ned_volume, 0)), SUM(IF(ned_type = 59, ned_volume, 0)), "
+				DAYPLAN_DE " FROM ned WHERE ned_classification = 1 AND ned_start >= ? "
+				"AND ned_start < ? GROUP BY ned_start " DAYPLAN_NL4 " ORDER BY ned_start", param,
 				ned_forecast_row, &r))
 		for (int i = 0; i < ned_ndays; i++) {
 			ned_day_t *x = &ned_days[i];
@@ -5330,6 +5387,9 @@ static void ned_status(data_t *d, long long q) {
 					"price_min_at", x->pn ? json_integer(x->pmin_at) : json_null(),
 					"price_max", x->pn ? ned_num(x->pmax, 10000) : json_null(),
 					"price_max_at", x->pn ? json_integer(x->pmax_at) : json_null()));
+			json_t *dj = json_array_get(days, json_array_size(days) - 1);
+			json_object_set_new(dj, "de_wind", x->dn ? ned_num(x->dew/x->dn, 1000) : json_null());
+			json_object_set_new(dj, "de_solar", x->dn ? ned_num(x->des/x->dn, 1000) : json_null());
 		}
 	j = json_pack("{s: I, s: o, s: o, s: i, s: i}", "time", (json_int_t)time(NULL),
 			"series", ned_series, "days", days,
@@ -5337,6 +5397,7 @@ static void ned_status(data_t *d, long long q) {
 	if (dayplan.fit.n) json_object_set_new(j, "fit", json_pack("{s: f, s: f, s: f}",
 				"slope", round(10000*dayplan.fit.slope)/10000, "rms", round(10000*dayplan.fit.rms)/10000,
 				"spread", round(10000*dayplan.fit.spread)/10000));
+	json_object_set_new(j, "de", dayplan_de_json());
 	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(j);
 	pthread_mutex_lock(&d->solar_mutex);
@@ -5346,6 +5407,43 @@ static void ned_status(data_t *d, long long q) {
 }
 
 static void dayplan_nothing(void *priv) { }
+
+/* the model with the German wind and solar index, on the m quarters that
+ * have it: used when on the last quarter of them it predicts better than
+ * the Dutch share alone (fitted on the first three quarters, both) */
+#define DAYPLAN_DE_HOLDOUT	0.25
+#define DAYPLAN_DE_BETTER	0.98	/* at least 2% lower rms */
+static void dayplan_fit_de(int m) {
+	int was = dayplan.use_de;
+
+	dayplan.de_quarters = m;
+	dayplan.use_de = 0;
+	dayplan.hold_nl = dayplan.hold_de = NAN;
+	memset(&dayplan.fit_de, 0, sizeof(dayplan.fit_de));
+	if (!dayplan.fit.n || m < 7*96) {
+		if (was) VERBOSE("day planner: too few quarters with the German weather (%d), "
+				"the Dutch share alone", m);
+		return;
+	}
+	dayplan.hold_nl = dp_fit_holdout(dayplan_d1, 1, dayplan_db, dayplan_ds, dayplan_dh,
+			m, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
+	dayplan.hold_de = dp_fit_holdout(dayplan_dx, 3, dayplan_db, dayplan_ds, dayplan_dh,
+			m, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
+	if (!(dayplan.hold_de < DAYPLAN_DE_BETTER*dayplan.hold_nl) ||
+			dp_fit_pricesk(dayplan_dx, 3, dayplan_db, dayplan_ds, dayplan_dh, m, 7*96,
+				&dayplan.fit_de)) {
+		if (was) VERBOSE("day planner: the German weather doesn't "
+				"help (holdout rms %.4f with, %.4f without), the Dutch share alone",
+				dayplan.hold_de, dayplan.hold_nl);
+		memset(&dayplan.fit_de, 0, sizeof(dayplan.fit_de));
+		return;
+	}
+	dayplan.use_de = 1;
+	VERBOSE("day planner: with the German weather (%d quarters): %.4f per share, %.4f per "
+			"wind index, %.4f per solar index EUR/kWh; holdout rms %.4f, without %.4f",
+			m, dayplan.fit_de.slopes[0], dayplan.fit_de.slopes[1], dayplan.fit_de.slopes[2],
+			dayplan.hold_de, dayplan.hold_nl);
+}
 
 /* fit the prices on the share of the last days (every hour, and when
  * ned_fetch.py stored something new), and the
@@ -5358,11 +5456,13 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
 	};
-	MYSQL_BIND result[4] = {
+	MYSQL_BIND result[6] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.buy, .is_null = &r.buy_null },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.sell, .is_null = &r.sell_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.share, .is_null = &r.share_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.dew, .is_null = &r.dew_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.des, .is_null = &r.des_null },
 	};
 	int old_n = dayplan.ned_n;
 	long long old_last = old_n ? dayplan.ned_start[old_n - 1] : 0;
@@ -5380,10 +5480,12 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 	if (!dayplan.fit_fetched || now - dayplan.fit_fetched >= DAYPLAN_FIT_REFRESH) {
 		dayplan.fit_fetched = now;
 		if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
-					"CAST(sell AS SIGNED), n.share FROM v_electricity_price JOIN "
-					"(SELECT ned_start, " DAYPLAN_SHARE " AS share FROM ned "
+					"CAST(sell AS SIGNED), n.share, n.dew, n.des FROM v_electricity_price JOIN "
+					"(SELECT ned_start, " DAYPLAN_SHARE " AS share, "
+					"MAX(IF(ned_type = 201, ned_volume, NULL)) AS dew, "
+					"MAX(IF(ned_type = 202, ned_volume, NULL)) AS des FROM ned "
 					"WHERE ned_classification = 2 AND ned_start >= ? GROUP BY ned_start "
-					"HAVING COUNT(*) = 4) AS n ON n.ned_start = epex_start "
+					DAYPLAN_NL4 ") AS n ON n.ned_start = epex_start "
 					"WHERE epex_start >= ? ORDER BY epex_start", param, dayplan_fit_row, &r)) {
 			if (!dayplan.warned_ned) WARNING("day planner: unable to read the table ned "
 					"(see ned.sql, ned_fetch.py), no prices after the known ones");
@@ -5402,6 +5504,7 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 					"per share of wind and solar in the load, rms %.4f EUR/kWh",
 					r.n, dayplan.fit.slope, dayplan.fit.rms);
 		}
+		dayplan_fit_de(r.m);
 		// the status page: the data, the coming days (with the new fit)
 		ned_status(d, q);
 	}
@@ -5411,9 +5514,9 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 	param[0].buffer = &until;
 	param[1].buffer = &end;
 	dayplan.ned_n = 0;
-	if (do_mysql_query_rows(d, result, "SELECT ned_start, NULL, NULL, " DAYPLAN_SHARE " "
-				"FROM ned WHERE ned_classification = 1 AND ned_start >= ? AND ned_start < ? "
-				"GROUP BY ned_start HAVING COUNT(*) = 4 ORDER BY ned_start", param,
+	if (do_mysql_query_rows(d, result, "SELECT ned_start, NULL, NULL, " DAYPLAN_SHARE ", "
+				DAYPLAN_DE " FROM ned WHERE ned_classification = 1 AND ned_start >= ? "
+				"AND ned_start < ? GROUP BY ned_start " DAYPLAN_NL4 " ORDER BY ned_start", param,
 				dayplan_ned_row, &r)) {
 		dayplan.ned_n = 0;
 		return old_n != 0;
@@ -5693,10 +5796,14 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 					"min", round(10000*pmin)/10000, "min_at", (json_int_t)pmin_at,
 					"max", round(10000*pmax)/10000, "max_at", (json_int_t)pmax_at));
 	}
-	if (dayplan.fit.n) json_object_set_new(j, "price_fit", json_pack("{s: i, s: f, s: f, s: f}",
+	if (dayplan.fit.n) {
+		json_t *pf = json_pack("{s: i, s: f, s: f, s: f}",
 				"quarters", dayplan.fit.n, "slope", round(10000*dayplan.fit.slope)/10000,
 				"rms", round(10000*dayplan.fit.rms)/10000,
-				"spread", round(10000*dayplan.fit.spread)/10000));
+				"spread", round(10000*dayplan.fit.spread)/10000);
+		json_object_set_new(pf, "de", dayplan_de_json());
+		json_object_set_new(j, "price_fit", pf);
+	}
 	if (c->dayplan_heat_pump) {
 		const char *h = dayplan_heat_name(dayplan.cmd_heat);
 		json_object_set_new(j, "heat", h ? json_string(h) : json_null());
@@ -5761,7 +5868,8 @@ static void dayplan_manage(data_t *d) {
 		long long s = q + (long long)total*DAYPLAN_QUARTER;
 		if (dayplan.ned_start[i] < s) continue;
 		if (dayplan.ned_start[i] > s) break;
-		dayplan.q[total].buy = dp_fit_buy(&dayplan.fit, s/3600%24, dayplan.ned_share[i]);
+		dayplan.q[total].buy = dayplan_predict(s/3600%24, dayplan.ned_share[i],
+				dayplan.ned_de[i][0], dayplan.ned_de[i][1]);
 		dayplan.q[total].sell = dayplan.q[total].buy - dayplan.fit.spread;
 		total++;
 	}
