@@ -66,9 +66,13 @@ tr:last-child td { border-bottom: 0; }
 .tablecard { padding: 4px 6px; overflow-x: auto; }
 .muted { color: var(--muted); }
 .mono { font-family: var(--mono); font-size: 12px; }
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; font-size: 13px; }
 .kv .k { color: var(--muted); }
-.kv .v { font-variant-numeric: tabular-nums; word-break: break-word; }
+.kv .v { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; min-width: 0; }
+.kv .v .pill { white-space: normal; }
+.nw { white-space: nowrap; }
+@media (min-width: 680px) { .grid .card.wide { grid-column: span 2; } }
+.small { font-size: 12px; }
 details { margin-top: 8px; }
 details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 details .kv { margin-top: 6px; }
@@ -187,7 +191,7 @@ function esc(v) {
 function num(v, unit, digits) {
 	if (v === null || v === undefined) return '<span class="muted">–</span>';
 	if (typeof v === "number") v = v.toFixed(digits === undefined ? 1 : digits);
-	return esc(v) + (unit ? '<span class="muted"> ' + unit + '</span>' : "");
+	return unit ? '<span class="nw">' + esc(v) + '<span class="muted"> ' + unit + '</span></span>' : esc(v);
 }
 
 function ago(s) {
@@ -641,7 +645,7 @@ function renderSolar() {
 	}
 	const dp = S.day_planner;
 	if (dp) {
-		html += '<div class="card"><h3>Day planner ' + pill(dp.mode, dp.mode === "on" ? "on" : "warn") +
+		html += '<div class="card wide"><h3>Day planner ' + pill(dp.mode, dp.mode === "on" ? "on" : "warn") +
 			(dp.command ? " " + pill(dp.command, "on") : "") + '</h3>';
 		if (!dp.command) html += '<p class="muted">no plan yet (prices, state of charge)</p>';
 		else {
@@ -651,13 +655,15 @@ function renderSolar() {
 				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)" +
 					(dp.predicted_until ? ", predicted until " + t(dp.predicted_until) : "")],
 				["expected saving", H((dp.expected_saving === undefined ? "–" : "<b>" + num(dp.expected_saving, "€", 2) + "</b>") +
-					' <span class="muted">= grid ' + num(dp.cost_without, "€", 2) + " without battery − " +
-					num(dp.expected_cost, "€", 2) + " with it − " + (dp.battery_kwh >= 0 ? num(dp.battery_kwh, "kWh", 1) +
-					" out of the battery" : num(-dp.battery_kwh, "kWh", 1) + " into the battery (counts +)") +
-					" × " + num(dp.battery_price, "€/kWh", 3) + " (" + esc(dp.battery_price_source || "") + ")</span>" +
-					(dp.forecast_unknown ? " " + ('<span title="no net load measured in the same quarter of the last days: 0 kWh assumed">' +
-						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast" +
-						(dp.forecast_unknown_first ? " (from " + dayTime(dp.forecast_unknown_first) + ")" : ""), "warn") + '</span>') : ""))],
+					'<div class="muted small">grid without battery ' + num(dp.cost_without, "€", 2) +
+					"<br>− grid with it " + num(dp.expected_cost, "€", 2) +
+					"<br>− " + (dp.battery_kwh >= 0 ? num(dp.battery_kwh, "kWh", 1) + " out of the battery" :
+						num(-dp.battery_kwh, "kWh", 1) + " into the battery (counts +)") +
+					" × " + num(dp.battery_price, "€/kWh", 3) + " (" + esc(dp.battery_price_source || "") + ")</div>" +
+					(dp.forecast_unknown ? '<span title="no net load measured in the same quarter of the last days: 0 kWh assumed' +
+						(dp.forecast_unknown_first ? ", from " + esc(dayTime(dp.forecast_unknown_first)) : "") + '">' +
+						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast", "warn") +
+						'</span>' : ""))],
 				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.price_fit ? [["prices after that (NED)",
 					H(num(dp.price_fit.slope, "€/kWh", 3) + " per share of wind and solar in the load, rms " +
 					num(dp.price_fit.rms, "€/kWh", 3) + " (" + dp.price_fit.quarters + " quarters)")]] : []).concat("heat" in dp ? [["heating (airco rooms)",
