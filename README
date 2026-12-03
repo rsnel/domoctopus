@@ -163,10 +163,25 @@ kWh/m3), dashed; the electricity prices set the time axis, the gas line
 is cut off there or stops where its prices end. /prices.json is that
 data, cached for 5 minutes.
 
+The gas price per gas day comes into the table egsi with egsi_fetch.php
+(cron, every 6 minutes from 18:00 until midnight) from two sources:
+EnergyZero (the 'base' series) and Frank Energie (GraphQL marketPrices,
+no authentication). Every price of every source is kept in gas_quote
+(gas_quote.sql) with when the source first had it; egsi gets the best
+one that is there (manual, energyzero, frank), a better source with
+another price later replaces it, and sources that differ by more than
+0.005 EUR/m3 give a warning (mailed by cron). egsi_fetch.php --report
+[DAYS] shows per source how many hours before the gas day it had the
+price and how often it differed. When both are late: egsi_fetch.php -i
+asks for the EGSI of EEX (EUR/MWh, https://www.eex.com/en/market-data/
+natural-gas/indices), shows what the sources say, and stores it as
+"manual" (it wins). tools/test_egsi_fetch.sh tests it on SQLite.
+
 Below it "Price of heat": a kWh of heat from the gas boiler (gas price /
 boiler_efficiency, 0.94: the seasonal efficiency of the Nefit TrendLine
-II, upper calorific value) and from the aircos (buy price / COP), from
-0:00 until one of the two prices is not known. The COP comes from cop.c
+II, upper calorific value) and from the aircos (buy price / COP), on the
+same time axis as the electricity price (a line stops where its price is
+not known). The COP comes from cop.c
 (a port of daikin_5mxm90n_cop.py, test_cop checks it against the Python
 values): the units that heat now (FTXP20/FTXP25 per airco: "indoor"), at
 50% of their output, at the median of heat_price.outdoor_temperature now;
