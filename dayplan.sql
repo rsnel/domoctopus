@@ -60,3 +60,36 @@ SELECT dayplan_start, FROM_UNIXTIME(dayplan_start) AS quarter, dayplan_command,
 	dayplan_eprice/dayplan_cop AS hp_heat_price, dayplan_gas_heat,
 	netload_kwh, netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh
 FROM dayplan LEFT JOIN netload ON netload_start = dayplan_start;
+
+-- the energy table of the status page (/energy.json), per quarter: kWh and
+-- EUR with the prices of the quarter (price_views.sql; EUR/kWh)
+--   usage: what the house used, solar + grid in - grid out + battery out - in
+--   loss: of the battery, in - out - what it holds more than a quarter before
+--   solar_eur: the solar energy at the sell price (what it is worth)
+--   grid_eur: the money with the grid, out x sell - in x buy
+--   battery_eur: out x what it replaced (buy when importing, else sell)
+--     - in x what it cost (sell when exporting: a surplus, else buy)
+--   savings_eur: our own energy used (usage - grid in) x (buy - sell): it
+--     could have been sold, so using it saves the difference only (with
+--     saldering, sell = buy, nothing)
+--   benefit_eur: usage x buy + grid_eur, what solar and battery together
+--     saved compared with buying everything
+CREATE OR REPLACE VIEW v_energy_quarter AS
+SELECT netload_start AS start,
+	netload_pv AS pv, netload_grid_in AS grid_in, netload_grid_out AS grid_out,
+	netload_bat_in AS bat_in, netload_bat_out AS bat_out,
+	netload_pv + netload_grid_in - netload_grid_out + netload_bat_out - netload_bat_in AS e_usage,
+	IF(LAG(netload_start) OVER (ORDER BY netload_start) = netload_start - 900,
+		netload_bat_in - netload_bat_out
+		- (netload_stored - LAG(netload_stored) OVER (ORDER BY netload_start)), NULL) AS loss,
+	buy/100000 AS buy, sell/100000 AS sell,
+	netload_pv*sell/100000 AS solar_eur,
+	(netload_grid_out*sell - netload_grid_in*buy)/100000 AS grid_eur,
+	(netload_bat_out*IF(netload_grid_in > 0, buy, sell)
+		- netload_bat_in*IF(netload_grid_out > 0, sell, buy))/100000 AS battery_eur,
+	(netload_pv - netload_grid_out + netload_bat_out - netload_bat_in)*(buy - sell)/100000 AS savings_eur,
+	((netload_pv + netload_grid_in - netload_grid_out + netload_bat_out - netload_bat_in)*buy
+		+ netload_grid_out*sell - netload_grid_in*buy)/100000 AS benefit_eur
+FROM netload
+LEFT JOIN v_electricity_price ON epex_start = netload_start
+WHERE netload_grid_in IS NOT NULL;

@@ -10086,6 +10086,73 @@ static json_t *heat_json(data_t *d) {
 			"load", HEAT_LOAD);
 }
 
+/* the energy table: kWh and EUR per quarter (today), hour (48 h), day (31),
+ * month (24) and year, from the view v_energy_quarter (dayplan.sql) */
+#define ENERGY_COLS	13
+static const char *energy_cols[ENERGY_COLS] = { "pv", "bat_in", "loss", "bat_out", "grid_in",
+	"grid_out", "usage", "solar_eur", "grid_eur", "battery_eur", "savings_eur", "benefit_eur", "priced" };
+
+typedef struct energy_row_s {
+	long long start, quarters;
+	double v[ENERGY_COLS];
+	my_bool null[ENERGY_COLS];
+	json_t *rows;
+} energy_row_t;
+
+static void energy_row(void *priv) {
+	energy_row_t *r = priv;
+	json_t *o = json_pack("{s: I, s: I}", "start", (json_int_t)r->start, "quarters", (json_int_t)r->quarters);
+
+	for (int k = 0; k < ENERGY_COLS; k++)
+		json_object_set_new(o, energy_cols[k], r->null[k] ? json_null() :
+				json_real(round(1000*r->v[k])/1000));
+	json_array_append_new(r->rows, o);
+}
+
+static json_t *energy_json(data_t *d) {
+	static const struct { const char *name, *group; long long back; } per[] = {
+		{ "quarter", "start", 0 },
+		{ "hour", "FLOOR(start/3600)", 2*86400LL },
+		{ "day", "DATE(FROM_UNIXTIME(start))", 31*86400LL },
+		{ "month", "DATE_FORMAT(FROM_UNIXTIME(start), '%Y-%m')", 731*86400LL },
+		{ "year", "YEAR(FROM_UNIXTIME(start))", 50*366*86400LL },
+	};
+	json_t *j = json_object();
+	time_t now = time(NULL);
+	struct tm tm;
+
+	localtime_r(&now, &tm);
+	tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+	long long today = mktime(&tm);
+	for (size_t i = 0; i < sizeof(per)/sizeof(per[0]); i++) {
+		char q[1200];
+		long long from = per[i].back ? today - per[i].back : today;
+		energy_row_t r = { .rows = json_array() };
+		MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+		MYSQL_BIND result[2 + ENERGY_COLS];
+		memset(result, 0, sizeof(result));
+		result[0] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start };
+		result[1] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.quarters };
+		for (int k = 0; k < ENERGY_COLS; k++)
+			result[2 + k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.v[k],
+				.is_null = &r.null[k] };
+		snprintf(q, sizeof(q), "SELECT MIN(start), COUNT(*), SUM(pv), SUM(bat_in), SUM(loss), "
+				"SUM(bat_out), SUM(grid_in), SUM(grid_out), SUM(e_usage), SUM(solar_eur), "
+				"SUM(grid_eur), SUM(battery_eur), SUM(savings_eur), SUM(benefit_eur), "
+				"SUM(buy IS NOT NULL) FROM v_energy_quarter WHERE start >= ? GROUP BY %s "
+				"ORDER BY 1", per[i].group);
+		if (do_mysql_query_rows(d, result, q, param, energy_row, &r)) {
+			json_decref(r.rows);
+			json_decref(j);
+			return NULL;
+		}
+		json_object_set_new(j, per[i].name, r.rows);
+	}
+	json_object_set_new(j, "now", json_integer(now));
+	return j;
+}
+
 static void http_handler(const char *path, http_response_t *r, void *priv) {
 	data_t *d = priv;
 
@@ -10110,6 +10177,20 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		if (!text) {
 			r->status = 500;
 			r->body = "unable to make prices.json\n";
+			return;
+		}
+		r->status = 200;
+		r->type = "application/json";
+		r->body = r->to_free = text;
+		r->len = strlen(text);
+	} else if (!strcmp(path, "/energy.json")) {
+		json_t *e = energy_json(d);
+		char *text = e ? json_dumps(e, JSON_COMPACT|JSON_REAL_PRECISION(10)) : NULL;
+
+		json_decref(e);
+		if (!text) {
+			r->status = 500;
+			r->body = "unable to read the energy table (v_energy_quarter, dayplan.sql)\n";
 			return;
 		}
 		r->status = 200;
