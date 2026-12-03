@@ -103,6 +103,17 @@ a.ext { color: var(--accent); }
 .chart .past { fill: var(--muted); opacity: .07; }
 .chart .cross { stroke: var(--muted); stroke-width: 1; }
 .chart .dot { stroke: var(--card); stroke-width: 2; }
+/* the planned actions above the plot: what buys is the buy colour, what
+ * sells the sell colour, holding is grey; the labels carry the meaning */
+.chart .act { stroke: var(--card); stroke-width: 2; }
+.chart .act.a-charge { fill: var(--buy); }
+.chart .act.a-discharge { fill: var(--sell); }
+.chart .act.a-hold { fill: var(--line); }
+.chart .act.a-heatpump { fill: var(--buy); }
+.chart .act.a-gas { fill: var(--gas); }
+.chart .act.predicted { opacity: .45; }
+.chart .actlabel { font-size: 10px; fill: #fff; font-weight: 600; pointer-events: none; }
+.chart .actlabel.a-hold { fill: var(--fg); }
 .legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; align-items: center; flex-wrap: wrap; }
 .legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 .tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line);
@@ -638,8 +649,11 @@ function renderSolar() {
 					num(dp.kwh_max, "kWh", 1) + " above the reserve (" + num(dp.soc, "%", 1) + ")")],
 				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)" +
 					(dp.predicted_until ? ", predicted until " + t(dp.predicted_until) : "")],
-				["expected", H(num(dp.expected_cost, "€", 2) + " against " + num(dp.cost_without, "€", 2) +
-					" without battery, " + num(dp.kwh_out, "kWh", 0) + " out" +
+				["expected saving", H((dp.expected_saving === undefined ? "–" : "<b>" + num(dp.expected_saving, "€", 2) + "</b>") +
+					' <span class="muted">= grid ' + num(dp.cost_without, "€", 2) + " without battery − " +
+					num(dp.expected_cost, "€", 2) + " with it − " + (dp.battery_kwh >= 0 ? num(dp.battery_kwh, "kWh", 1) +
+					" out of the battery" : num(-dp.battery_kwh, "kWh", 1) + " into the battery (counts +)") +
+					" × " + num(dp.battery_price, "€/kWh", 3) + " (" + esc(dp.battery_price_source || "") + ")</span>" +
 					(dp.forecast_unknown ? " " + H('<span title="no net load measured in the same quarter of the last days: 0 kWh assumed">' +
 						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast" +
 						(dp.forecast_unknown_first ? " (from " + dayTime(dp.forecast_unknown_first) + ")" : ""), "warn") + '</span>') : ""))],
@@ -753,6 +767,10 @@ async function refresh() {
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
 		renderBoiler(); renderSensors(); renderAircos(); renderMangrid(); renderCluster(); renderSolar();
 		restoreDetails(open);
+		// the price charts show the plan: again when it changed
+		const plan = JSON.stringify(S.day_planner && [S.day_planner.runs, S.day_planner.mode]);
+		if (P && plan !== lastPlan) renderPrices();
+		lastPlan = plan;
 		$("meta").textContent = "updated " + hhmmss(S.time) +
 			" · running " + duration(S.uptime);
 		$("err").style.display = "none";
@@ -764,7 +782,7 @@ async function refresh() {
 
 // electricity prices: buy and sell per quarter (millicent/kWh) from the
 // start of today until the last known one, as step lines; ct/kWh shown
-let P = null, priceTimer = null;
+let P = null, priceTimer = null, lastPlan = null;
 
 function ct(m) { return m === null || m === undefined ? "–" : (m/1000).toFixed(2); }
 // always 24 hours, whatever the locale of the browser: formatted by hand
@@ -795,7 +813,8 @@ function stepChart(o) {
 	lo = Math.floor(lo/step)*step; hi = Math.ceil(hi/step)*step;
 
 	const box = o.el, t0 = o.t0, t1 = o.t1, now = o.now;
-	const W = Math.max(box.clientWidth - 28, 320), H = 260, ml = 44, mr = 46, mt = 18, mb = 34;
+	const strip = o.strip && o.strip.items.length ? o.strip : null;
+	const W = Math.max(box.clientWidth - 28, 320), H = strip ? 278 : 260, ml = 44, mr = 46, mt = strip ? 36 : 18, mb = 34;
 	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
 	const y = v => mt + (hi - v)/(hi - lo)*(H - mt - mb);
 
@@ -808,7 +827,7 @@ function stepChart(o) {
 	svg += '</g><g class="axis">';
 	for (let v = lo; v <= hi + step/2; v += step)
 		svg += '<text x="' + (ml - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (+v.toFixed(2)) + '</text>';
-	svg += '<text x="' + ml + '" y="10" text-anchor="start">ct/kWh</text>';
+	svg += '<text x="' + (strip ? 2 : ml) + '" y="10" text-anchor="start">ct/kWh</text>';
 	// x: every 3 hours, midnight with the date
 	for (let t = t0; t <= t1; t += 3600) {
 		const d = new Date(t*1000);
@@ -844,11 +863,24 @@ function stepChart(o) {
 			if (Math.abs(labels[i].x - labels[j].x) < 30 && labels[i].y - labels[j].y < 14) labels[i].y = labels[j].y + 14;
 	for (const l of labels) svg += '<text class="label" x="' + l.x + '" y="' + (l.y + 4) + '">' + esc(l.text) + '</text>';
 
+	// the planned actions, a strip above the plot, a label where it fits
+	if (strip) {
+		svg += '<g>';
+		for (const a of strip.items) {
+			const xa = Math.max(x(a.start), ml), xb = Math.min(x(a.end), W - mr);
+			if (xb <= xa) continue;
+			svg += '<rect class="act a-' + a.cls + (a.predicted ? ' predicted' : '') + '" x="' + xa + '" y="16" width="' +
+				(xb - xa) + '" height="14" rx="2"><title>' + esc(a.title) + '</title></rect>';
+			if (xb - xa > 6*a.label.length + 6)
+				svg += '<text class="actlabel a-' + a.cls + '" x="' + (xa + 3) + '" y="26">' + esc(a.label) + '</text>';
+		}
+		svg += '</g>';
+	}
 	// now
 	if (now >= t0 && now <= t1) {
 		const nx = x(now);
 		svg += '<g class="now"><line x1="' + nx + '" x2="' + nx + '" y1="' + (mt - 6) + '" y2="' + (H - mb) + '"/>' +
-			'<text x="' + nx + '" y="' + (mt - 8) + '" text-anchor="middle">now ' + hhmm(now) + '</text></g>';
+			'<text x="' + nx + '" y="' + (strip ? 11 : mt - 8) + '" text-anchor="middle">now ' + hhmm(now) + '</text></g>';
 		for (const s of o.series) if (at(s, now) !== null)
 			svg += '<circle class="dot" cx="' + nx + '" cy="' + y(at(s, now)/1000) + '" r="4.5" fill="var(--' + s.color + ')"/>';
 	}
@@ -858,7 +890,9 @@ function stepChart(o) {
 
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	const head = '<div class="legend">' + o.series.map(s => '<span>' + sw(s.color) + esc(s.name) + '</span>').join("") +
+		(strip ? '<span>' + strip.legend + '</span>' : '') +
 		'<span class="muted">' + o.legend + '</span></div>';
+	const stripAt = t => strip ? strip.items.find(a => a.start <= t && t < a.end) : null;
 	const cur = o.rows.filter(r => r.start <= now).pop();
 	const table = '<details><summary>table (' + o.rows.length + ' rows)</summary><table><tr><th>from</th>' +
 		o.series.map(s => '<th class="num">' + esc(s.name) + ' ct/kWh</th>').join("") + '</tr>' +
@@ -877,7 +911,8 @@ function stepChart(o) {
 		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
 		tip.innerHTML = '<b>' + quarter(r.start, r.end) + '</b>' +
 			o.series.map(s => '<br>' + sw(s.color) + esc(s.name) + ' ' + ct(at(s, r.start))).join("") +
-			' <span class="muted">ct/kWh</span>';
+			' <span class="muted">ct/kWh</span>' +
+			(stripAt(t) ? '<br>' + esc(stripAt(t).title) : '');
 		tip.style.display = "block";
 		const px = (e.clientX - pt.left);
 		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
@@ -922,8 +957,9 @@ function renderPrices() {
 	const gasNow = gas.segs.find(g => g.start <= now && now < g.end);
 	const v = (s, t) => { const g = s.segs.find(g => g.start <= t && t < g.end); return g ? g.v : null; };
 
-	stepChart({ el: box, t0: t0, t1: t1, now: now, rows: quarters,
-		aria: "electricity price per quarter, buy and sell, and gas price per kWh",
+	const strips = planStrips();
+	stepChart({ el: box, t0: t0, t1: t1, now: now, rows: quarters, strip: strips.battery,
+		aria: "electricity price per quarter, buy and sell, and gas price per kWh, the planned battery actions above it",
 		series: [ gas, sell, buy ],
 		legend: 'now: buy <b>' + ct(v(buy, now)) + '</b>, sell <b>' + ct(v(sell, now)) + '</b>, gas <b>' +
 			ct(gasNow ? gasNow.v : null) + '</b> ct/kWh (gas: ' + kwh + ' kWh/m³) · incl. tax and btw · last known: electricity ' +
@@ -946,7 +982,7 @@ function renderPrices() {
 	const heatAirco = { name: "airco", cls: "buy", color: "buy", label: "airco",
 		segs: buy.segs.map(g => ({ start: g.start, end: g.end, v: g.v === null ? null : g.v/h.cop })) };
 	const a = v(heatAirco, now), b = v(heatGas, now);
-	stepChart({ el: hbox, t0: t0, t1: t1, now: now, rows: quarters,
+	stepChart({ el: hbox, t0: t0, t1: t1, now: now, rows: quarters, strip: strips.heat,
 		aria: "price of a kWh of heat: gas boiler and airco",
 		series: [ heatGas, heatAirco ],
 		legend: 'now: boiler <b>' + ct(b) + '</b>, airco <b>' + ct(a) + '</b> ct/kWh heat' +
@@ -954,6 +990,40 @@ function renderPrices() {
 			' · boiler ' + (100*h.gas_efficiency).toFixed(0) + '% (upper calorific value), airco COP ' + h.cop.toFixed(2) +
 			' (' + (units ? units + ' unit' + (units > 1 ? 's' : '') + ' heating' : 'one unit') + ' at ' + (100*h.load).toFixed(0) +
 			'%, outside ' + h.t_out.toFixed(1) + ' °C now, for the whole chart)' });
+}
+
+/* the plan of the day planner as strips: the battery command and the
+ * heating (the runs of S.day_planner, until the end of the plan) */
+const ACT = { CHARGE: ["charge", "charge"], DISCHARGE: ["discharge", "discharge"], ZERO: ["zero", "hold"],
+	NODISC: ["no dis", "hold"], NOCHRG: ["no chg", "hold"], IDLE: ["idle", "hold"] };
+function planStrips() {
+	const dp = S && S.day_planner;
+	if (!dp || !dp.runs || !dp.runs.length) return { battery: null, heat: null };
+	const end = dp.predicted_until || dp.until;
+	const runs = dp.runs.map((r, i) => ({ ...r, end: i + 1 < dp.runs.length ? dp.runs[i+1].start : end }));
+	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
+	// runs split at a change of the command or the heating: merge for each strip
+	const merge = (key, f) => {
+		const out = [];
+		for (const r of runs) {
+			const k = r[key] + "/" + r.predicted, last = out[out.length - 1];
+			if (last && last.key === k && last.end === r.start) last.end = r.end;
+			else out.push({ key: k, start: r.start, end: r.end, predicted: r.predicted, ...f(r) });
+		}
+		return out;
+	};
+	const pred = r => r.predicted ? " (estimated prices)" : "";
+	const battery = { items: merge("command", r => {
+			const a = ACT[r.command] || [r.command, "hold"];
+			return { label: a[0], cls: a[1], title: "battery: " + r.command + " planned" + pred(r) };
+		}), legend: 'battery plan: ' + sw("buy") + 'charge ' + sw("sell") + 'discharge ' + sw("line") + 'hold' +
+			(dp.mode === "on" ? '' : ' <span class="muted">(dry run)</span>') };
+	const heat = dp.heat === undefined ? null : { items: merge("heat", r => r.heat === null ?
+			{ label: "?", cls: "hold", title: "heating: unknown" } :
+			{ label: r.heat === "heat_pump" ? "heat pump" : "gas", cls: r.heat === "heat_pump" ? "heatpump" : "gas",
+			  title: "heating (airco rooms): " + (r.heat === "heat_pump" ? "heat pump" : "gas") + pred(r) }),
+		legend: 'heating: ' + sw("buy") + 'heat pump ' + sw("gas") + 'gas' };
+	return { battery, heat };
 }
 
 async function refreshPrices() {

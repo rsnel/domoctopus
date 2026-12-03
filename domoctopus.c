@@ -681,6 +681,7 @@ typedef struct data_s {
 	double soc_est_when;		/* monotonic, 0: none */
 	double soc_e_kwh;		/* DC kWh above the reserve (at rest), for the day planner */
 	double soc_emax_kwh;		/* DC kWh between the reserve and full, 0: unknown */
+	double soc_cost_price;		/* EUR per extractable kWh AC, NAN: unknown */
 	/* day_planner: the last plan as JSON (mangrid writes, http reads) */
 	char *dayplan_json;
 	char *airco_json;		/* the modes of the aircos, the same */
@@ -2373,6 +2374,7 @@ void on_modbus_command(data_t *d, const struct mosquitto_message *msg, void *pri
 #define SMA_ALL (SMA_PV|SMA_BAT)
 
 data_t data = {
+	.soc_cost_price = NAN,
 	.a = {
 		.fds[0] = {
 			.events = POLLIN
@@ -5378,7 +5380,11 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	int last_heat = -2, last_predicted = -1;
 	long long unknown_first = 0;	/* the first quarter without a forecast */
 	char *text;
+	double e0 = e, cost_price;
 
+	pthread_mutex_lock(&d->solar_mutex);
+	cost_price = d->soc_cost_price;
+	pthread_mutex_unlock(&d->solar_mutex);
 	dayplan_params(d, emax, &p);
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
@@ -5425,6 +5431,18 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"quarters", known,
 			"forecast_unknown", unknown,
 			"runs", runs);
+	// the energy the battery gives (+) or gets (-) in the plan, AC, at the
+	// cost price of what is in it (without one: what is left is worth at
+	// the end of the plan); the saving: without - with - that
+	{
+		double used = (e0 - e)*p.eta, price = isfinite(cost_price) ? cost_price :
+			dp_term_price(dayplan.q, dayplan.plan.n, p.eta)/p.eta;
+		json_object_set_new(j, "battery_kwh", json_real(round(10*used)/10));
+		json_object_set_new(j, "battery_price", json_real(round(10000*price)/10000));
+		json_object_set_new(j, "battery_price_source", json_string(isfinite(cost_price) ?
+					"cost price" : "median buy price"));
+		json_object_set_new(j, "expected_saving", json_real(round(100*(without - with - used*price))/100));
+	}
 	json_object_set_new(j, "forecast_unknown_first", unknown ? json_integer(unknown_first) : json_null());
 	json_object_set_new(j, "predicted_until", dayplan.predicted ? json_integer(dayplan.plan_end) : json_null());
 	if (dayplan.fit.n) json_object_set_new(j, "price_fit", json_pack("{s: i, s: f, s: f, s: f}",
@@ -6650,6 +6668,7 @@ static void soc_tick(data_t *d) {
 	pthread_mutex_lock(&d->solar_mutex);
 	free(d->soc_json);
 	d->soc_json = text;
+	d->soc_cost_price = price;
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
