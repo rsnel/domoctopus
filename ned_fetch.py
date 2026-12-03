@@ -3,7 +3,7 @@
 # Dashboard (ned.nl): wind on land, wind at sea, solar and the total load
 # of the Netherlands, per quarter, for the day planner of domoctopus
 #
-# Copyright (C) 2026  Rik Snel <rik@snel.it>
+# Copyright (C) 2026  Rik Snel
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -48,6 +48,10 @@ GRANULARITY = 4		# 15 minutes
 TIMEZONE = 1		# CET (as the example of NED; the times come in UTC)
 FORECAST = 1		# classification
 CURRENT = 2
+# Cloudflare in front of the API refuses the default of urllib
+# (Python-urllib/3.x: error 1010, "the browser's signature"); a neutral
+# name of the program, or $NED_USER_AGENT
+USER_AGENT = os.environ.get("NED_USER_AGENT", "ned_fetch/1.2 (domoctopus)")
 ACTIVITY = 1		# providing
 PER_PAGE = 200
 
@@ -61,6 +65,7 @@ def get(path, key, opener=None, tries=5):
 	req = urllib.request.Request(url, headers={
 		"Accept": "application/ld+json",
 		"X-AUTH-TOKEN": key,
+		"User-Agent": USER_AGENT,
 	})
 	for attempt in range(tries):
 		try:
@@ -72,7 +77,8 @@ def get(path, key, opener=None, tries=5):
 				wait = int(e.headers.get("Retry-After", "0") or 0) if e.headers else 0
 				time.sleep(max(wait, 30*(attempt + 1)))
 				continue
-			hint = {401: " (the API key? ~/.ned.key or $NED_KEY)", 403: " (the API key, or refused)",
+			hint = {401: " (the API key? ~/.ned.key or $NED_KEY)",
+				403: " (the API key, or refused; Cloudflare error 1010: try another $NED_USER_AGENT)",
 				429: " (too many requests: 200 per 5 minutes)"}.get(e.code, "")
 			raise ApiError("HTTP %d%s for %s: %s" % (e.code, hint, url.split("?")[0], body.strip()))
 
