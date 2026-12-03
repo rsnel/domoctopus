@@ -9201,11 +9201,11 @@ void smajson_loop(curl_t *c, inverter_t *i, data_t *d, int *backoff) {
 	common_value_info_t cvi = {
 		.expiry_ms = 3000
 	};
-	value_info_t solar_energy = { .c = &cvi, .exponent = 0, .quantity = "solar energy", .unit = "kWh" };
-	value_info_t discharge_energy = { .c = &cvi, .exponent = 0, .quantity = "discharge energy", .unit = "kWh" };
+	value_info_t solar_energy = { .c = &cvi, .exponent = 3, .quantity = "solar energy", .unit = "kWh" };
+	value_info_t discharge_energy = { .c = &cvi, .exponent = 3, .quantity = "discharge energy", .unit = "kWh" };
 	value_info_t charge_in = { .c = &cvi, .exponent = 0, .quantity = "battery charge in", .unit = "Ah" };
 	value_info_t charge_out = { .c = &cvi, .exponent = 0, .quantity = "battery charge out", .unit = "Ah" };
-	value_info_t charge_energy = { .c = &cvi, .exponent = 0, .quantity = "charge energy", .unit = "kWh" };
+	value_info_t charge_energy = { .c = &cvi, .exponent = 3, .quantity = "charge energy", .unit = "kWh" };
 	value_info_t battery_voltage = { .c = &cvi, .exponent = 2, .quantity = "battery voltage", .unit = "V" };
 	value_info_t battery_rcv = { .c = &cvi, .exponent = 2, .quantity = "battery rcv", .unit = "V" };
 	value_info_t battery_current = { .c = &cvi, .exponent = 3, .quantity = "battery current", .unit = "A" };
@@ -9309,14 +9309,14 @@ start:
 		}
 
 		if (i->target&SMA_PV) {
-			store_value(d, &solar_energy, time_ms, 1000*i->total_energy_out);
+			store_value(d, &solar_energy, time_ms, lround(1000*i->total_energy_out));
 			store_value(d, &solar_power_l1, time_ms, i->l1.power);
 			store_value(d, &solar_power_l2, time_ms, i->l2.power);
 			store_value(d, &solar_power_l3, time_ms, i->l3.power);
 			store_value(d, &solar_power_total, time_ms, i->total_power);
 		} else if (i->target&SMA_BAT) {
-			store_value(d, &discharge_energy, time_ms, 1000*i->total_energy_out);
-			store_value(d, &charge_energy, time_ms, 1000*i->total_energy_in);
+			store_value(d, &discharge_energy, time_ms, lround(1000*i->total_energy_out));
+			store_value(d, &charge_energy, time_ms, lround(1000*i->total_energy_in));
 			store_value(d, &charge_in, time_ms, i->battery_chrg_in);
 			store_value(d, &charge_out, time_ms, i->battery_chrg_out);
 			store_value(d, &battery_rcv, time_ms, 100*i->battery_rcv);
