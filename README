@@ -425,6 +425,22 @@ about 63 GW is out now, the largest units with the date they come back,
 and per day the power out at noon. It is not (yet) in the price model:
 over the fit_days it hardly changes, so the fit can't learn its effect.
 
+Zonneplan prices
+----------------
+
+For a Zonneplan customer zonneplan_fetch.py fetches the prices of the
+contract itself, all-in as they are billed: electricity per quarter, gas
+per gas day, today and (from about 13:00-15:00) tomorrow. There are no
+public API docs; Zonneplan doesn't object to customers fetching their
+prices, and the script does what the app and the Home Assistant
+integration do. Log in once: zonneplan_fetch.py --login <e-mail address>;
+Zonneplan e-mails a 6 digit code, the script asks for it and keeps the
+tokens in ~/.zonneplan.json (chmod 600; it refreshes them itself). Then
+e.g. every hour from cron: zonneplan_fetch.py --sql | mariadb stroom, into
+the table zonneplan_price (zonneplan_price.sql). The view
+v_zonneplan_check puts our own buy price (v_electricity_price: epex plus
+the tables fee, tax, btw) next to Zonneplan's, to check those tables.
+
 Heat pump or gas (day_planner "heat_pump")
 ------------------------------------------
 
