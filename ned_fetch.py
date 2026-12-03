@@ -11,18 +11,16 @@
 # (at your option) any later version.
 #
 # The API (https://api.ned.nl/v1, an API key of an account on ned.nl in
-# the header X-AUTH-TOKEN) gives "utilizations": per type (1 wind on land,
-# 2 solar, 51 wind at sea as on ned.nl, 59 the total load), point (0 the
-# Netherlands), granularity (4: 15 minutes), time zone (1: UTC),
-# classification (forecast, current) and activity (1: providing) the
-# volume (kWh in the period) and the capacity (kW). Forecasts go 7 days
-# ahead: further than the day-ahead prices, so the planner can estimate
-# the prices after the end of the known ones (wind and solar against the
-# load push the price).
-#
-# The ids of the classifications are not the same in every version of
-# the manual (1 or 3 for forecast): --probe lists what the API says, and
-# by default the names are looked up (/v1/classifications).
+# the header X-AUTH-TOKEN; see https://ned.nl/nl/handleiding-api) gives
+# "utilizations": per type (1 Wind on land, 2 Solar, 51 WindOffshoreC
+# the wind at sea, 59 ElectricityLoad), point (0 the Netherlands),
+# granularity (4: 15 minutes), granularitytimezone (0 UTC, 1 CET; the
+# times are always returned in UTC), classification (1 forecast, 2
+# current) and activity (1 providing) the volume (kWh in the period) and
+# the capacity (kW). Forecasts go 7 days ahead: further than the
+# day-ahead prices, so the planner can estimate the prices after the end
+# of the known ones (wind and solar against the load push the price).
+# At most 200 requests per 5 minutes: on HTTP 429 it waits and tries again.
 #
 # usage: ned_fetch.py [--key-file F] [--days-back N] [--days-ahead N]
 #                     [--sql] [--probe] [--selftest]
@@ -38,6 +36,8 @@ import io
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -45,18 +45,36 @@ BASE = "https://api.ned.nl"
 TYPES = { 1: "wind", 2: "solar", 51: "wind_offshore", 59: "load" }
 POINT = 0		# the Netherlands
 GRANULARITY = 4		# 15 minutes
-TIMEZONE = 1		# UTC
+TIMEZONE = 1		# CET (as the example of NED; the times come in UTC)
+FORECAST = 1		# classification
+CURRENT = 2
 ACTIVITY = 1		# providing
 PER_PAGE = 200
 
-def get(path, key, opener=None):
-	"""one GET of the API, the answer as a dict (JSON-LD)"""
-	req = urllib.request.Request(BASE + path, headers={
+class ApiError(Exception):
+	pass
+
+def get(path, key, opener=None, tries=5):
+	"""one GET of the API, the answer as a dict (JSON-LD); waits and tries
+	again on HTTP 429 (too many requests) and 5xx"""
+	url = path if path.startswith("http") else BASE + path
+	req = urllib.request.Request(url, headers={
 		"Accept": "application/ld+json",
 		"X-AUTH-TOKEN": key,
 	})
-	with (opener or urllib.request.urlopen)(req, timeout=60) as f:
-		return json.load(f)
+	for attempt in range(tries):
+		try:
+			with (opener or urllib.request.urlopen)(req, timeout=60) as f:
+				return json.load(f)
+		except urllib.error.HTTPError as e:
+			body = e.read(300).decode("utf-8", "replace") if hasattr(e, "read") else ""
+			if (e.code == 429 or e.code >= 500) and attempt + 1 < tries:
+				wait = int(e.headers.get("Retry-After", "0") or 0) if e.headers else 0
+				time.sleep(max(wait, 30*(attempt + 1)))
+				continue
+			hint = {401: " (the API key? ~/.ned.key or $NED_KEY)", 403: " (the API key, or refused)",
+				429: " (too many requests: 200 per 5 minutes)"}.get(e.code, "")
+			raise ApiError("HTTP %d%s for %s: %s" % (e.code, hint, url.split("?")[0], body.strip()))
 
 def members(answer):
 	"""the records of an answer (hydra:member, or member, or a list)"""
@@ -129,24 +147,26 @@ def read_key(path):
 	with open(os.path.expanduser(path)) as f:
 		return f.read().strip()
 
-def fetch(key, days_back, days_ahead, opener=None, today=None):
+def fetch(key, days_back, days_ahead, opener=None, today=None, log=None):
 	"""measurements of the last days (to fit the prices on) and the
-	forecasts ahead, per type; in the rows classification 1 is forecast,
-	2 current (whatever ids the API uses)"""
-	cl = classifications(key, opener)
-	wanted = {}
-	for want in ("forecast", "current"):
-		ids = [i for n, i in cl.items() if want in n]
-		if not ids: raise RuntimeError("no classification '%s' in %s" % (want, sorted(cl)))
-		wanted[want] = ids[0]
+	forecasts ahead, per type; classification 1 forecast, 2 current; a
+	type that fails is reported and skipped (the others are still stored)"""
 	today = today or datetime.datetime.now(datetime.timezone.utc).date()
 	day = datetime.timedelta(days=1)
 	out = []
+	errors = []
 	for typ in TYPES:
-		for want, a, b in (("current", today - days_back*day, today + day),
-				("forecast", today - day, today + (days_ahead + 1)*day)):
-			recs = utilizations(key, typ, wanted[want], a.isoformat(), b.isoformat(), opener)
-			out += rows(recs, typ, 1 if want == "forecast" else 2)
+		for cl, a, b in ((CURRENT, today - days_back*day, today + day),
+				(FORECAST, today - day, today + (days_ahead + 1)*day)):
+			try:
+				recs = utilizations(key, typ, cl, a.isoformat(), b.isoformat(), opener)
+			except ApiError as e:
+				errors.append("%s %s: %s" % (TYPES[typ], "forecast" if cl == FORECAST else "current", e))
+				continue
+			out += rows(recs, typ, cl)
+			if log: log("%s %s: %d quarters" % (TYPES[typ], "forecast" if cl == FORECAST else "current", len(recs)))
+	for e in errors: print("ned_fetch: %s" % e, file=sys.stderr)
+	if errors and not out: raise ApiError("nothing fetched")
 	return out
 
 def sql(rows_, now):
@@ -170,6 +190,7 @@ def selftest():
 			self.asked = []
 		def __call__(self, req, timeout=None):
 			self.asked.append(req.full_url)
+			self.headers = req.headers
 			assert req.get_header("X-auth-token") == "k", "the key in the header"
 			path = req.full_url[len(BASE):]
 			for prefix, answer in self.pages:
@@ -179,11 +200,7 @@ def selftest():
 		return { "validfrom": t, "validto": t, "capacity": vol*4, "volume": vol,
 			"lastupdate": "2026-12-01T10:00:00+00:00" }
 	fake = Fake([
-		("/v1/classifications", { "hydra:member": [
-			{ "@id": "/v1/classifications/1", "name": "Backcast" },
-			{ "@id": "/v1/classifications/2", "name": "Current" },
-			{ "@id": "/v1/classifications/3", "name": "Forecast" } ] }),
-		("/v1/utilizations?point=0&type=1&granularity=4&granularitytimezone=1&classification=3",
+		("/v1/utilizations?point=0&type=1&granularity=4&granularitytimezone=1&classification=1",
 			{ "hydra:member": [ rec("2026-12-02T00:00:00+00:00", 1000.0) ],
 			  "hydra:view": { "hydra:next": "/v1/utilizationsP2" } }),
 		("/v1/utilizationsP2", { "hydra:member": [ rec("2026-12-02T00:15:00+00:00", 1100.0) ] }),
@@ -198,6 +215,33 @@ def selftest():
 	assert len([x for x in r if x[2] == 2]) == 4, "a current record per type"
 	s = sql(r, 1796130000)
 	assert s.startswith("REPLACE INTO ned") and "(1796169600, 1, 1, 4000.000, 1000.000," in s, s[:200]
+
+	# HTTP 429: wait and try again; 401: a clear error, the other types still come
+	class Flaky(Fake):
+		def __call__(self, req, timeout=None):
+			path = req.full_url[len(BASE):]
+			if "type=2&" in path and "classification=1" in path and not self.failed:
+				self.failed = 1
+				raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "1"}, io.BytesIO(b""))
+			if "type=59&" in path:
+				raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"message":"Invalid API key"}'))
+			return Fake.__call__(self, req, timeout)
+	flaky = Flaky([("/v1/utilizations", { "hydra:member": [ rec("2026-12-01T00:00:00Z", 5.0) ] })])
+	flaky.failed = 0
+	slept = []
+	orig = time.sleep
+	time.sleep = slept.append
+	try:
+		r = fetch("k", 2, 7, flaky, datetime.date(2026, 12, 1))
+	finally:
+		time.sleep = orig
+	assert slept and slept[0] >= 1, "waited after 429: %s" % slept
+	assert len(r) == 6 and not [x for x in r if x[1] == 59], "the load failed, the others came: %d" % len(r)
+	try:
+		get("/v1/utilizations?type=59&", "k", flaky)
+		assert False, "401 must raise"
+	except ApiError as e:
+		assert "HTTP 401" in str(e) and "API key" in str(e) and "Invalid API key" in str(e), str(e)
 	print("selftest OK")
 
 def main():
@@ -219,7 +263,7 @@ def main():
 			for r in get_all("/v1/" + what, key):
 				print("  %s  %s" % (last_id(r.get("@id", r.get("id"))), r.get("name", r.get("description"))))
 		return
-	r = fetch(key, a.days_back, a.days_ahead)
+	r = fetch(key, a.days_back, a.days_ahead, log=None if a.sql else lambda m: print("# " + m, file=sys.stderr))
 	if a.sql:
 		print(sql(r, int(datetime.datetime.now().timestamp())))
 		return
