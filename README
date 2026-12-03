@@ -439,7 +439,8 @@ tokens in ~/.zonneplan.json (chmod 600; it refreshes them itself). Then
 e.g. every hour from cron: zonneplan_fetch.py --sql | mariadb stroom, into
 the table zonneplan_price (zonneplan_price.sql). The view
 v_zonneplan_check puts our own buy price (v_electricity_price: epex plus
-the tables fee, tax, btw) next to Zonneplan's, to check those tables.
+the tables fee, tax, btw) next to Zonneplan's, to check those tables;
+v_zonneplan_check_gas does the same for gas (v_gas_price).
 
 Heat pump or gas (day_planner "heat_pump")
 ------------------------------------------

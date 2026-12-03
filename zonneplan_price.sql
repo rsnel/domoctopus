@@ -25,3 +25,15 @@ WHERE zp_kind = 'electricity';
 
 -- e.g. SELECT MIN(diff_ct), AVG(diff_ct), MAX(diff_ct), COUNT(*) FROM v_zonneplan_check
 --	WHERE zp_start >= UNIX_TIMESTAMP() - 7*86400;
+
+-- the same for gas, in ct/m3: our price of the gas day (v_gas_price) that
+-- covers the start of Zonneplan's gas day
+CREATE OR REPLACE VIEW v_zonneplan_check_gas AS
+SELECT zp_start, FROM_UNIXTIME(zp_start) AS local_start,
+	ROUND(100*zp_incl, 3) AS zonneplan_ct,
+	ROUND(g.gas/1000, 3) AS ours_ct,
+	ROUND(g.gas/1000 - 100*zp_incl, 3) AS diff_ct
+FROM zonneplan_price
+JOIN v_gas_price AS g ON g.egsi_start = (SELECT MAX(egsi_start) FROM egsi
+	WHERE egsi_start <= zp_start + 3600)
+WHERE zp_kind = 'gas';
