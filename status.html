@@ -661,13 +661,16 @@ function renderSolar() {
 	if (am) {
 		html += '<div class="card"><h3>Airco modes ' + (am.conflict ? pill("conflict", "bad") : pill("ok", "on")) + '</h3>' +
 			(am.conflict ? '<p>' + esc(am.reason) + '</p>' : "") +
+			(am.behind ? '<p>' + pill("gas should help", "warn") + " " + esc(am.behind_reason) + '</p>' : "") +
 			kv(am.aircos.map(a => [a.airco, H(esc(a.chosen) + " → " + (a.power ? esc(a.mode) +
 				(a.target === null ? "" : " " + num(a.target, "°C", 1)) : "off") +
 				' <span class="muted">(' + esc(a.why) + "; now " + (a.running === null ? "?" : esc(a.running)) +
 				(a.sent ? "" : ", not sent: dry run") + ')</span>' +
 				(a.payload ? '<br><span class="muted" style="font-size:12px">' + esc(a.topic) + " " +
 				esc(JSON.stringify(a.payload)) + (a.every ? " every " + a.every + " s" : "") +
-				(a.reference_room ? " (" + esc(a.reference_room) + ")" : "") + '</span>' : ""))])) +
+				(a.reference_room ? " (" + esc(a.reference_room) + ")" : "") + '</span>' : "") +
+				(a.gas_off && a.gas_off.length ? '<br><span class="muted" style="font-size:12px">no gas heating in ' +
+				a.gas_off.map(esc).join(", ") + '</span>' : ""))])) +
 			'<p class="muted" style="font-size:12px">the mode per airco is chosen in Home Assistant; ' +
 			'the outdoor unit heats or cools, never both</p></div>';
 	}

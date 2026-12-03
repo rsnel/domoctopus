@@ -420,6 +420,18 @@ airco without a chosen mode. airco_defaults "send": "dry_run" (default)
 only shows it, "on" sends it (not retained) on a change and with remote
 control again every control_interval s.
 
+With "send": "on" the rooms of an airco that is sent to heat get no gas:
+their valve radiators close, their TRVs go to preset off, their floor
+zones close and they don't ask the boiler for heat (as with an open
+window); HA shows the room as heating. airco_manage confirms this every
+10 s; without a confirmation for 2 minutes (domoctopus or the Faikout
+stalls) the gas heating takes over again. In the dry run the gas heating
+works as always. When a room heated by an airco stays more than 1 C
+below its setpoint for an hour, domoctopus warns and sets the binary
+sensor "Heat pump can't keep up (gas should help)" (domoctopus/airco/
+behind, the reason as an attribute); it switches nothing itself: choose
+off for that airco and the gas heats the room.
+
 Per quarter netload also gets what the heat pump used (the Wh of the
 Faikins), what the boiler used for heating (nrgheat) and for hot water
 (dhw.nrg), and the outdoor temperature: the history for the forecast of

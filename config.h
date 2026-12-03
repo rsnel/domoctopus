@@ -227,6 +227,12 @@ struct room_s {
 	climate_mode_t mode;
 	int open;			/* asks for heat */
 	int heat_off;			/* an opening with heat_off is open (long enough) */
+	/* an airco is sent to heat this room (airco_manage, mangrid thread,
+	 * under data.mutex): its gas heating stays off while this is fresh */
+	time_t airco_heats;		/* monotonic, 0: no */
+	int by_airco;			/* warmtevraag: that is fresh */
+	time_t behind_since;		/* monotonic, the airco heats and it is
+					   more than AIRCO_BEHIND below its setpoint */
 };
 
 typedef enum supply_control_e { SUPPLY_ONOFF, SUPPLY_DEFICIT } supply_control_t;

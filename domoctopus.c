@@ -317,6 +317,11 @@ typedef struct obis_phase_s {
 } obis_phase_t;
 
 #define MANGRID_INTERVAL		0x01
+/* an airco heats a room (airco_manage confirms it every 10 s): its gas
+ * heating stays off this long without a new confirmation */
+#define AIRCO_HEATS_FRESH		120	/* s */
+#define AIRCO_BEHIND			1.0	/* C below the setpoint ... */
+#define AIRCO_BEHIND_TIME		3600	/* s ... this long: gas should help */
 #define MANGRID_EMETER_OVERCURRENT_L1	0x02
 #define MANGRID_EMETER_OVERCURRENT_L2	0x04
 #define MANGRID_EMETER_OVERCURRENT_L3	0x08
@@ -1041,12 +1046,20 @@ void warmtevraag(data_t *d) {
 		}
 
 		SUBVERBOSE(LOG_HEATING, "room %s set %3.1f (%s) current %4.2f (%s), mode: %s", r->id, r->setpoint, r->setpoint_valid?"valid":"invalid", r->temp, r->temp_valid?"valid":"invalid", strenum_to_string(&hvacmode, r->mode));
-		if (r->heat_off) {
+		// the heat pump (an airco) heats it: no gas, as an open window
+		int by_airco = r->airco_heats && now - r->airco_heats < AIRCO_HEATS_FRESH;
+		if (by_airco != r->by_airco) {
+			VERBOSE("room %s: %s", r->id, by_airco ? "heated by the airco (heat pump), "
+					"gas heating off" : "gas heating allowed again");
+			r->by_airco = by_airco;
+		}
+		if (r->heat_off || by_airco) {
 			for (int k = 0; k < r->no_radiators; k++)
 				if (r->radiators[k]->type == RADIATOR_VALVE)
 					set_relay(d, &r->radiators[k]->relay, 0);
 			r->open = false;
-			mq_publishf(d->m, r->action, "off");
+			mq_publishf(d->m, r->action, r->heat_off ? "off" : r->temp_valid && r->setpoint_valid &&
+					r->setpoint > r->temp ? "heating" : "idle");
 		} else if (r->temp_valid && r->setpoint_valid) {
 			if (r->setpoint > r->temp && r->mode == MODE_AUTO) {
 				for (int k = 0; k < r->no_radiators; k++)
@@ -1080,7 +1093,7 @@ void warmtevraag(data_t *d) {
 		if (r->type != RADIATOR_TRV) continue;
 		SUBVERBOSE(LOG_TRV, "radiator %s valve=%d%% setpoint=%3.1f temp=%3.1f preset=%s (%s)", r->area, r->position, r->setpoint, r->temp, preset_str(r->preset), r->valid?"valid":"invalid");
 		// its preset is forced off (below), the valve closes soon
-		if (r->room->heat_off) continue;
+		if (r->room->heat_off || r->room->by_airco) continue;
 		if (r->valid && r->position == 100) {
 			vraag = true;
 			hot = true;
@@ -2521,6 +2534,7 @@ static void on_airco_mode_state(data_t *d, json_t *j, const char *topic, void *p
 }
 
 #define AIRCO_CONFLICT_STATE	"domoctopus/airco/conflict"
+#define AIRCO_BEHIND_STATE	"domoctopus/airco/behind"
 
 static void on_airco_mode_init(data_t *d, void *priv) {
 	airco_t *a = priv;
@@ -2550,6 +2564,16 @@ static void on_airco_mode_init(data_t *d, void *priv) {
 			"state_topic", AIRCO_CONFLICT_STATE,
 			"value_template", "{{ 'ON' if value_json.conflict else 'OFF' }}",
 			"json_attributes_topic", AIRCO_CONFLICT_STATE,
+			"availability_topic", "domoctopus/status",
+			"device", d->device);
+	mq_publishj(d->m, "homeassistant/binary_sensor/airco_behind/config",
+			"{ s: s, s: s, s: s, s: s, s: s, s: s, s: s, s: O }",
+			"unique_id", "domoctopus_airco_behind",
+			"name", "Heat pump can't keep up (gas should help)",
+			"device_class", "problem",
+			"state_topic", AIRCO_BEHIND_STATE,
+			"value_template", "{{ 'ON' if value_json.behind else 'OFF' }}",
+			"json_attributes_topic", AIRCO_BEHIND_STATE,
 			"availability_topic", "domoctopus/status",
 			"device", d->device);
 }
@@ -5506,7 +5530,9 @@ static void airco_manage(data_t *d) {
 	static char *wanted_published[AIRCO_MAX];
 	static char *sent[AIRCO_MAX];		/* the last control message sent */
 	static time_t sent_when[AIRCO_MAX];	/* monotonic */
-	int cv_auto, econo;
+	int cv_auto, econo, fresh_[AIRCO_MAX], heats[AIRCO_MAX];
+	static int behind_published = -1;
+	static char behind_why[256];
 	config_t *c = &d->cfg;
 	time_t now = monotonic_s();
 	int n = c->no_aircos < AIRCO_MAX ? c->no_aircos : AIRCO_MAX;
@@ -5531,9 +5557,11 @@ static void airco_manage(data_t *d) {
 		airco_t *a = &c->aircos[i];
 		json_t *p = json_object_get(a->state, "power");
 		int fresh = a->state && now - a->heard <= DAYPLAN_AIRCO_FRESH;
+		heats[i] = 0;
 
 		names[i] = a->id;
 		chosen[i] = a->am_mode;
+		fresh_[i] = fresh;
 		running[i] = !fresh ? -1 : am_running(json_is_boolean(p) ? json_is_true(p) :
 				json_is_integer(p) ? json_integer_value(p) != 0 : -1,
 				json_string_value(json_object_get(a->state, "mode")));
@@ -5588,6 +5616,8 @@ static void airco_manage(data_t *d) {
 			json_t *ctl = json_pack("{s: b}", "power", w.power);
 			char ctopic[160];
 			int control = cv_auto && chosen[i] >= 0;
+			// it really heats its rooms: their gas heating goes off
+			heats[i] = control && c->airco_send && w.power && !strcmp(w.mode, "heat") && fresh_[i];
 			if (w.power) {
 				json_object_set_new(ctl, "econo", econo ? json_true() : json_false());
 				am_control_t rc;
@@ -5640,8 +5670,49 @@ static void airco_manage(data_t *d) {
 			wanted_published[i] = text;
 		} else free(text);
 	}
-	json_t *st = json_pack("{s: b, s: s, s: o}", "conflict", found, "reason", found ? why : "",
-			"aircos", all);
+	// the rooms of an airco that heats: no gas; behind: it can't keep up
+	int behind = 0;
+	char bwhy[256] = "";
+	pthread_mutex_lock(&d->mutex);
+	for (int i = 0; i < n; i++) {
+		airco_t *a = &c->aircos[i];
+		for (int r = 0; r < a->no_rooms; r++) {
+			room_t *room = a->rooms[r];
+			int low = heats[i] && room->temp_valid && room->setpoint_valid &&
+				room->setpoint - room->temp > AIRCO_BEHIND;
+			room->airco_heats = heats[i] ? now : 0;
+			if (!low) room->behind_since = 0;
+			else if (!room->behind_since) room->behind_since = now;
+			if (low && now - room->behind_since >= AIRCO_BEHIND_TIME && !behind) {
+				behind = 1;
+				snprintf(bwhy, sizeof(bwhy), "%s is %.1f C below its setpoint for %.0f min "
+						"while %s heats it: gas should help (switch %s to off)",
+						room->id, room->setpoint - room->temp,
+						(now - room->behind_since)/60.0, a->id, a->id);
+			}
+		}
+	}
+	pthread_mutex_unlock(&d->mutex);
+	if (behind != behind_published || strcmp(bwhy, behind_why)) {
+		if (behind) WARNING("aircos: %s", bwhy);
+		mq_publishj(d->m, AIRCO_BEHIND_STATE, "{s: b, s: s}", "behind", behind, "reason", bwhy);
+		behind_published = behind;
+		snprintf(behind_why, sizeof(behind_why), "%s", bwhy);
+	}
+	// on the status page: the rooms without gas heating
+	for (size_t k = 0; k < json_array_size(all); k++) {
+		json_t *e = json_array_get(all, k), *rooms = json_array();
+		const char *id = json_string_value(json_object_get(e, "airco"));
+		for (int i = 0; i < n; i++) {
+			if (!heats[i] || !id || strcmp(id, names[i])) continue;
+			for (int r = 0; r < c->aircos[i].no_rooms; r++)
+				json_array_append_new(rooms, json_string(c->aircos[i].rooms[r]->id));
+		}
+		json_object_set_new(e, "gas_off", rooms);
+	}
+
+	json_t *st = json_pack("{s: b, s: s, s: b, s: s, s: o}", "conflict", found, "reason", found ? why : "",
+			"behind", behind, "behind_reason", bwhy, "aircos", all);
 	char *text = json_dumps(st, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(st);
 	pthread_mutex_lock(&d->solar_mutex);
@@ -7977,7 +8048,8 @@ static void trafo_check(data_t *d, inverter_t *i) {
 	if (changed && stop) WARNING("%s: the cluster probably stopped on a false transformer "
 			"temperature (reading %.1f, plausible %.1f degrees C)", i->name, raw, f.value);
 
-	if (!changed && now - i->trafo_published < 60) return;
+	// the first one at once (the monotonic clock may still be below 60)
+	if (!changed && i->trafo_published && now - i->trafo_published < 60) return;
 	i->trafo_published = now;
 	json_t *j = json_pack("{s: f, s: f, s: b, s: o, s: I, s: o, s: o, s: b}",
 			"raw", round(10*raw)/10, "value", round(10*f.value)/10,
