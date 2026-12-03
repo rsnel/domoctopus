@@ -393,6 +393,20 @@ are used; the predicted ones value what is left in the battery at the
 end of the known prices better than the median price (e.g. keep energy
 for a windless tomorrow evening, empty it before a windy day).
 
+German wind and sun move the Dutch price as well, but the forecasts of
+the German production (Energy-Charts, ENTSO-E) go no further than
+tomorrow. de_weather.py takes the weather forecast instead (Open-Meteo, no
+key): the wind at 100 m at 9 points where Germany has its wind turbines
+(on land, North Sea, Baltic) through a power curve, and the solar
+radiation at 7 points, for the past 30 and the next 8 days, as an index
+per quarter (0 to 1, types 201 and 202 in the table ned); from cron, e.g.
+every hour: de_weather.py --sql | mariadb stroom. The planner then also
+fits a model with the Dutch share and both German indices, and uses it
+only when, fitted on the first three quarters of the days, it predicts
+the last quarter better (at least 2% lower rms) than the Dutch share
+alone; the status page shows both. A predicted quarter without the German
+index uses the Dutch model.
+
 Heat pump or gas (day_planner "heat_pump")
 ------------------------------------------
 
