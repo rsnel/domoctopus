@@ -5376,6 +5376,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	double with = 0, without = 0, moved = 0;
 	int k0 = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER, last = -1, unknown = 0;
 	int last_heat = -2, last_predicted = -1;
+	long long unknown_first = 0;	/* the first quarter without a forecast */
 	char *text;
 
 	dayplan_params(d, emax, &p);
@@ -5403,7 +5404,8 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		with += dp_cost(g, q->buy, q->sell);
 		without += dp_cost(q->net, q->buy, q->sell);
 		if (e - e2 - p.loss > 0) moved += (e - e2 - p.loss)*p.eta;
-		unknown += !dayplan.fc_age[k];
+		if (!dayplan.fc_age[k] && !unknown++)
+			unknown_first = dayplan.plan_start + (long long)k*DAYPLAN_QUARTER;
 		e = e2;
 	}
 	j = json_pack("{s: s, s: s, s: I, s: I, s: I, s: f, s: f, s: f, s: f, s: f, s: f, s: f, "
@@ -5423,6 +5425,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"quarters", known,
 			"forecast_unknown", unknown,
 			"runs", runs);
+	json_object_set_new(j, "forecast_unknown_first", unknown ? json_integer(unknown_first) : json_null());
 	json_object_set_new(j, "predicted_until", dayplan.predicted ? json_integer(dayplan.plan_end) : json_null());
 	if (dayplan.fit.n) json_object_set_new(j, "price_fit", json_pack("{s: i, s: f, s: f, s: f}",
 				"quarters", dayplan.fit.n, "slope", round(10000*dayplan.fit.slope)/10000,

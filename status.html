@@ -640,7 +640,9 @@ function renderSolar() {
 					(dp.predicted_until ? ", predicted until " + t(dp.predicted_until) : "")],
 				["expected", H(num(dp.expected_cost, "€", 2) + " against " + num(dp.cost_without, "€", 2) +
 					" without battery, " + num(dp.kwh_out, "kWh", 0) + " out" +
-					(dp.forecast_unknown ? " " + pill(dp.forecast_unknown + " quarters without forecast", "warn") : ""))],
+					(dp.forecast_unknown ? " " + H('<span title="no net load measured in the same quarter of the last days: 0 kWh assumed">' +
+						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast" +
+						(dp.forecast_unknown_first ? " (from " + dayTime(dp.forecast_unknown_first) + ")" : ""), "warn") + '</span>') : ""))],
 				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.price_fit ? [["prices after that (NED)",
 					H(num(dp.price_fit.slope, "€/kWh", 3) + " per share of wind and solar in the load, rms " +
 					num(dp.price_fit.rms, "€/kWh", 3) + " (" + dp.price_fit.quarters + " quarters)")]] : []).concat("heat" in dp ? [["heating (airco rooms)",
@@ -678,19 +680,24 @@ function renderSolar() {
 	}
 	const tr = S.transformer;
 	if (tr) {
-		const sls = tr.slaves || [], anyStop = tr.false_stop || sls.some(x => x.false_stop),
-			anySuspect = tr.suspect || sls.some(x => x.suspect);
+		// one row per unit, the same columns: the master and the slaves
+		const units = [{ name: tr.inverter + " master", raw: tr.raw, value: tr.value, jumps: tr.jumps,
+			suspect: tr.suspect, reason: tr.reason, false_stop: tr.false_stop }].concat((tr.slaves || []).map(sl =>
+			({ name: "slave " + sl.slave, raw: sl.raw, value: sl.value, jumps: sl.jumps,
+			   suspect: sl.suspect, reason: sl.reason, false_stop: sl.false_stop })));
+		const anyStop = units.some(u => u.false_stop), anySuspect = units.some(u => u.suspect);
+		const state = u => u.false_stop ? pill("stopped", "bad") : u.suspect ? pill("suspect", "warn") : pill("ok", "on");
 		html += '<div class="card"><h3>Transformer temperature ' +
 			(anyStop ? pill("stopped on a false reading", "bad") :
 			 anySuspect ? pill("reading not plausible", "warn") : pill("ok", "on")) + '</h3>' +
-			kv([["plausible", H(num(tr.value, "°C", 1))],
-				["reading (" + tr.inverter + ", master)", H(num(tr.raw, "°C", 1) + (tr.suspect ? " (" + esc(tr.reason) + ")" : ""))],
-				["jumps of the reading", tr.jumps]].concat((tr.slaves || []).map(sl => ["slave " + sl.slave,
-					H(num(sl.value, "°C", 1) + " plausible, reading " + num(sl.raw, "°C", 1) +
-					(sl.false_stop ? " " + pill("stopped on a false reading", "bad") :
-					 sl.suspect ? " " + pill("not plausible: " + sl.reason, "warn") : "") +
-					' <span class="muted">(' + sl.jumps + ' jumps)</span>')]))) +
-			'<p class="muted" style="font-size:12px">the PTC has a bad contact; the Sunny Island acts on the reading</p></div>';
+			'<table><tr><th>Unit</th><th class="num">Plausible</th><th class="num">Reading</th>' +
+			'<th class="num">Jumps</th><th>State</th></tr>' +
+			units.map(u => '<tr><td>' + esc(u.name) + '</td><td class="num">' + num(u.value, "°C", 1) +
+				'</td><td class="num">' + num(u.raw, "°C", 1) + '</td><td class="num">' + u.jumps +
+				'</td><td>' + state(u) + '</td></tr>').join("") + '</table>' +
+			units.filter(u => u.suspect && u.reason).map(u => '<p class="muted" style="font-size:12px">' +
+				esc(u.name) + ': ' + esc(u.reason) + '</p>').join("") +
+			'<p class="muted" style="font-size:12px">the PTCs have a bad contact; every Sunny Island acts on its own reading</p></div>';
 	}
 	const soc = S.battery_soc;
 	if (soc) {
