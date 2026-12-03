@@ -316,7 +316,22 @@ static void test_sim(void) {
 	CHECK(worst <= 5750.5, "worst phase %.0f W", worst);
 }
 
+static void test_derate(void) {
+	CHECK(bp_derate(13800, NAN, 65, 78, 4000) == 13800, "no temperature: max_power");
+	CHECK(bp_derate(13800, 50, 65, 78, 4000) == 13800, "cool: max_power");
+	CHECK(bp_derate(13800, 65, 65, 78, 4000) == 13800, "at from: max_power");
+	CHECK(bp_derate(13800, 71.5, 65, 78, 4000) == 8900, "halfway: 13800 - 4900 = 8900, %.0f",
+			bp_derate(13800, 71.5, 65, 78, 4000));
+	CHECK(bp_derate(13800, 70, 65, 78, 4000) == 10000, "100 W steps (10030.8 -> 10000): %.0f",
+			bp_derate(13800, 70, 65, 78, 4000));
+	CHECK(bp_derate(13800, 78, 65, 78, 4000) == 4000 && bp_derate(13800, 95, 65, 78, 4000) == 4000,
+			"at or above to: min_power");
+	CHECK(bp_derate(3000, 90, 65, 78, 4000) == 3000, "min_power above max_power: max_power");
+	CHECK(bp_derate(9000, 90, 78, 65, 4000) == 9000, "from >= to: no derating");
+}
+
 int main(void) {
+	test_derate();
 	test_names();
 	test_script();
 	test_low_battery();

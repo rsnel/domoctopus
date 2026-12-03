@@ -105,10 +105,15 @@
 	// Automatic in the select Battery mode, which lets the plan steer the
 	// cluster; the commands are read again every refresh s, at every
 	// quarter and when a row ends; compare_topic: where the script
-	// publishes its decision, shown next to ours
+	// publishes its decision, shown next to ours; derate: CHARGE and
+	// DISCHARGE at max_power while the hottest plausible transformer
+	// temperature (master and slaves) is at most from degrees C, linearly
+	// down to min_power at to (the real maximum is about 80), in steps of
+	// 100 W; false: always max_power
 	"battery_plan": { "mode": "dry_run", "max_power": 9000, "soc_min": 11, "vbat_min": 44.8,
 		"bias": 20, "margin": 0.8, "horizon": 300, "refresh": 30,
-		"compare_topic": "si60h/command" },
+		"compare_topic": "si60h/command",
+		"derate": { "from": 65, "to": 78, "min_power": 4000 } },
 
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
 	// the same tables batstate and batconsts, so the PHP can take over

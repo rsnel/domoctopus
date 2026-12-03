@@ -98,4 +98,10 @@ typedef struct bp_plan_s {
 void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 		char *reason, size_t size);
 
+/* CHARGE and DISCHARGE power by the transformer temperature (the hottest
+ * plausible one, NAN: unknown): max_power up to from degrees C, min_power
+ * from to degrees C on, linear in between, rounded down to 100 W; never
+ * more than max_power; from >= to: no derating */
+double bp_derate(double max_power, double temp, double from, double to, double min_power);
+
 #endif /* INCLUDE_DOMOCTOPUS_BATPLAN_H */

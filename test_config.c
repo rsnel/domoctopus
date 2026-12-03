@@ -118,7 +118,8 @@ static void test_good(const char *path) {
 			c.dayplan_levels == 121 && c.dayplan_days == 7 && c.dayplan_modes == 0x3f &&
 			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 28 &&
 			c.airco_remote == 1 && c.airco_control_interval == 60 && c.airco_band == 0.5 &&
-			c.airco_send == 0,
+			c.airco_send == 0 && c.plan_derate_from == 65 && c.plan_derate_to == 78 &&
+			c.plan_derate_min == 4000,
 			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
@@ -253,6 +254,8 @@ static void test_broken(void) {
 			"day_planner: margin must be between 0 and 1");
 	broken("airco send", "\"send\": \"dry_run\",", "\"send\": \"yes\",",
 			"airco_defaults: send must be");
+	broken("derate", "\"from\": 65, \"to\": 78", "\"from\": 80, \"to\": 78",
+			"battery_plan.derate: needs 20 <= from < to <= 120");
 	broken("soc reserve", "\"reserve\": 25", "\"reserve\": 100",
 			"battery_soc: reserve must be between 0 and 100 (%)");
 	broken("soc loss", "\"loss\": [ 25.8, 0.0094, 1.15e-5 ]", "\"loss\": [ 25.8, -0.0094, 1.15e-5 ]",

@@ -531,6 +531,15 @@ start of every quarter and when a row ends, so a change of command is
 seen within a second. When the database can't be reached the rows
 already read are used as long as they cover the present time.
 
+CHARGE and DISCHARGE run at max_power, but automatically less when a
+transformer gets hot (derate): the hottest plausible temperature of the
+master and the slaves (trafo.c), up to "from" (65) degrees C max_power,
+linearly down to min_power (4000 W) at "to" (78, the real maximum is
+about 80), in steps of 100 W; without a temperature max_power. The plan
+shows max_power and trafo_temp. A hotter transformer makes the bad
+contact of the PTC jump more often, so this also keeps the false stops
+away; with it max_power can go above 9000 again.
+
 First the rules of the script:
 
   IDLE       Idle (40805 On)

@@ -354,6 +354,9 @@ typedef struct config_s {
 	 * of battery_control writes the plan */
 	plan_mode_t plan_mode;
 	double plan_max_power;		/* W, CHARGE and DISCHARGE */
+	double plan_derate_from;	/* C, the hottest plausible transformer: */
+	double plan_derate_to;		/* from max_power down to min_power at to */
+	double plan_derate_min;		/* W */
 	double plan_soc_min;		/* %, at or below no discharge */
 	double plan_vbat_min;		/* V, at or below no discharge */
 	double plan_bias;		/* W, added to the zero export estimate */

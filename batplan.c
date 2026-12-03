@@ -188,3 +188,14 @@ void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 	out->setpoint = round(s);
 	out->mode = out->setpoint == 0 && eff == BP_IDLE ? BP_MODE_IDLE : BP_MODE_SETPOINT;
 }
+
+double bp_derate(double max_power, double temp, double from, double to, double min_power) {
+	double p;
+
+	if (isnan(temp) || from >= to || temp <= from) return max_power;
+	if (min_power > max_power) min_power = max_power;
+	if (temp >= to) return min_power;
+	p = max_power - (temp - from)/(to - from)*(max_power - min_power);
+	p = floor(p/100)*100;
+	return p < min_power ? min_power : p;
+}

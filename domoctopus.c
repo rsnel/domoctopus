@@ -5963,11 +5963,19 @@ static void plan_manage(data_t *d) {
 	in.est_low = reserve_low;
 
 	int false_stop = 0;
+	double trafo_temp = NAN;
 	if (bat->trafo_topic) {
 		pthread_mutex_lock(&bat->trafo_mutex);
 		false_stop = trafo_any_false_stop(bat);
+		// the hottest plausible transformer, for the derating
+		if (bat->trafo.init) trafo_temp = bat->trafo.value;
+		for (int k = 0; k < CLUSTER_SLAVES; k++)
+			if (bat->trafo_slave[k].init && !(bat->trafo_slave[k].value <= trafo_temp))
+				trafo_temp = bat->trafo_slave[k].value;
 		pthread_mutex_unlock(&bat->trafo_mutex);
 	}
+	p.max_power = bp_derate(c->plan_max_power, trafo_temp, c->plan_derate_from,
+			c->plan_derate_to, c->plan_derate_min);
 
 	pthread_mutex_lock(&bat->mutex);
 	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
@@ -6006,7 +6014,7 @@ static void plan_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: f}",
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
@@ -6026,6 +6034,8 @@ static void plan_manage(data_t *d) {
 			"reserve", c->soc_reserve,
 			"at_reserve", in.est_valid && in.est_low,
 			"trafo_false_stop", false_stop,
+			"max_power", p.max_power,
+			"trafo_temp", isnan(trafo_temp) ? json_null() : json_real(round(10*trafo_temp)/10),
 			"soc", in.soc,
 			"vbat", in.vbat);
 	if (c->dayplan_mode != PLAN_MODE_OFF) {
