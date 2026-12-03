@@ -71,6 +71,13 @@ tr:last-child td { border-bottom: 0; }
 .kv .v { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; min-width: 0; }
 .kv .v .pill { white-space: normal; }
 .nw { white-space: nowrap; }
+.periods { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.periods button { font: inherit; font-size: 13px; padding: 3px 10px; border-radius: 6px; cursor: pointer;
+	border: 1px solid var(--line); background: transparent; color: inherit; }
+.periods button.sel { background: var(--accent); border-color: transparent; color: #fff; }
+#energy_c table { font-size: 12.5px; }
+#energy_c th.grp { text-align: center; border-bottom: 1px solid var(--line); }
+#energy_c tr.total td { font-weight: 600; border-top: 1px solid var(--line); }
 @media (min-width: 680px) { .grid .card.wide { grid-column: span 2; } }
 .small { font-size: 12px; }
 details { margin-top: 8px; }
@@ -133,7 +140,7 @@ a.ext { color: var(--accent); }
 	<h1>domoctopus</h1>
 	<span class="meta" id="meta">loading…</span>
 	<nav>
-		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
+		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
 		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#solar">solar control</a><a href="status.json">json</a>
 	</nav>
@@ -144,6 +151,8 @@ a.ext { color: var(--accent); }
 	<div class="tiles" id="tiles"></div>
 	<h2 id="prices">Electricity price</h2>
 	<div class="card" id="prices_c"><p class="muted">loading…</p></div>
+	<h2 id="energy">Energy and money</h2>
+	<div class="card tablecard" id="energy_c"><p class="muted">loading…</p></div>
 	<h2 id="heatprice">Price of heat</h2>
 	<div class="card" id="heat_c"><p class="muted">loading…</p></div>
 	<h2 id="rooms">Rooms</h2>
@@ -1216,6 +1225,63 @@ function planStrips() {
 		legend: 'heating: ' + sw("buy") + 'heat pump ' + sw("gas") + 'gas' };
 	return { battery, heat };
 }
+
+// the energy table: kWh and EUR per period (energy.json)
+let E = null, energyPeriod = "day";
+const energyLabel = {
+	quarter: t => hhmm(t), hour: t => dayName(t) + " " + hhmm(t), day: t => dayName(t),
+	month: t => new Date(t*1000).toLocaleDateString([], { month: "short", year: "numeric" }),
+	year: t => String(new Date(t*1000).getFullYear()) };
+const energyQuarters = { quarter: 1, hour: 4, day: 96 };
+
+function renderEnergy() {
+	const box = document.getElementById("energy_c");
+	if (!E || E.error) {
+		box.innerHTML = '<p class="muted">' + esc(E ? E.error : "loading…") +
+			(E && E.error ? ' (the view v_energy_quarter of dayplan.sql, the netload columns)' : '') + '</p>';
+		return;
+	}
+	const rows = (E[energyPeriod] || []).slice().reverse();
+	const kwh = ["pv", "bat_in", "loss", "bat_out", "grid_in", "grid_out", "usage"];
+	const money = ["solar_eur", "grid_eur", "battery_eur", "savings_eur", "benefit_eur"];
+	const f = (v, d) => v === null || v === undefined ? "–" : v.toFixed(d);
+	const sum = k => rows.reduce((a, r) => r[k] === null ? a : a + r[k], 0);
+	const cells = r => kwh.map(k => '<td class="num">' + f(r[k], energyPeriod === "quarter" ? 2 : 1) + '</td>').join("") +
+		money.map(k => '<td class="num">' + f(r[k], 2) + '</td>').join("");
+	const partial = r => (energyQuarters[energyPeriod] && r.quarters < energyQuarters[energyPeriod]) || r.priced < r.quarters;
+	box.innerHTML = '<div class="periods">' + ["quarter", "hour", "day", "month", "year"].map(p =>
+			'<button class="' + (p === energyPeriod ? "sel" : "") + '" data-p="' + p + '">' + p + '</button>').join("") + '</div>' +
+		(rows.length ? '<table><tr><th rowspan="2"></th><th class="grp" colspan="7">kWh</th><th class="grp" colspan="5">EUR</th></tr>' +
+		'<tr><th class="num">solar</th><th class="num">battery in</th><th class="num">battery loss</th>' +
+		'<th class="num">battery out</th><th class="num">grid in</th><th class="num">grid out</th><th class="num">usage</th>' +
+		'<th class="num">solar value</th><th class="num">grid net</th><th class="num">battery</th>' +
+		'<th class="num">savings</th><th class="num">benefit</th></tr>' +
+		rows.map(r => '<tr><td>' + esc(energyLabel[energyPeriod](r.start)) + (partial(r) ? ' <span class="muted" title="not every ' +
+			'quarter measured or priced">*</span>' : '') + '</td>' + cells(r) + '</tr>').join("") +
+		(rows.length > 1 ? '<tr class="total"><td>total</td>' + cells(Object.fromEntries(kwh.concat(money).map(k => [k, sum(k)]))) + '</tr>' : '') +
+		'</table>' : '<p class="muted">no data yet for this period</p>') +
+		'<p class="muted" style="font-size:12px">usage = solar + grid in − grid out + battery out − battery in; ' +
+		'battery loss = in − out − what it holds more; solar value = solar × sell; grid net = out × sell − in × buy; ' +
+		'battery = out × what it replaced (buy when importing, else sell) − in × what it cost (sell with a surplus, else buy); ' +
+		'savings = own energy used × (buy − sell): it could have been sold, with saldering (sell = buy) that is nothing; ' +
+		'benefit = usage × buy + grid net: what solar and battery saved compared with buying everything; ' +
+		'* not every quarter measured or priced</p>';
+	for (const b of box.querySelectorAll("button[data-p]"))
+		b.onclick = () => { energyPeriod = b.dataset.p; renderEnergy(); };
+}
+
+async function refreshEnergy() {
+	try {
+		const r = await fetch("energy.json", { cache: "no-store" });
+		E = r.ok ? await r.json() : { error: "HTTP " + r.status + ": " + (await r.text()).trim() };
+	} catch (e) {
+		E = { error: "no connection with domoctopus: " + e.message };
+	}
+	renderEnergy();
+}
+
+refreshEnergy();
+setInterval(refreshEnergy, 300000);
 
 async function refreshPrices() {
 	try {

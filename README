@@ -455,6 +455,29 @@ needs then and at the forecast temperature, and with the COP at both
 (at most x3); unchanged when that day needed no heat or a temperature is
 missing.
 
+Energy and money
+----------------
+
+The status page has a table per quarter (today), hour (48 h), day (31),
+month and year, from the view v_energy_quarter (dayplan.sql) over the
+netload columns that domoctopus fills every quarter (an older table: the
+ALTER in dayplan.sql). kWh: solar, battery in, loss and out, grid in and
+out, usage (solar + grid in - grid out + battery out - battery in; the
+loss: in - out - what the battery holds more). EUR, with the buy and sell
+price of each quarter:
+
+  solar value   solar x sell: what the solar energy is worth
+  grid net      grid out x sell - grid in x buy: the money with the grid
+  battery       out x what it replaced (buy when importing, else sell)
+                - in x what it cost (sell with a surplus, else buy)
+  savings       own energy used (usage - grid in) x (buy - sell): it
+                could have been sold, so using it saves only the
+                difference; with saldering (sell = buy) nothing
+  benefit       usage x buy + grid net: what solar and battery together
+                saved compared with buying everything
+
+A row with * has quarters that were not measured or not priced.
+
 Zonneplan prices
 ----------------
 
