@@ -20,6 +20,7 @@
 	--on: #0f9d58; --on-bg: #e3f5eb; --off: #6b7280; --off-bg: #eef0f3;
 	--warn: #b45309; --warn-bg: #fdf0dc; --bad: #c62828; --bad-bg: #fde7e7;
 	--heat: #d9480f; --heat-bg: #fff0e6; --accent: #2563eb;
+	--cool: #1d4ed8; --cool-bg: #e3ecfd;
 	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -28,6 +29,7 @@
 		--on: #4ade80; --on-bg: #16301f; --off: #8b93a3; --off-bg: #232a35;
 		--warn: #fbbf24; --warn-bg: #3a2c10; --bad: #f87171; --bad-bg: #3b1717;
 		--heat: #fb923c; --heat-bg: #3a2312; --accent: #60a5fa;
+		--cool: #93c5fd; --cool-bg: #172a46;
 	}
 }
 * { box-sizing: border-box; }
@@ -53,6 +55,7 @@ h2 { font-size: 15px; margin: 26px 0 10px; text-transform: uppercase; letter-spa
 	background: var(--off-bg); color: var(--off); white-space: nowrap; }
 .pill.on { background: var(--on-bg); color: var(--on); }
 .pill.heat { background: var(--heat-bg); color: var(--heat); }
+.pill.cool { background: var(--cool-bg); color: var(--cool); }
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
 .inhibit { color: var(--warn); font-size: 12px; margin: 3px 0; }
@@ -329,6 +332,25 @@ function renderTiles() {
 			" · auto " + (t.auto ? "on" : "off")),
 		tile("Last control run", h.age === null ? "–" : ago(h.age), ""),
 	].join("");
+}
+
+// an airco: a pill for what it should do (off, heating to the setpoint,
+// cooling, drying), the reason in short, the message folded away
+const AM_PILL = { heat: ["HEATING", "heat"], cool: ["COOLING", "cool"], dry: ["DRYING", "cool"] };
+function aircoState(a) {
+	const want = a.power ? a.mode : "off", p = AM_PILL[want] || ["OFF", ""];
+	const manual = !/^auto/.test(a.chosen) ? " " + pill("set to " + a.chosen, "warn") : "";
+	const now = a.running !== null && a.running !== want ? " " + pill("now " + a.running, "warn") : "";
+	const why = (a.why || "").replace(/^auto: /, "").replace(/^chosen$/, "")
+		.replace(/^the heat pump is cheaper than gas$/, "heat pump cheaper than gas");
+	// the message to the airco as a tooltip on the pill
+	const msg = a.payload ? a.topic + " " + JSON.stringify(a.payload) + (a.every ? " every " + a.every + " s" : "") +
+		(a.reference_room ? " (" + a.reference_room + ")" : "") : "";
+	return '<span title="' + esc(msg) + '">' + pill(p[0] + (want === "heat" && a.target !== null ?
+		" " + a.target.toFixed(1) + " °C" : ""), p[1]) + '</span>' + manual + now +
+		(a.sent ? "" : " " + pill("dry run", "warn")) +
+		' <span class="muted" style="font-size:12px">' + esc(why) +
+		(a.gas_off && a.gas_off.length ? (why ? "; " : "") + "no gas in " + a.gas_off.map(esc).join(", ") : "") + '</span>';
 }
 
 // orange: the radiator gets water; a valve on a relay as the board
@@ -827,16 +849,8 @@ function renderSolar() {
 		html += '<div class="card"><h3>Airco modes ' + (am.conflict ? pill("conflict", "bad") : pill("ok", "on")) + '</h3>' +
 			(am.conflict ? '<p>' + esc(am.reason) + '</p>' : "") +
 			(am.behind ? '<p>' + pill("gas should help", "warn") + " " + esc(am.behind_reason) + '</p>' : "") +
-			kv(am.aircos.map(a => [a.airco, H(esc(a.chosen) + " → " + (a.power ? esc(a.mode) +
-				(a.target === null ? "" : " " + num(a.target, "°C", 1)) : "off") +
-				' <span class="muted">(' + esc(a.why) + "; now " + (a.running === null ? "?" : esc(a.running)) +
-				(a.sent ? "" : ", not sent: dry run") + ')</span>' +
-				(a.payload ? '<br><span class="muted" style="font-size:12px">' + esc(a.topic) + " " +
-				esc(JSON.stringify(a.payload)) + (a.every ? " every " + a.every + " s" : "") +
-				(a.reference_room ? " (" + esc(a.reference_room) + ")" : "") + '</span>' : "") +
-				(a.gas_off && a.gas_off.length ? '<br><span class="muted" style="font-size:12px">no gas heating in ' +
-				a.gas_off.map(esc).join(", ") + '</span>' : ""))])) +
-			'<p class="muted" style="font-size:12px">the mode per airco is chosen in Home Assistant; ' +
+			kv(am.aircos.map(a => [a.airco.replace(/^airco_/, ""), H(aircoState(a))])) +
+			'<p class="muted" style="font-size:12px">domoctopus chooses heat, cool or off (auto); ' +
 			'the outdoor unit heats or cools, never both</p></div>';
 	}
 	const tr = S.transformer;
