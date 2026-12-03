@@ -4796,6 +4796,8 @@ static struct {
 	/* the net load per quarter, by quarter number modulo DAYPLAN_HIST */
 	long long hist_start[DAYPLAN_HIST];
 	double hist_kwh[DAYPLAN_HIST];
+	double hist_hp[DAYPLAN_HIST];		/* of it the heat pump, < 0: unknown */
+	double hist_t_out[DAYPLAN_HIST];	/* C, NAN: unknown */
 	int hist_loaded, hist_failed;
 	time_t hist_tried;		/* monotonic */
 	/* the quarter being measured */
@@ -4816,6 +4818,9 @@ static struct {
 	dp_plan_t plan;
 	dp_quarter_t q[DAYPLAN_MAX];
 	int fc_age[DAYPLAN_MAX];	/* days back of the forecast, 0: unknown */
+	double fc_hp[DAYPLAN_MAX];	/* kWh the heat pump differs from that day:
+					   the outdoor temperature forecast */
+	double t_fc[DAYPLAN_MAX];	/* C, the outdoor temperature forecast, NAN */
 	long long plan_start;		/* unix time of quarter 0, 0: no plan */
 	long long plan_until;
 	/* the command of this quarter */
@@ -4862,15 +4867,27 @@ static struct {
 
 typedef struct dayplan_row_s {
 	long long start, buy, sell;
-	double kwh;
-	my_bool buy_null, sell_null;
+	double kwh, hp, t_out;
+	my_bool buy_null, sell_null, hp_null, t_null;
 } dayplan_row_t;
 
-static void dayplan_hist_put(long long start, double kwh) {
+static void dayplan_hist_put(long long start, double kwh, double hp, double t_out) {
 	int k = (start/DAYPLAN_QUARTER)%DAYPLAN_HIST;
 
 	dayplan.hist_start[k] = start;
 	dayplan.hist_kwh[k] = kwh;
+	dayplan.hist_hp[k] = hp;
+	dayplan.hist_t_out[k] = t_out;
+}
+
+/* the heat pump and the outdoor temperature of a quarter in the history */
+static int dayplan_hist_heat(long long start, double *hp, double *t_out) {
+	int k = (start/DAYPLAN_QUARTER)%DAYPLAN_HIST;
+
+	if (start < 0 || dayplan.hist_start[k] != start) return -1;
+	*hp = dayplan.hist_hp[k];
+	*t_out = dayplan.hist_t_out[k];
+	return 0;
 }
 
 static int dayplan_hist_get(long long start, double *kwh) {
@@ -4884,7 +4901,7 @@ static int dayplan_hist_get(long long start, double *kwh) {
 static void dayplan_hist_row(void *priv) {
 	dayplan_row_t *r = priv;
 
-	dayplan_hist_put(r->start, r->kwh);
+	dayplan_hist_put(r->start, r->kwh, r->hp_null ? -1 : r->hp, r->t_null ? NAN : r->t_out);
 }
 
 /* the net load of the last days from the table netload, once */
@@ -4892,15 +4909,18 @@ static void dayplan_hist_load(data_t *d, time_t now) {
 	long long from = time(NULL) - (d->cfg.dayplan_days + 1)*86400LL;
 	dayplan_row_t r;
 	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
-	MYSQL_BIND result[2] = {
+	MYSQL_BIND result[4] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.kwh },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.hp, .is_null = &r.hp_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t_out, .is_null = &r.t_null },
 	};
 
 	if (dayplan.hist_loaded || (dayplan.hist_tried && now - dayplan.hist_tried < DAYPLAN_HIST_RETRY))
 		return;
 	dayplan.hist_tried = now;
-	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_kwh FROM netload "
+	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_kwh, netload_hp_kwh, "
+				"netload_t_out FROM netload "
 				"WHERE netload_start >= ? ORDER BY netload_start", param,
 				dayplan_hist_row, &r)) {
 		if (!dayplan.warned_hist) WARNING("day planner: unable to read the table netload "
@@ -5043,7 +5063,7 @@ static void dayplan_measure(data_t *d, time_t t) {
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_out, .is_null = &t_null },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_in, .is_null = &tin_null },
 			};
-			dayplan_hist_put(start, kwh);
+			dayplan_hist_put(start, kwh, null[DAYPLAN_HP] ? -1 : diff[DAYPLAN_HP], t_out);
 			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
 						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out, "
 						"netload_t_in ) VALUES ( ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
@@ -5954,6 +5974,16 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"forecast_unknown", unknown,
 			"runs", runs);
 	json_object_set_new(j, "soc_plan", soc_plan);
+	{	// the heat pump in the forecast: changed for the outdoor temperature
+		double adj = 0;
+		int nt = 0;
+		for (int k = k0; k < dayplan.plan.n; k++) {
+			adj += dayplan.fc_hp[k];
+			nt += !isnan(dayplan.t_fc[k]);
+		}
+		json_object_set_new(j, "heat_forecast", json_pack("{s: f, s: i}",
+					"hp_kwh_adjust", round(10*adj)/10, "quarters_with_temperature", nt));
+	}
 	// the energy the battery gives (+) or gets (-) in the plan, AC, at the
 	// cost price of what is in it (without one: what is left is worth at
 	// the end of the plan); the saving: without - with - that
@@ -6122,6 +6152,66 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* the outdoor temperature forecast (de_weather.py, type 203 in ned) of
+ * the quarters from q on, into dayplan.t_fc; NAN where there is none */
+typedef struct dayplan_tfc_row_s {
+	long long start, q;
+	double t;
+	int n;
+} dayplan_tfc_row_t;
+
+static void dayplan_tfc_row(void *priv) {
+	dayplan_tfc_row_t *r = priv;
+	long long k = (r->start - r->q)/DAYPLAN_QUARTER;
+
+	if (k >= 0 && k < r->n) dayplan.t_fc[k] = r->t;
+}
+
+static void dayplan_t_forecast(data_t *d, long long q, int n) {
+	static time_t failed;
+	time_t now = monotonic_s();
+	long long from = q, to = q + (long long)n*DAYPLAN_QUARTER;
+	dayplan_tfc_row_t r = { .q = q, .n = n };
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &to },
+	};
+	MYSQL_BIND result[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t },
+	};
+
+	for (int k = 0; k < n; k++) dayplan.t_fc[k] = NAN;
+	if (failed && now - failed < HEATLOSS_RETRY) return;
+	if (do_mysql_query_rows(d, result, "SELECT ned_start, ned_volume FROM ned WHERE ned_type = 203 "
+				"AND ned_classification = 1 AND ned_start >= ? AND ned_start < ? "
+				"ORDER BY ned_start", param, dayplan_tfc_row, &r)) failed = now;
+	else failed = 0;
+}
+
+/* how much the heat pump uses at t_fc compared with t_hist (the same
+ * quarter of an earlier day): the heat the house needs (the heat loss
+ * fit, else the degrees below the indoor temperature) divided by the COP;
+ * 1 when the earlier day needed no heat (or cooled) */
+#define DAYPLAN_HP_SCALE_MAX	3.0
+
+static double dayplan_hp_scale(double t_in, double t_hist, double t_fc) {
+	double need_h, need_f, s;
+
+	if (isnan(t_hist) || isnan(t_fc)) return 1;
+	if (isnan(t_in)) t_in = 20;
+	if (heatloss.fit.days) {
+		need_h = hl_heat(&heatloss.fit, t_in, t_hist, 1);
+		need_f = hl_heat(&heatloss.fit, t_in, t_fc, 1);
+	} else {
+		need_h = fmax(0, t_in - t_hist);
+		need_f = fmax(0, t_in - t_fc);
+	}
+	if (need_h < 1e-3) return 1;
+	s = need_f/need_h*heatloss_cop(t_hist)/heatloss_cop(t_fc);
+	return s > DAYPLAN_HP_SCALE_MAX ? DAYPLAN_HP_SCALE_MAX : s;
+}
+
 static void dayplan_manage(data_t *d) {
 	config_t *c = &d->cfg;
 	time_t t = time(NULL), now = monotonic_s();
@@ -6176,16 +6266,23 @@ static void dayplan_manage(data_t *d) {
 		total++;
 	}
 	dayplan.predicted = total - known;
+	dayplan_t_forecast(d, q, total);
 	for (int k = 0; k < total; k++) {
 		long long s = q + (long long)k*DAYPLAN_QUARTER;
-		double kwh = 0;
+		double kwh = 0, hp, t_hist;
 		dayplan.fc_age[k] = 0;
+		dayplan.fc_hp[k] = 0;
 		for (int a = 1; a <= c->dayplan_days; a++)
 			if (!dayplan_hist_get(s - a*86400LL, &kwh)) {
 				dayplan.fc_age[k] = a;
 				break;
 			}
-		dayplan.q[k].net = dayplan.fc_age[k] ? kwh : 0;
+		// the heat pump of that day, for the outdoor temperature forecast
+		if (dayplan.fc_age[k] && !dayplan_hist_heat(s - dayplan.fc_age[k]*86400LL, &hp, &t_hist) &&
+				hp > 0 && !isnan(dayplan.t_fc[k]))
+			dayplan.fc_hp[k] = hp*(dayplan_hp_scale(heatloss.nd ? heatloss.t_in : NAN, t_hist,
+						dayplan.t_fc[k]) - 1);
+		dayplan.q[k].net = dayplan.fc_age[k] ? kwh + dayplan.fc_hp[k] : 0;
 		if (k >= known) continue;
 		dayplan.q[k].buy = dayplan.buy[k];
 		dayplan.q[k].sell = dayplan.sell[k];
