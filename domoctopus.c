@@ -5238,6 +5238,8 @@ static double dayplan_predict(int hour, double share, double dew, double des) {
 #define NED_DAYS		7
 #define NED_WINDY		0.6	/* share: a lot of wind and sun */
 #define NED_CALM		0.25	/* share: little: dark and calm */
+#define NED_DUNKEL		0.10	/* share: hardly any: dunkelflaute */
+#define NED_DUNKEL_DE		0.15	/* and the German wind index (if known) */
 
 typedef struct ned_row_s {
 	long long type, cl, start, fetched;
@@ -5481,7 +5483,9 @@ static void ned_status(data_t *d, long long q) {
 					"share_max", ned_num(x->smax, 1000), "share_max_at", (json_int_t)x->smax_at,
 					"wind_gwh", ned_num(x->wind/1e6, 10), "solar_gwh", ned_num(x->solar/1e6, 10),
 					"load_gwh", ned_num(x->load/1e6, 10),
-					"kind", share >= NED_WINDY ? "much wind and sun" : share <= NED_CALM ?
+					"kind", share >= NED_WINDY ? "much wind and sun" :
+						share <= NED_DUNKEL && (!x->dn || x->dew/x->dn <= NED_DUNKEL_DE) ?
+						"dunkelflaute" : share <= NED_CALM ?
 						"little wind and sun" : "",
 					"price", x->pn ? ned_num(x->psum/x->pn, 10000) : json_null(),
 					"price_min", x->pn ? ned_num(x->pmin, 10000) : json_null(),

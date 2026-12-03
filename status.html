@@ -750,10 +750,11 @@ function renderSolar() {
 					'</td><td class="num">' + (x.price === null ? "–" : eur(x.price)) +
 					'</td><td class="num">' + (x.price === null ? "" : eur(x.price_min) + ' <span class="muted">' + hhmm(x.price_min_at) + '</span>') +
 					'</td><td class="num">' + (x.price === null ? "" : eur(x.price_max) + ' <span class="muted">' + hhmm(x.price_max_at) + '</span>') +
-					'</td><td>' + (x.kind ? pill(x.kind, x.kind.startsWith("much") ? "on" : "warn") : "") + '</td></tr>').join("") +
+					'</td><td>' + (x.kind ? pill(x.kind, x.kind.startsWith("much") ? "on" : x.kind === "dunkelflaute" ? "bad" : "warn") : "") + '</td></tr>').join("") +
 					'</table><p class="muted" style="font-size:12px">wind + sun: the forecast share in the load of the ' +
 					'Netherlands; DE wind, DE sun: the German index from the weather forecast (0–100 %: the share of ' +
-					'what the turbines and panels could give); ' + (ned.fr_nuclear ? 'FR nuclear out: unavailable ' +
+					'what the turbines and panels could give); dunkelflaute: wind and sun below 10 % of the load (and ' +
+					'German wind below 15 %, when known); ' + (ned.fr_nuclear ? 'FR nuclear out: unavailable ' +
 					'at noon (REMIT); ' : '') + 'est. price: buy, from the price model (the known prices ' +
 					'are in the chart above)</p>' :
 					'<p class="muted">no forecast</p>');
