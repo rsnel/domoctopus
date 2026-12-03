@@ -4834,6 +4834,7 @@ static struct {
 	 * the forecast of the share of wind and solar in the load */
 	dp_pricefit_t fit;
 	time_t fit_fetched;		/* monotonic, 0: never */
+	long long ned_fetched;		/* MAX(ned_fetched) at the last fit */
 	int ned_n;
 	long long ned_start[DAYPLAN_NED_MAX];
 	double ned_share[DAYPLAN_NED_MAX];
@@ -5343,7 +5344,10 @@ static void ned_status(data_t *d, long long q) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
-/* fit the prices on the share of the last days (every hour), and the
+static void dayplan_nothing(void *priv) { }
+
+/* fit the prices on the share of the last days (every hour, and when
+ * ned_fetch.py stored something new), and the
  * forecast of the share after the known prices; 1 if the forecast changed */
 static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 	config_t *c = &d->cfg;
@@ -5363,6 +5367,15 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 	long long old_last = old_n ? dayplan.ned_start[old_n - 1] : 0;
 
 	if (!c->dayplan_extend) return 0;
+	{	// a fetch since the last fit: don't wait for the hour
+		long long last = 0;
+		MYSQL_BIND lres[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &last } };
+		if (!do_mysql_query_rows(d, lres, "SELECT COALESCE(MAX(ned_fetched), 0) FROM ned",
+					NULL, dayplan_nothing, NULL) && last != dayplan.ned_fetched) {
+			dayplan.ned_fetched = last;
+			dayplan.fit_fetched = 0;
+		}
+	}
 	if (!dayplan.fit_fetched || now - dayplan.fit_fetched >= DAYPLAN_FIT_REFRESH) {
 		dayplan.fit_fetched = now;
 		if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
