@@ -879,13 +879,13 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 	c->plan_margin = 0.8;
 	c->plan_horizon = 300;
 	c->plan_refresh = 30;
-	c->plan_compare_topic = NULL;
 	c->plan_derate_from = 82;
 	c->plan_derate_to = 90;
 	c->plan_derate_min = 4000;
 	c->plan_bumpy_power = NAN;	// min_power
 	c->plan_bumpy_hold = 1800;
 	json_t *derate = NULL;
+	const char *compare = NULL;
 	if (!j) return 0;
 	if (unpack(j, "battery_plan", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: i, s?: s, "
 				"s?: o}",
@@ -893,7 +893,9 @@ static int parse_battery_plan(config_t *c, json_t *j) {
 				"soc_min", &c->plan_soc_min, "vbat_min", &c->plan_vbat_min,
 				"bias", &c->plan_bias, "margin", &c->plan_margin,
 				"horizon", &c->plan_horizon, "refresh", &c->plan_refresh,
-				"compare_topic", &c->plan_compare_topic, "derate", &derate)) return -1;
+				"compare_topic", &compare, "derate", &derate)) return -1;
+	// the comparison with the script is gone: an old config still loads
+	if (compare) WARNING("battery_plan.compare_topic is no longer used, remove it");
 	if (json_is_false(derate)) c->plan_derate_from = c->plan_derate_to = 0;
 	else if (derate && unpack(derate, "battery_plan.derate", "{s?: F, s?: F, s?: F, s?: F, s?: F}",
 				"from", &c->plan_derate_from, "to", &c->plan_derate_to,

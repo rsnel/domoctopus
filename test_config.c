@@ -103,8 +103,7 @@ static void test_good(const char *path) {
 			c.battery_step == 100, "battery_control");
 	CHECK(c.plan_mode == PLAN_MODE_DRY_RUN && c.plan_max_power == 9000 && c.plan_soc_min == 11 &&
 			c.plan_vbat_min == 44.8 && c.plan_bias == 20 && c.plan_margin == 0.8 &&
-			c.plan_horizon == 300 && c.plan_refresh == 30 && c.plan_compare_topic &&
-			!strcmp(c.plan_compare_topic, "si60h/command"), "battery_plan");
+			c.plan_horizon == 300 && c.plan_refresh == 30 && 1, "battery_plan");
 	CHECK(c.soc_mode == SOC_MODE_FOLLOW && c.soc_interval == 10 && c.soc_nominal_ah == 3140 &&
 			!strcmp(c.soc_base, "batsoc") && !strcmp(c.soc_node, "batsoc") &&
 			!strcmp(c.soc_device_name, "Thuisbatterij") && c.soc_expire == 300, "battery_soc");

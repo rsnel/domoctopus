@@ -366,7 +366,6 @@ typedef struct config_s {
 	double plan_margin;		/* fraction of the trip heat */
 	double plan_horizon;		/* s ahead for the fuse */
 	int plan_refresh;		/* s, read the commands again */
-	const char *plan_compare_topic;	/* the script's si60h/command, or NULL */
 
 	/* battery_soc: the state of charge estimator (batsoc.c) on the rows
 	 * of batstats; follow: rows from others, log: domoctopus adds them */

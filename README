@@ -617,14 +617,11 @@ The plan, every 5 s and on every change, on domoctopus/battery/plan:
    "plan": "Setpoint", "setpoint": 3750, "effective": "IDLE",
    "label": "IDLE", "fuse": true, "conflict": false, "lo": 3750,
    "hi": 8250, "reason": "IDLE; fuses: at least 3750 W",
-   "meter_valid": true, "battery_valid": true, "soc": 60, "vbat": 52.1,
-   "script": "IDLE", "script_age": 3, "agree": true}
+   "meter_valid": true, "battery_valid": true, "soc": 60, "vbat": 52.1}
 
 (plan: Idle, Zero Export or Setpoint, the modes of battery_control;
-setpoint: W AC, for Zero Export the estimate; effective: what the script
-would do; script, script_age and agree: what was last heard on
-compare_topic, compared with label, so a difference by the fuses alone
-still agrees). A change of label, plan, fuse or conflict is logged
+setpoint: W AC, for Zero Export the estimate; effective: what the
+command amounts to). A change of label, plan, fuse or conflict is logged
 (VERBOSE, and with "Battery debug" with a timestamp in ms). The rows in
 batstats and the state of charge: see battery_soc; the limits of the
 solar inverters at negative prices: solar_control.

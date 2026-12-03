@@ -632,8 +632,6 @@ function renderSolar() {
 				H(esc(bp.dayplan) + " " + pill(bp.dayplan === bp.command ? "agrees" : "differs",
 					bp.dayplan === bp.command ? "on" : "warn") +
 					(bp.command_source === "day_planner" ? " " + pill("in use", "on") : ""))]);
-			if ("script" in bp) rows.push(["command_from_db", bp.script === null ? "– (nothing heard)" :
-				H(esc(bp.script) + " " + pill(bp.agree ? "agrees" : "differs", bp.agree ? "on" : "warn"))]);
 			html += kv(rows) + '<p class="muted" style="font-size:12px">' + (bp.mode === "active" ?
 				"Automatic: this is written to the battery inverter" : bp.mode === "standby" ?
 				"choose Automatic as battery mode in Home Assistant to let this steer the battery" :

@@ -659,11 +659,8 @@ typedef struct data_s {
 	char *solar_json;
 
 	/* battery_plan: the last plan as JSON (mangrid thread writes, http
-	 * thread reads) and what the script published on compare_topic;
-	 * protected by solar_mutex */
+	 * thread reads); protected by solar_mutex */
 	char *plan_json;
-	char plan_script[64];
-	time_t plan_script_when;	/* monotonic, 0: never */
 	char plan_command[16];		/* what the plan does (IDLE, CHARGE, ...), "": none */
 	double plan_setpoint;		/* W, what the plan asks (ZERO: the estimate) */
 
@@ -2646,7 +2643,6 @@ typedef struct sensor_topic_s {
 	int no_sensors;
 } sensor_topic_t;
 
-static void on_plan_compare(data_t *d, const struct mosquitto_message *msg, void *priv);
 static void on_trafo_state(data_t *d, const struct mosquitto_message *msg, void *priv);
 static void on_trafo_init(data_t *d, void *priv);
 static int trafo_any_false_stop(const inverter_t *i);
@@ -2752,8 +2748,6 @@ static void add_config_topics(data_t *d) {
 		}
 
 	// what command_from_db decided, next to the battery plan
-	if (d->cfg.plan_mode != PLAN_MODE_OFF && d->cfg.plan_compare_topic)
-		add_topic(d, d->cfg.plan_compare_topic, NULL, NULL, on_plan_compare, NULL, 0);
 
 	// the CAN bus of a Sunny Island cluster
 	for (int i = 0; i < d->no_inverters; i++) {
@@ -6179,19 +6173,6 @@ static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 	return bp_command(name);
 }
 
-/* what the script published on compare_topic, as text */
-static void on_plan_compare(data_t *d, const struct mosquitto_message *msg, void *priv) {
-	int len = msg->payloadlen;
-
-	pthread_mutex_lock(&d->solar_mutex);
-	if (len < 0) len = 0;
-	if (len >= (int)sizeof(d->plan_script)) len = sizeof(d->plan_script) - 1;
-	memcpy(d->plan_script, msg->payload, len);
-	d->plan_script[len] = '\0';
-	d->plan_script_when = monotonic_s();
-	pthread_mutex_unlock(&d->solar_mutex);
-}
-
 static json_t *age_json(time_t now, time_t when);
 
 static json_t *plan_limit_json(double w) {
@@ -6215,8 +6196,7 @@ static void plan_manage(data_t *d) {
 	bp_plan_t o;
 	double now_d = monotonic_d();
 	time_t now = monotonic_s();
-	char name[128], reason[512], script[64] = "";
-	time_t script_when;
+	char name[128], reason[512];
 	int source, active;
 
 	in.command = plan_command(d, time(NULL), name, sizeof(name));
@@ -6302,11 +6282,6 @@ static void plan_manage(data_t *d) {
 		logged_valid = 1;
 	}
 
-	pthread_mutex_lock(&d->solar_mutex);
-	if (d->plan_script_when) snprintf(script, sizeof(script), "%s", d->plan_script);
-	script_when = d->plan_script_when;
-	pthread_mutex_unlock(&d->solar_mutex);
-
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
 			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: o, s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
@@ -6338,12 +6313,6 @@ static void plan_manage(data_t *d) {
 		json_object_set_new(j, "dayplan", cmd >= 0 ? json_string(bp_command_name(cmd)) : json_null());
 		json_object_set_new(j, "command_source", c->dayplan_mode == PLAN_MODE_ON && cmd >= 0 ?
 				json_string("day_planner") : json_string("commands"));
-	}
-	if (c->plan_compare_topic) {
-		json_object_set_new(j, "script", script_when ? json_string(script) : json_null());
-		json_object_set_new(j, "script_age", age_json(now, script_when));
-		json_object_set_new(j, "agree", !script_when ? json_null() :
-				!strcmp(script, o.label) ? json_true() : json_false());
 	}
 	char *text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(j);
