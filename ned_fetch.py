@@ -53,6 +53,8 @@ CURRENT = 2
 # name of the program, or $NED_USER_AGENT
 USER_AGENT = os.environ.get("NED_USER_AGENT", "ned_fetch/1.2 (domoctopus)")
 ACTIVITY = 1		# providing
+# the load (59) is consumption: 2 (consuming) first, else 1
+ACTIVITIES = { 59: (2, 1) }
 PER_PAGE = 200
 
 class ApiError(Exception):
@@ -119,13 +121,13 @@ def classifications(key, opener=None):
 		out[name] = last_id(r.get("@id", r.get("id")))
 	return out
 
-def utilizations(key, typ, classification, after, before, opener=None):
+def utilizations(key, typ, classification, after, before, opener=None, activity=ACTIVITY):
 	"""the records of one type and classification from date after (YYYY-MM-DD)
 	until date before"""
 	q = urllib.parse.urlencode([
 		("point", POINT), ("type", typ), ("granularity", GRANULARITY),
 		("granularitytimezone", TIMEZONE), ("classification", classification),
-		("activity", ACTIVITY), ("validfrom[after]", after),
+		("activity", activity), ("validfrom[after]", after),
 		("validfrom[strictly_before]", before), ("itemsPerPage", PER_PAGE),
 	])
 	return get_all("/v1/utilizations?" + q, key, opener)
@@ -164,10 +166,22 @@ def fetch(key, days_back, days_ahead, opener=None, today=None, log=None):
 	for typ in TYPES:
 		for cl, a, b in ((CURRENT, today - days_back*day, today + day),
 				(FORECAST, today - day, today + (days_ahead + 1)*day)):
+			what = "%s %s" % (TYPES[typ], "forecast" if cl == FORECAST else "current")
 			try:
-				recs = utilizations(key, typ, cl, a.isoformat(), b.isoformat(), opener)
+				# the load is consumption: NED's manual doesn't say which
+				# activity it has, an empty answer is no error, so try both
+				recs = []
+				for act in ACTIVITIES.get(typ, (ACTIVITY,)):
+					recs = utilizations(key, typ, cl, a.isoformat(), b.isoformat(), opener, act)
+					if recs: break
 			except ApiError as e:
-				errors.append("%s %s: %s" % (TYPES[typ], "forecast" if cl == FORECAST else "current", e))
+				errors.append("%s: %s" % (what, e))
+				continue
+			if not recs:
+				# without the load there is no share of wind and solar:
+				# the planner can't estimate prices
+				errors.append("%s: no data (activity %s)" % (what,
+					" and ".join(str(x) for x in ACTIVITIES.get(typ, (ACTIVITY,)))))
 				continue
 			out += rows(recs, typ, cl)
 			if log: log("%s %s: %d quarters" % (TYPES[typ], "forecast" if cl == FORECAST else "current", len(recs)))
@@ -248,6 +262,20 @@ def selftest():
 		assert False, "401 must raise"
 	except ApiError as e:
 		assert "HTTP 401" in str(e) and "API key" in str(e) and "Invalid API key" in str(e), str(e)
+	# the load: activity 2 first; empty there: activity 1; empty both: an error
+	load = Fake([
+		("/v1/utilizations?point=0&type=59&granularity=4&granularitytimezone=1&classification=2&activity=2",
+			{ "hydra:member": [] }),
+		("/v1/utilizations?point=0&type=59&granularity=4&granularitytimezone=1&classification=1&activity=2",
+			{ "hydra:member": [] }),
+		("/v1/utilizations?point=0&type=59&granularity=4&granularitytimezone=1&classification=1&activity=1",
+			{ "hydra:member": [] }),
+		("/v1/utilizations", { "hydra:member": [ rec("2026-12-01T00:00:00Z", 5.0) ] }),
+	])
+	r = fetch("k", 2, 7, load, datetime.date(2026, 12, 1))
+	assert [x for x in r if x[1] == 59 and x[2] == CURRENT], "the measured load from activity 1"
+	assert not [x for x in r if x[1] == 59 and x[2] == FORECAST], "no forecast of the load"
+	assert any("type=59" in u and "activity=2" in u for u in load.asked), "activity 2 asked first"
 	print("selftest OK")
 
 def main():
