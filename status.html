@@ -876,7 +876,10 @@ function renderSolar() {
 	}
 	const soc = S.battery_soc;
 	if (soc) {
-		html += '<div class="card"><h3>Battery state of charge ' + pill(soc.mode, "") + '</h3>';
+		// running: a row of batstats less than 2 minutes old; stale otherwise
+		const sage = soc.updated ? (Date.now() - Date.parse(soc.updated))/1000 : null;
+		html += '<div class="card"><h3>Battery state of charge ' +
+			(sage !== null && sage <= 120 ? pill("running", "on") : pill("stale", "bad")) + '</h3>';
 		if (soc.soc === undefined) html += '<p class="muted">no estimate yet (no rows in batstats)</p>';
 		else {
 			const age = soc.updated ? (Date.now() - Date.parse(soc.updated))/1000 : null;
