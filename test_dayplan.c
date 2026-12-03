@@ -234,9 +234,56 @@ static void test_fit(void) {
 	CHECK(dp_fit_prices(share, buy, sell, hour, 60, 48, &f) == -1, "an hour without quarters");
 }
 
+/* more variables: the Dutch share and the German wind and solar index */
+static void test_fitk(void) {
+	enum { N = 28*96 };
+	static double x[3*N], x1[N], xd[2*N], buy[N], sell[N];
+	static int hour[N];
+	dp_pricefit_t f, g;
+	unsigned r = 7;
+	double h1, h3;
+
+	// buy = 0.25 - 0.20 share - 0.15 wind_de - 0.05 solar_de + noise
+	for (int i = 0; i < N; i++) {
+		double sh, w, so;
+		r = r*1103515245 + 12345;
+		hour[i] = i/4%24;
+		sh = 0.1 + 0.8*((r >> 8)%1000)/1000.0;
+		r = r*1103515245 + 12345;
+		w = ((r >> 8)%1000)/1000.0;
+		so = hour[i] >= 8 && hour[i] < 16 ? 0.5*((r >> 4)%100)/100.0 : 0;
+		x[3*i] = sh; x[3*i + 1] = w; x[3*i + 2] = so;
+		x1[i] = sh;
+		xd[2*i] = sh; xd[2*i + 1] = 2*sh;	// dependent
+		buy[i] = 0.25 - 0.20*sh - 0.15*w - 0.05*so + 0.01*(((r >> 12)%100)/100.0 - 0.5);
+		sell[i] = buy[i] - 0.11;
+	}
+	CHECK(dp_fit_pricesk(x, 3, buy, sell, hour, N, 7*96, &f) == 0 && f.k == 3, "fitted, 3 variables");
+	CHECK(fabs(f.slopes[0] + 0.20) < 0.005 && fabs(f.slopes[1] + 0.15) < 0.005 &&
+			fabs(f.slopes[2] + 0.05) < 0.01 && f.slope == f.slopes[0],
+			"the slopes %.4f %.4f %.4f", f.slopes[0], f.slopes[1], f.slopes[2]);
+	CHECK(fabs(f.offset[3] - 0.25) < 0.003 && f.rms < 0.004, "offset %.4f, rms %.4f", f.offset[3], f.rms);
+	{
+		double xx[3] = { 0.5, 1, 0 };
+		CHECK(fabs(dp_fit_buyk(&f, 3, xx) - (0.25 - 0.10 - 0.15)) < 0.005, "predicted");
+	}
+	CHECK(dp_fit_pricesk(x1, 1, buy, sell, hour, N, 7*96, &g) == 0 && g.rms > 3*f.rms,
+			"the Dutch share alone: worse (rms %.4f against %.4f)", g.rms, f.rms);
+	CHECK(dp_fit_prices(x1, buy, sell, hour, N, 7*96, &g) == 0 && fabs(g.slope - g.slopes[0]) < 1e-15 &&
+			g.k == 1, "dp_fit_prices is k = 1");
+	CHECK(dp_fit_pricesk(xd, 2, buy, sell, hour, N, 7*96, &g) == -1, "dependent variables: no fit");
+	// on quarters it has not seen: the German index helps
+	h1 = dp_fit_holdout(x1, 1, buy, sell, hour, N, 7*96, 0.25);
+	h3 = dp_fit_holdout(x, 3, buy, sell, hour, N, 7*96, 0.25);
+	CHECK(isfinite(h1) && isfinite(h3) && h3 < h1/3, "holdout: %.4f with, %.4f without", h3, h1);
+	CHECK(isnan(dp_fit_holdout(x, 3, buy, sell, hour, 8*96, 7*96, 0.25)), "holdout: too few to fit");
+	CHECK(isnan(dp_fit_holdout(x, 3, buy, sell, hour, N, 7*96, 0)), "holdout: nothing held out");
+}
+
 int main(void) {
 	test_step();
 	test_fit();
+	test_fitk();
 	test_marginal();
 	test_arbitrage();
 	test_reference();

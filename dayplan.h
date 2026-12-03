@@ -100,9 +100,13 @@ void dp_free(dp_plan_t *pl);
 /* prices after the end of the known ones, from the share of wind and
  * solar in the load (NED): buy = offset of the hour of the day (UTC) +
  * slope x share, fitted by least squares on the known prices (an offset
- * per hour, one slope); sell = buy - the mean of buy - sell */
+ * per hour, one slope); sell = buy - the mean of buy - sell; or with
+ * more variables (the German wind and solar index): one slope each */
+#define DP_FIT_VARS	3
 typedef struct dp_pricefit_s {
-	double offset[24], slope, spread;
+	double offset[24], slope, spread;	/* slope: slopes[0] */
+	double slopes[DP_FIT_VARS];
+	int k;			/* variables */
 	double rms;		/* EUR/kWh, of the fit */
 	int n;			/* quarters it is fitted on, 0: no fit */
 } dp_pricefit_t;
@@ -113,5 +117,18 @@ int dp_fit_prices(const double *share, const double *buy, const double *sell, co
 		int n, int min_n, dp_pricefit_t *f);
 
 double dp_fit_buy(const dp_pricefit_t *f, int hour, double share);
+
+/* the same with k (1..DP_FIT_VARS) variables per quarter, x[i*k + j];
+ * -1 also if the variables are (nearly) dependent */
+int dp_fit_pricesk(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, int n, int min_n, dp_pricefit_t *f);
+
+double dp_fit_buyk(const dp_pricefit_t *f, int hour, const double *x);
+
+/* how good the model is on quarters it was not fitted on: fitted on the
+ * first quarters, the rms of the last frac of them (EUR/kWh); NAN if it
+ * can't be fitted; the quarters in the order of time */
+double dp_fit_holdout(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, int n, int min_n, double frac);
 
 #endif /* INCLUDE_DOMOCTOPUS_DAYPLAN_H */
