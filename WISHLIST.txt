@@ -1,5 +1,4 @@
 - fix ned download script
 - automatically reduce max power
-- can you also monitor the transformer temps of slave 1 and slave 2 (the same way as you do the master, take temps from CAN)
 - energyzero is often quite late with publising the gas price, find an extra source, monitor which source is best, if they match, and make an interactive command line program where the user can input the gas price from the official site
 

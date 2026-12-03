@@ -659,6 +659,15 @@ the status page; and the battery plan says it (trafo_false_stop, and in
 its reason), because the cluster won't do what the plan says then. The
 real repair is the contact: the Sunny Island keeps using the reading.
 
+The slaves are watched the same way: every new reading of their
+transformer from the CAN bus (0x191, 0x192) goes through a filter of its
+own, against the plausible value of the master and the other slave, on
+domoctopus/<name>/transformer_slave1 and _slave2, with the same three
+Home Assistant entities ("<name> slave 1 ..."), on the status page and
+in the false stop of the battery plan (a slave stops on its own reading
+too). The master's reference is the plausible value of the slaves: a
+suspect slave is left out.
+
 The energy meter and P1
 -----------------------
 

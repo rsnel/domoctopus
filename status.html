@@ -676,12 +676,18 @@ function renderSolar() {
 	}
 	const tr = S.transformer;
 	if (tr) {
+		const sls = tr.slaves || [], anyStop = tr.false_stop || sls.some(x => x.false_stop),
+			anySuspect = tr.suspect || sls.some(x => x.suspect);
 		html += '<div class="card"><h3>Transformer temperature ' +
-			(tr.false_stop ? pill("stopped on a false reading", "bad") :
-			 tr.suspect ? pill("reading not plausible", "warn") : pill("ok", "on")) + '</h3>' +
+			(anyStop ? pill("stopped on a false reading", "bad") :
+			 anySuspect ? pill("reading not plausible", "warn") : pill("ok", "on")) + '</h3>' +
 			kv([["plausible", H(num(tr.value, "°C", 1))],
-				["reading (" + tr.inverter + ")", H(num(tr.raw, "°C", 1) + (tr.suspect ? " (" + esc(tr.reason) + ")" : ""))],
-				["jumps of the reading", tr.jumps]]) +
+				["reading (" + tr.inverter + ", master)", H(num(tr.raw, "°C", 1) + (tr.suspect ? " (" + esc(tr.reason) + ")" : ""))],
+				["jumps of the reading", tr.jumps]].concat((tr.slaves || []).map(sl => ["slave " + sl.slave,
+					H(num(sl.value, "°C", 1) + " plausible, reading " + num(sl.raw, "°C", 1) +
+					(sl.false_stop ? " " + pill("stopped on a false reading", "bad") :
+					 sl.suspect ? " " + pill("not plausible: " + sl.reason, "warn") : "") +
+					' <span class="muted">(' + sl.jumps + ' jumps)</span>')]))) +
 			'<p class="muted" style="font-size:12px">the PTC has a bad contact; the Sunny Island acts on the reading</p></div>';
 	}
 	const soc = S.battery_soc;
