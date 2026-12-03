@@ -675,6 +675,59 @@ function renderSolar() {
 		}
 		html += '</div>';
 	}
+	// NED: is the data there, the coming days, what the planner makes of it
+	const ned = S.ned, dpn = S.day_planner;
+	if (ned !== undefined) {
+		if (!ned) html += '<div class="card"><h3>NED (wind and sun) ' + pill("no data", "warn") +
+			'</h3><p class="muted">no table ned yet, or not read yet (ned.sql, ned_fetch.py from cron)</p></div>';
+		else {
+			const now = S.time, ser = ned.series || [];
+			const last = ser.reduce((m, x) => Math.max(m, x.fetched), 0), age = now - last;
+			const until = (type, cl) => { const x = ser.find(y => y.type === type && y.classification === cl); return x ? x.until : null; };
+			const fc = until("wind", "forecast");
+			const ok = age < 3*3600 && fc && fc > now + 86400;
+			const pc = v => v === null ? "–" : num(100*v, "%", 0);
+			const eur = v => v === null ? "–" : num(100*v, "ct", 1);
+			html += '<div class="card" style="grid-column: 1 / -1"><h3>NED (wind and sun) ' + (ok ? pill("ok", "on") : pill(age >= 3*3600 ?
+				"fetched " + Math.round(age/3600) + " h ago" : "short forecast", "warn")) + '</h3>' +
+				'<p>' + [["wind", "wind on land"], ["wind_offshore", "wind at sea"], ["solar", "solar"], ["load", "load"]].map(([k, name]) =>
+					'<b>' + name + '</b> measured until ' + (until(k, "current") ? dayTime(until(k, "current")) : "–") +
+					', forecast until ' + (until(k, "forecast") ? dayTime(until(k, "forecast")) : "–")).join("<br>") +
+				'<br><span class="muted" style="font-size:12px">last fetched ' + (last ? dayTime(last) : "never") + '</span></p>' +
+				(ned.fit ? '<p>Price model: per hour of the day, ' + num(ned.fit.slope, "€/kWh", 3) +
+					' per unit of share of wind and sun in the load (rms ' + num(100*ned.fit.rms, "ct", 1) + ', ' +
+					ned.fit_quarters + ' quarters)</p>' :
+					'<p>' + pill("price model not yet", "warn") + ' ' + ned.fit_quarters + ' of ' + ned.fit_needed +
+					' quarters of measured NED data with prices (ned_fetch.py --days-back 28 fills it)</p>') +
+				(ned.days.length ? '<table><tr><th>Day</th><th class="num">wind + sun</th><th class="num">range</th>' +
+					'<th class="num">est. price</th><th class="num">cheapest</th><th class="num">dearest</th><th></th></tr>' +
+					ned.days.map(x =>
+					'<tr title="' + num(x.wind_gwh, "", 0) + ' GWh wind, ' + num(x.solar_gwh, "", 0) + ' GWh sun, ' +
+					num(x.load_gwh, "", 0) + ' GWh load' + (x.quarters < 96 ? ', ' + x.quarters + ' quarters' : '') +
+					'"><td>' + dayName(x.start) + '</td><td class="num">' + pc(x.share) +
+					'</td><td class="num muted">' + pc(x.share_min) + "–" + pc(x.share_max) +
+					'</td><td class="num">' + (x.price === null ? "–" : eur(x.price)) +
+					'</td><td class="num">' + (x.price === null ? "" : eur(x.price_min) + ' <span class="muted">' + hhmm(x.price_min_at) + '</span>') +
+					'</td><td class="num">' + (x.price === null ? "" : eur(x.price_max) + ' <span class="muted">' + hhmm(x.price_max_at) + '</span>') +
+					'</td><td>' + (x.kind ? pill(x.kind, x.kind.startsWith("much") ? "on" : "warn") : "") + '</td></tr>').join("") +
+					'</table><p class="muted" style="font-size:12px">wind + sun: the forecast share in the load of the ' +
+					'Netherlands; est. price: buy, from the price model (the known prices are in the chart above)</p>' :
+					'<p class="muted">no forecast</p>');
+			// what the planner concludes from it
+			if (dpn && dpn.predicted_until && dpn.predicted_price) {
+				const pp = dpn.predicted_price, full = dpn.kwh_max ? dpn.known_end_kwh/dpn.kwh_max : 0;
+				const keep = full >= 0.5 ? "keeps the battery largely full for it" :
+					full <= 0.2 ? "empties the battery before it, to refill when it is cheap" : "keeps part of it";
+				html += '<p><b>Planner:</b> prices known until ' + dayTime(dpn.until) + ', estimated from NED until ' +
+					dayTime(dpn.predicted_until) + '. Estimated most expensive ' + eur(pp.max) + ' at ' + dayTime(pp.max_at) +
+					', cheapest ' + eur(pp.min) + ' at ' + dayTime(pp.min_at) + ' (mean ' + eur(pp.mean) + '). ' +
+					'At the end of the known prices the plan has ' + num(dpn.known_end_kwh, "kWh", 0) + ' of ' +
+					num(dpn.kwh_max, "kWh", 0) + ' above the reserve: it ' + keep + '.</p>';
+			} else if (dpn) html += '<p class="muted"><b>Planner:</b> no estimated prices after the known ones ' +
+				(ned.fit ? '(no forecast after them)' : '(no price model yet)') + '.</p>';
+			html += '</div>';
+		}
+	}
 	const am = S.airco_modes;
 	if (am) {
 		html += '<div class="card"><h3>Airco modes ' + (am.conflict ? pill("conflict", "bad") : pill("ok", "on")) + '</h3>' +

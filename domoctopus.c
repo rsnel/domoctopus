@@ -684,6 +684,7 @@ typedef struct data_s {
 	double soc_cost_price;		/* EUR per extractable kWh AC, NAN: unknown */
 	/* day_planner: the last plan as JSON (mangrid writes, http reads) */
 	char *dayplan_json;
+	char *ned_json;			/* NED: the data and the coming days, the same */
 	char *airco_json;		/* the modes of the aircos, the same */
 
 	/* battery_control: the mode and setpoint of the cluster from the
@@ -4836,6 +4837,7 @@ static struct {
 	int ned_n;
 	long long ned_start[DAYPLAN_NED_MAX];
 	double ned_share[DAYPLAN_NED_MAX];
+	int fit_quarters;		/* quarters of prices and NED there were to fit on */
 	int predicted;			/* quarters of the plan after the known prices */
 	long long plan_end;		/* the end of the plan, with the predicted ones */
 	int warned_ned;
@@ -5193,6 +5195,154 @@ static void dayplan_ned_row(void *priv) {
 #define DAYPLAN_SHARE "SUM(IF(ned_type IN (1, 2, 51), ned_volume, 0))/" \
 	"NULLIF(SUM(IF(ned_type = 59, ned_volume, 0)), 0)"
 
+/* the state of the NED data (ned_fetch.py) and the coming days, for the
+ * status page: per type and classification how far it goes, per day of
+ * the forecast the share of wind and solar in the load and the price the
+ * fit estimates from it; every hour, with the fit */
+#define NED_DAYS		7
+#define NED_WINDY		0.6	/* share: a lot of wind and sun */
+#define NED_CALM		0.25	/* share: little: dark and calm */
+
+typedef struct ned_row_s {
+	long long type, cl, start, fetched;
+	double wind, solar, load;
+	my_bool null;
+} ned_row_t;
+
+static json_t *ned_series;
+
+static void ned_series_row(void *priv) {
+	ned_row_t *r = priv;
+	static const char *names[] = { [1] = "wind", [2] = "solar", [51] = "wind_offshore", [59] = "load" };
+
+	json_array_append_new(ned_series, json_pack("{s: s, s: s, s: I, s: I}",
+				"type", r->type >= 0 && r->type < 60 && names[r->type] ? names[r->type] : "?",
+				"classification", r->cl == 1 ? "forecast" : "current",
+				"until", (json_int_t)(r->start + DAYPLAN_QUARTER), "fetched", (json_int_t)r->fetched));
+}
+
+typedef struct ned_day_s {
+	long long start;
+	int n;
+	double share, wind, solar, load, smin, smax, pmin, pmax, psum;
+	long long smin_at, smax_at, pmin_at, pmax_at;
+	int pn;
+} ned_day_t;
+
+static ned_day_t ned_days[NED_DAYS + 2];
+static int ned_ndays;
+
+static void ned_forecast_row(void *priv) {
+	ned_row_t *r = priv;
+	time_t t = r->start;
+	struct tm tm;
+	ned_day_t *day;
+	double share;
+
+	if (r->null || r->load <= 0) return;
+	localtime_r(&t, &tm);
+	tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+	t = mktime(&tm);
+	if (!ned_ndays || ned_days[ned_ndays - 1].start != t) {
+		if (ned_ndays == NED_DAYS + 2) return;
+		day = &ned_days[ned_ndays++];
+		memset(day, 0, sizeof(*day));
+		day->start = t;
+		day->smin = day->pmin = INFINITY;
+		day->smax = day->pmax = -INFINITY;
+	} else day = &ned_days[ned_ndays - 1];
+	share = (r->wind + r->solar)/r->load;
+	day->n++;
+	day->share += share;
+	day->wind += r->wind;
+	day->solar += r->solar;
+	day->load += r->load;
+	if (share < day->smin) { day->smin = share; day->smin_at = r->start; }
+	if (share > day->smax) { day->smax = share; day->smax_at = r->start; }
+	if (dayplan.fit.n) {
+		double p = dp_fit_buy(&dayplan.fit, r->start/3600%24, share);
+		day->psum += p;
+		day->pn++;
+		if (p < day->pmin) { day->pmin = p; day->pmin_at = r->start; }
+		if (p > day->pmax) { day->pmax = p; day->pmax_at = r->start; }
+	}
+}
+
+static json_t *ned_num(double x, double scale) {
+	return isfinite(x) ? json_real(round(x*scale)/scale) : json_null();
+}
+
+static void ned_status(data_t *d, long long q) {
+	ned_row_t r = { 0 };
+	long long from = q, to = q + NED_DAYS*86400LL;
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &to },
+	};
+	MYSQL_BIND sres[4] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.type },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.cl },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.fetched },
+	};
+	MYSQL_BIND fres[4] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.wind, .is_null = &r.null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.solar },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.load },
+	};
+	json_t *j, *days = json_array();
+	char *text;
+
+	ned_series = json_array();
+	if (do_mysql_query_rows(d, sres, "SELECT ned_type, ned_classification, MAX(ned_start), "
+				"MAX(ned_fetched) FROM ned GROUP BY ned_type, ned_classification "
+				"ORDER BY ned_classification, ned_type", NULL, ned_series_row, &r)) {
+		json_decref(ned_series);
+		json_decref(days);
+		return;
+	}
+	ned_ndays = 0;
+	if (!do_mysql_query_rows(d, fres, "SELECT ned_start, "
+				"SUM(IF(ned_type IN (1, 51), ned_volume, 0)), "
+				"SUM(IF(ned_type = 2, ned_volume, 0)), SUM(IF(ned_type = 59, ned_volume, 0)) "
+				"FROM ned WHERE ned_classification = 1 AND ned_start >= ? AND ned_start < ? "
+				"GROUP BY ned_start HAVING COUNT(*) = 4 ORDER BY ned_start", param,
+				ned_forecast_row, &r))
+		for (int i = 0; i < ned_ndays; i++) {
+			ned_day_t *x = &ned_days[i];
+			double share = x->share/x->n;
+			json_array_append_new(days, json_pack("{s: I, s: i, s: o, s: o, s: I, s: o, s: I, "
+						"s: o, s: o, s: o, s: s, s: o, s: o, s: o, s: o, s: o}",
+					"start", (json_int_t)x->start, "quarters", x->n,
+					"share", ned_num(share, 1000),
+					"share_min", ned_num(x->smin, 1000), "share_min_at", (json_int_t)x->smin_at,
+					"share_max", ned_num(x->smax, 1000), "share_max_at", (json_int_t)x->smax_at,
+					"wind_gwh", ned_num(x->wind/1e6, 10), "solar_gwh", ned_num(x->solar/1e6, 10),
+					"load_gwh", ned_num(x->load/1e6, 10),
+					"kind", share >= NED_WINDY ? "much wind and sun" : share <= NED_CALM ?
+						"little wind and sun" : "",
+					"price", x->pn ? ned_num(x->psum/x->pn, 10000) : json_null(),
+					"price_min", x->pn ? ned_num(x->pmin, 10000) : json_null(),
+					"price_min_at", x->pn ? json_integer(x->pmin_at) : json_null(),
+					"price_max", x->pn ? ned_num(x->pmax, 10000) : json_null(),
+					"price_max_at", x->pn ? json_integer(x->pmax_at) : json_null()));
+		}
+	j = json_pack("{s: I, s: o, s: o, s: i, s: i}", "time", (json_int_t)time(NULL),
+			"series", ned_series, "days", days,
+			"fit_quarters", dayplan.fit_quarters, "fit_needed", 7*96);
+	if (dayplan.fit.n) json_object_set_new(j, "fit", json_pack("{s: f, s: f, s: f}",
+				"slope", round(10000*dayplan.fit.slope)/10000, "rms", round(10000*dayplan.fit.rms)/10000,
+				"spread", round(10000*dayplan.fit.spread)/10000));
+	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
+	json_decref(j);
+	pthread_mutex_lock(&d->solar_mutex);
+	free(d->ned_json);
+	d->ned_json = text;
+	pthread_mutex_unlock(&d->solar_mutex);
+}
+
 /* fit the prices on the share of the last days (every hour), and the
  * forecast of the share after the known prices; 1 if the forecast changed */
 static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
@@ -5226,6 +5376,7 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 			dayplan.warned_ned = 1;
 			return 0;
 		}
+		dayplan.fit_quarters = r.n;
 		if (dp_fit_prices(dayplan_fx, dayplan_fb, dayplan_fs, dayplan_fh, r.n, 7*96,
 					&dayplan.fit)) {
 			if (!dayplan.warned_ned) WARNING("day planner: %d quarters of prices and NED "
@@ -5237,6 +5388,8 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 					"per share of wind and solar in the load, rms %.4f EUR/kWh",
 					r.n, dayplan.fit.slope, dayplan.fit.rms);
 		}
+		// the status page: the data, the coming days (with the new fit)
+		ned_status(d, q);
 	}
 	if (!dayplan.fit.n) return 0;
 
@@ -5432,6 +5585,8 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	double with = 0, without = 0, moved = 0;
 	int k0 = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER, last = -1, unknown = 0;
 	int last_heat = -2, last_predicted = -1;
+	double known_end_kwh = NAN, pmin = INFINITY, pmax = -INFINITY, psum = 0;
+	long long pmin_at = 0, pmax_at = 0;
 	long long unknown_first = 0;	/* the first quarter without a forecast */
 	char *text;
 	double e0 = e, cost_price;
@@ -5449,6 +5604,13 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		if (e2 < 0) e2 = 0;
 		if (e2 > emax) e2 = emax;
 		int predicted = k >= known;
+		if (k == known) known_end_kwh = e;
+		if (predicted) {
+			long long s = dayplan.plan_start + (long long)k*DAYPLAN_QUARTER;
+			psum += q->buy;
+			if (q->buy < pmin) { pmin = q->buy; pmin_at = s; }
+			if (q->buy > pmax) { pmax = q->buy; pmax_at = s; }
+		}
 		if (cmd != last || heat != last_heat || predicted != last_predicted) {
 			const char *h = dayplan_heat_name(heat);
 			json_array_append_new(runs, json_pack("{s: I, s: s, s: f, s: f, s: o, s: b}",
@@ -5509,6 +5671,14 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	}
 	json_object_set_new(j, "forecast_unknown_first", unknown ? json_integer(unknown_first) : json_null());
 	json_object_set_new(j, "predicted_until", dayplan.predicted ? json_integer(dayplan.plan_end) : json_null());
+	if (dayplan.predicted) {
+		if (isnan(known_end_kwh)) known_end_kwh = e;
+		json_object_set_new(j, "known_end_kwh", json_real(round(10*known_end_kwh)/10));
+		json_object_set_new(j, "predicted_price", json_pack("{s: f, s: f, s: I, s: f, s: I}",
+					"mean", round(10000*psum/dayplan.predicted)/10000,
+					"min", round(10000*pmin)/10000, "min_at", (json_int_t)pmin_at,
+					"max", round(10000*pmax)/10000, "max_at", (json_int_t)pmax_at));
+	}
 	if (dayplan.fit.n) json_object_set_new(j, "price_fit", json_pack("{s: i, s: f, s: f, s: f}",
 				"quarters", dayplan.fit.n, "slope", round(10000*dayplan.fit.slope)/10000,
 				"rms", round(10000*dayplan.fit.rms)/10000,
@@ -8905,6 +9075,11 @@ static json_t *status_json(data_t *d) {
 		pthread_mutex_unlock(&d->solar_mutex);
 	}
 
+	if (c->dayplan_mode != PLAN_MODE_OFF && c->dayplan_extend) {
+		pthread_mutex_lock(&d->solar_mutex);
+		json_object_set_new(s, "ned", d->ned_json ? json_loads(d->ned_json, 0, NULL) : json_null());
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
 	if (c->dayplan_mode != PLAN_MODE_OFF && c->dayplan_heat_pump && c->no_aircos) {
 		pthread_mutex_lock(&d->solar_mutex);
 		if (d->airco_json) json_object_set_new(s, "airco_modes", json_loads(d->airco_json, 0, NULL));
