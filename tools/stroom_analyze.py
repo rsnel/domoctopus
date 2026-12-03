@@ -730,11 +730,11 @@ def predictability(rows, col, name):
 
 # ---------------------------------------------------------------- self test
 
-def selftest(args):
-    """a synthetic stroom database in SQLite: a house with a daily profile,
-    solar, a battery and prices, stored change-only as the real logger does;
-    the quarter energies must come out exactly"""
-    d = tempfile.mkdtemp(prefix="stroom_selftest_")
+def synthetic_db(d):
+    """a synthetic stroom database in SQLite in directory d: a house with a
+    daily profile, solar, a battery and prices, stored change-only as the
+    real logger does; (path, the truth per quarter in Wh, t0, days, the
+    outage of the logger)"""
     path = os.path.join(d, "stroom.sqlite")
     db = sqlite3.connect(path)
     c = db.cursor()
@@ -871,6 +871,14 @@ def selftest(args):
     db.commit()
     db.close()
     log("synthetic database:", len(rows), "rows of values")
+    return path, truth, t0, days, outage
+
+
+def selftest(args):
+    """the synthetic database (synthetic_db): the quarter energies must
+    come out exactly"""
+    d = tempfile.mkdtemp(prefix="stroom_selftest_")
+    path, truth, t0, days, outage = synthetic_db(d)
 
     # the command line client: TSV, NULL as the word or as \N, the
     # credentials in a temporary option file, not on the command line
