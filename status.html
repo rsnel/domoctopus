@@ -751,13 +751,13 @@ function renderSolar() {
 	const tr = S.transformer;
 	if (tr) {
 		// one row per unit, the same columns: the master and the slaves
-		const units = [{ name: tr.inverter + " master", raw: tr.raw, value: tr.value, jumps: tr.jumps,
+		const units = [{ name: "master", raw: tr.raw, value: tr.value, jumps: tr.jumps,
 			suspect: tr.suspect, reason: tr.reason, false_stop: tr.false_stop }].concat((tr.slaves || []).map(sl =>
 			({ name: "slave " + sl.slave, raw: sl.raw, value: sl.value, jumps: sl.jumps,
 			   suspect: sl.suspect, reason: sl.reason, false_stop: sl.false_stop })));
 		const anyStop = units.some(u => u.false_stop), anySuspect = units.some(u => u.suspect);
 		const state = u => u.false_stop ? pill("stopped", "bad") : u.suspect ? pill("suspect", "warn") : pill("ok", "on");
-		html += '<div class="card"><h3>Transformer temperature ' +
+		html += '<div class="card"><h3>Transformer temperature ' + esc(tr.inverter) + ' ' +
 			(anyStop ? pill("stopped on a false reading", "bad") :
 			 anySuspect ? pill("reading not plausible", "warn") : pill("ok", "on")) + '</h3>' +
 			'<table><tr><th>Unit</th><th class="num">Plausible</th><th class="num">Reading</th>' +
