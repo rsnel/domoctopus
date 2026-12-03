@@ -4804,6 +4804,8 @@ static struct {
 	long long acc_start;
 	double acc_kwh, acc_s, acc_last;
 	double acc_pv;			/* kWh of the solar panels in the quarter */
+	/* for the energy table: kWh in the quarter, AC */
+	double acc_grid_in, acc_grid_out, acc_bat_in, acc_bat_out, acc_solar;
 	int acc_curtailed;		/* solar control limited them: pv unknown */
 	double cnt_start[3];		/* the counters at its start (dayplan_counters) */
 	int cnt_valid[3];
@@ -5056,7 +5058,16 @@ static void dayplan_measure(data_t *d, time_t t) {
 			double pv = dayplan.acc_pv*DAYPLAN_QUARTER/dayplan.acc_s;
 			my_bool pv_null = dayplan.acc_curtailed || !d->no_solar;
 			long long start = dayplan.acc_start;
-			MYSQL_BIND param[8] = {
+			double sc = DAYPLAN_QUARTER/dayplan.acc_s;
+			double gin = dayplan.acc_grid_in*sc, gout = dayplan.acc_grid_out*sc;
+			double bin = dayplan.acc_bat_in*sc, bout = dayplan.acc_bat_out*sc;
+			double solar = dayplan.acc_solar*sc, stored;
+			my_bool stored_null;
+			pthread_mutex_lock(&d->solar_mutex);
+			stored_null = !(d->soc_est_when && now - d->soc_est_when < DAYPLAN_EST_FRESH);
+			stored = d->soc_e_kwh;
+			pthread_mutex_unlock(&d->solar_mutex);
+			MYSQL_BIND param[14] = {
 				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &kwh },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_HP],
@@ -5068,13 +5079,26 @@ static void dayplan_measure(data_t *d, time_t t) {
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_out, .is_null = &t_null },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t_in, .is_null = &tin_null },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pv, .is_null = &pv_null },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &gin },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &gout },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &bin },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &bout },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &solar },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &stored, .is_null = &stored_null },
 			};
 			dayplan_hist_put(start, kwh, null[DAYPLAN_HP] ? -1 : diff[DAYPLAN_HP], t_out);
 			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
 						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out, "
-						"netload_t_in, netload_solar_kwh ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ? ) "
+						"netload_t_in, netload_solar_kwh, netload_grid_in, netload_grid_out, "
+						"netload_bat_in, netload_bat_out, netload_pv, netload_stored ) "
+						"VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ) "
 						"ON DUPLICATE KEY UPDATE netload_t_in = VALUES(netload_t_in), "
 						"netload_solar_kwh = VALUES(netload_solar_kwh), "
+						"netload_grid_in = VALUES(netload_grid_in), "
+						"netload_grid_out = VALUES(netload_grid_out), "
+						"netload_bat_in = VALUES(netload_bat_in), "
+						"netload_bat_out = VALUES(netload_bat_out), "
+						"netload_pv = VALUES(netload_pv), netload_stored = VALUES(netload_stored), "
 						"netload_kwh = VALUES(netload_kwh), "
 						"netload_hp_kwh = VALUES(netload_hp_kwh), "
 						"netload_heat_kwh = VALUES(netload_heat_kwh), "
@@ -5093,6 +5117,8 @@ static void dayplan_measure(data_t *d, time_t t) {
 		}
 		dayplan.acc_start = q;
 		dayplan.acc_kwh = dayplan.acc_s = dayplan.acc_pv = 0;
+		dayplan.acc_grid_in = dayplan.acc_grid_out = dayplan.acc_bat_in = dayplan.acc_bat_out = 0;
+		dayplan.acc_solar = 0;
 		dayplan.acc_curtailed = 0;
 		// the counters at the start of a quarter that is measured from its start
 		for (int k = 0; k < DAYPLAN_COUNTERS; k++) {
@@ -5117,13 +5143,23 @@ static void dayplan_measure(data_t *d, time_t t) {
 	if (source == GRID_NONE || !fresh) return;
 	dayplan.acc_kwh += (g[0] + g[1] + g[2] + p_bat)*dt/3600000;
 	dayplan.acc_s += dt;
+	{	// the energy table: grid in/out (the meter: all phases together),
+		// battery in/out (+ delivering)
+		double gs = g[0] + g[1] + g[2];
+		if (gs > 0) dayplan.acc_grid_in += gs*dt/3600000;
+		else dayplan.acc_grid_out -= gs*dt/3600000;
+		if (p_bat > 0) dayplan.acc_bat_out += p_bat*dt/3600000;
+		else dayplan.acc_bat_in -= p_bat*dt/3600000;
+	}
 	// the solar panels, a measure of the sun (an inverter that is asleep
 	// at night makes nothing); limited by solar control: not the sun
 	for (int i = 0; i < d->no_solar; i++) {
 		inverter_t *v = d->solar[i];
 		pthread_mutex_lock(&v->mutex);
-		if (v->data_when && now - v->data_when < DAYPLAN_BATTERY_FRESH && v->total_power > 0)
+		if (v->data_when && now - v->data_when < DAYPLAN_BATTERY_FRESH && v->total_power > 0) {
 			dayplan.acc_pv += v->total_power*dt/3600000;
+			dayplan.acc_solar += v->total_power*dt/3600000;
+		}
 		if (v->solar_written >= 0 && v->solar_written < 0.99) dayplan.acc_curtailed = 1;
 		pthread_mutex_unlock(&v->mutex);
 	}

@@ -12,11 +12,27 @@ CREATE TABLE IF NOT EXISTS netload (
 	netload_dhw_kwh DOUBLE NULL,			-- the boiler for hot water (dhw.nrg)
 	netload_t_out DOUBLE NULL,			-- C outside at the end of the quarter
 	netload_t_in DOUBLE NULL,			-- C inside: the mean of the heated rooms
-	netload_solar_kwh DOUBLE NULL			-- the solar panels (NULL: limited by solar control)
+	netload_solar_kwh DOUBLE NULL,			-- the solar panels (NULL: limited by solar control)
+	-- the energy table (AC, kWh in the quarter): the grid (the meter, all
+	-- phases together), the battery cluster, the solar panels (also when
+	-- limited), and what the battery holds at the end (DC, kWh above the
+	-- reserve, the estimate)
+	netload_grid_in DOUBLE NULL,
+	netload_grid_out DOUBLE NULL,
+	netload_bat_in DOUBLE NULL,
+	netload_bat_out DOUBLE NULL,
+	netload_pv DOUBLE NULL,
+	netload_stored DOUBLE NULL
 );
 -- an older table:
 --   ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_t_in DOUBLE NULL;
 --   ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_solar_kwh DOUBLE NULL;
+--   ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_grid_in DOUBLE NULL,
+--	ADD COLUMN IF NOT EXISTS netload_grid_out DOUBLE NULL,
+--	ADD COLUMN IF NOT EXISTS netload_bat_in DOUBLE NULL,
+--	ADD COLUMN IF NOT EXISTS netload_bat_out DOUBLE NULL,
+--	ADD COLUMN IF NOT EXISTS netload_pv DOUBLE NULL,
+--	ADD COLUMN IF NOT EXISTS netload_stored DOUBLE NULL;
 
 -- the command the planner chose for every quarter, at its start (next to
 -- the table commands, to compare in dry_run)
