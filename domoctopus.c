@@ -5811,11 +5811,17 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	long long unknown_first = 0;	/* the first quarter without a forecast */
 	char *text;
 	double e0 = e, cost_price;
+	// the planned state of charge (%): from the estimate now, the energy
+	// above the reserve as a straight line up to 100 %
+	json_t *soc_plan = json_array();
+	double per_kwh = emax > 0 ? (100 - c->soc_reserve)/emax : 0;
+#define DAYPLAN_PCT(x)	fmin(100, fmax(0, round(10*(soc + ((x) - e0)*per_kwh))/10))
 
 	pthread_mutex_lock(&d->solar_mutex);
 	cost_price = d->soc_cost_price;
 	pthread_mutex_unlock(&d->solar_mutex);
 	dayplan_params(d, emax, &p);
+	json_array_append_new(soc_plan, json_pack("[I, f]", (json_int_t)time(NULL), DAYPLAN_PCT(e)));
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
 		int cmd = k == k0 ? dayplan.cmd : dp_command_q(&p, &dayplan.plan, dayplan.q, k, e);
@@ -5850,7 +5856,10 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		if (!dayplan.fc_age[k] && !unknown++)
 			unknown_first = dayplan.plan_start + (long long)k*DAYPLAN_QUARTER;
 		e = e2;
+		json_array_append_new(soc_plan, json_pack("[I, f]",
+					dayplan.plan_start + (long long)(k + 1)*DAYPLAN_QUARTER, DAYPLAN_PCT(e)));
 	}
+#undef DAYPLAN_PCT
 	j = json_pack("{s: s, s: s, s: I, s: I, s: I, s: f, s: f, s: f, s: f, s: f, s: f, s: f, "
 			"s: i, s: i, s: o}",
 			"mode", c->dayplan_mode == PLAN_MODE_ON ? "on" : "dry_run",
@@ -5868,6 +5877,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"quarters", known,
 			"forecast_unknown", unknown,
 			"runs", runs);
+	json_object_set_new(j, "soc_plan", soc_plan);
 	// the energy the battery gives (+) or gets (-) in the plan, AC, at the
 	// cost price of what is in it (without one: what is left is worth at
 	// the end of the plan); the saving: without - with - that
@@ -9468,6 +9478,46 @@ static time_t local_day_start(time_t t) {
 	return mktime(&tm);
 }
 
+/* our state of charge since the start of today: the value at the start
+ * of each quarter (the table dayplan), and now (the estimate) */
+typedef struct soc_hist_row_s {
+	long long start;
+	double soc;
+	json_t *rows;
+} soc_hist_row_t;
+
+static void soc_hist_row(void *priv) {
+	soc_hist_row_t *r = priv;
+
+	json_array_append_new(r->rows, json_pack("[I, f]", (json_int_t)r->start, round(10*r->soc)/10));
+}
+
+static json_t *soc_history(data_t *d, long long from) {
+	soc_hist_row_t r = { .rows = json_array() };
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.soc },
+	};
+	double est;
+	int fresh;
+
+	if (do_mysql_query_rows(d, result, "SELECT dayplan_start, dayplan_soc FROM dayplan "
+				"WHERE dayplan_start >= ? AND dayplan_soc IS NOT NULL ORDER BY dayplan_start",
+				param, soc_hist_row, &r)) {
+		json_decref(r.rows);
+		r.rows = json_array();
+	}
+	pthread_mutex_lock(&d->solar_mutex);
+	fresh = d->soc_est_when && monotonic_d() - d->soc_est_when < DAYPLAN_EST_FRESH;
+	est = d->soc_est;
+	pthread_mutex_unlock(&d->solar_mutex);
+	if (fresh) json_array_append_new(r.rows, json_pack("[I, f]", (json_int_t)time(NULL),
+				round(10*est)/10));
+
+	return r.rows;
+}
+
 static json_t *get_prices(data_t *d) {
 	time_t t = time(NULL), now = monotonic_s(), day_start = local_day_start(t);
 	long long from = day_start;
@@ -9579,6 +9629,8 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		// object is only used by this thread, so it may be changed)
 		json_object_set_new(p, "now", json_integer(time(NULL)));
 		json_object_set_new(p, "heat", heat_json(d));
+		json_object_set_new(p, "soc", soc_history(d,
+					json_integer_value(json_object_get(p, "day_start"))));
 		text = json_dumps(p, JSON_COMPACT);
 		json_decref(p);
 

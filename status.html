@@ -90,8 +90,8 @@ details .kv { margin-top: 6px; }
 .err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
 a.ext { color: var(--accent); }
 /* price chart: categorical slots 1 and 2, validated for both modes */
-#prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; }
-@media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; } }
+#prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; --soc: #d9a400; }
+@media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230; } }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
 .chart .grid line { stroke: var(--line); stroke-width: 1; }
@@ -101,6 +101,8 @@ a.ext { color: var(--accent); }
 .chart .buy { stroke: var(--buy); }
 .chart .sell { stroke: var(--sell); }
 .chart .gas { stroke: var(--gas); stroke-dasharray: 7 3; }
+.chart .soc { fill: none; stroke: var(--soc); stroke-width: 2.5; stroke-linejoin: round; }
+.chart .soc.plan { stroke-dasharray: 2 4; stroke-linecap: round; }
 .chart .label { fill: var(--fg); font-size: 12px; font-weight: 600; }
 .chart .now line { stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .chart .now text { fill: var(--fg); font-size: 12px; font-weight: 600; }
@@ -912,9 +914,22 @@ function stepChart(o) {
 
 	const box = o.el, t0 = o.t0, t1 = o.t1, now = o.now;
 	const strip = o.strip && o.strip.items.length ? o.strip : null;
-	const W = Math.max(box.clientWidth - 28, 320), H = strip ? 278 : 260, ml = 44, mr = 46, mt = strip ? 36 : 18, mb = 34;
+	const soc = o.soc && (o.soc.hist.length || o.soc.plan.length) ? o.soc : null;
+	const W = Math.max(box.clientWidth - 28, 320), H = strip ? 278 : 260, ml = 44, mr = soc ? 84 : 46, mt = strip ? 36 : 18, mb = 34;
 	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
 	const y = v => mt + (hi - v)/(hi - lo)*(H - mt - mb);
+	// the state of charge: 0 to 100 % on the right axis
+	const ys = v => mt + (100 - v)/100*(H - mt - mb);
+	const socAt = t => {
+		if (!soc) return null;
+		const pts = t <= now || !soc.plan.length ? soc.hist : soc.plan;
+		for (let i = 1; i < pts.length; i++)
+			if (pts[i-1][0] <= t && t <= pts[i][0])
+				return pts[i][0] === pts[i-1][0] ? pts[i][1] :
+					pts[i-1][1] + (pts[i][1] - pts[i-1][1])*(t - pts[i-1][0])/(pts[i][0] - pts[i-1][0]);
+		return null;
+	};
+	const pct = v => v === null ? "–" : v.toFixed(1) + " %";
 
 	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(o.aria) + '">';
 	// past part of the day, recessive
@@ -926,6 +941,12 @@ function stepChart(o) {
 	for (let v = lo; v <= hi + step/2; v += step)
 		svg += '<text x="' + (ml - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (+v.toFixed(2)) + '</text>';
 	svg += '<text x="' + (strip ? 2 : ml) + '" y="10" text-anchor="start">ct/kWh</text>';
+	if (soc) {
+		for (let v = 0; v <= 100; v += 25)
+			svg += '<line x1="' + (W - mr) + '" x2="' + (W - mr + 4) + '" y1="' + ys(v) + '" y2="' + ys(v) + '" stroke="var(--muted)"/>' +
+				'<text x="' + (W - 2) + '" y="' + (ys(v) + 4) + '" text-anchor="end">' + v + ' %</text>';
+		svg += '<text x="' + (W - 2) + '" y="10" text-anchor="end">SoC</text>';
+	}
 	// x: every 3 hours, midnight with the date
 	for (let t = t0; t <= t1; t += 3600) {
 		const d = new Date(t*1000);
@@ -954,6 +975,17 @@ function stepChart(o) {
 		if (d) svg += '<path class="series ' + s.cls + '" d="' + d + '"/>';
 		if (last) labels.push({ text: s.label, x: last.x, y: last.y });
 	}
+	// the state of charge: measured (ours) and planned, clipped to the plot
+	if (soc) {
+		const line = (pts, cls) => {
+			const q = pts.filter(p => p[1] !== null);
+			if (q.length < 2) return "";
+			return '<path class="soc' + cls + '" clip-path="url(#socclip)" d="' +
+				q.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + ys(p[1]).toFixed(1)).join("") + '"/>';
+		};
+		svg += '<clipPath id="socclip"><rect x="' + ml + '" y="' + (mt - 2) + '" width="' + (W - ml - mr) +
+			'" height="' + (H - mt - mb + 4) + '"/></clipPath>' + line(soc.hist, "") + line(soc.plan, " plan");
+	}
 	// direct labels at the end of each line, at least 14 px apart
 	labels.sort((a, b) => a.y - b.y);
 	for (let i = 1; i < labels.length; i++)
@@ -981,6 +1013,8 @@ function stepChart(o) {
 			'<text x="' + nx + '" y="' + (strip ? 11 : mt - 8) + '" text-anchor="middle">now ' + hhmm(now) + '</text></g>';
 		for (const s of o.series) if (at(s, now) !== null)
 			svg += '<circle class="dot" cx="' + nx + '" cy="' + y(at(s, now)/1000) + '" r="4.5" fill="var(--' + s.color + ')"/>';
+		if (socAt(now) !== null)
+			svg += '<circle class="dot" cx="' + nx + '" cy="' + ys(socAt(now)) + '" r="4.5" fill="var(--soc)"/>';
 	}
 	// hover layer
 	svg += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
@@ -988,14 +1022,17 @@ function stepChart(o) {
 
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	const head = '<div class="legend">' + o.series.map(s => '<span>' + sw(s.color) + esc(s.name) + '</span>').join("") +
+		(soc ? '<span>' + sw("soc") + 'state of charge (ours; dotted: planned), right axis</span>' : '') +
 		(strip ? '<span>' + strip.legend + '</span>' : '') +
 		'<span class="muted">' + o.legend + '</span></div>';
 	const stripAt = t => strip ? strip.items.find(a => a.start <= t && t < a.end) : null;
 	const cur = o.rows.filter(r => r.start <= now).pop();
 	const table = '<details><summary>table (' + o.rows.length + ' rows)</summary><table><tr><th>from</th>' +
-		o.series.map(s => '<th class="num">' + esc(s.name) + ' ct/kWh</th>').join("") + '</tr>' +
+		o.series.map(s => '<th class="num">' + esc(s.name) + ' ct/kWh</th>').join("") +
+		(soc ? '<th class="num">SoC</th>' : '') + '</tr>' +
 		o.rows.map(r => '<tr' + (r === cur ? ' style="font-weight:600"' : '') + '><td>' + quarter(r.start, r.end) + '</td>' +
-			o.series.map(s => '<td class="num">' + ct(at(s, r.start)) + '</td>').join("") + '</tr>').join("") + '</table></details>';
+			o.series.map(s => '<td class="num">' + ct(at(s, r.start)) + '</td>').join("") +
+			(soc ? '<td class="num">' + pct(socAt(r.start)) + '</td>' : '') + '</tr>').join("") + '</table></details>';
 	const wasOpen = box.querySelector("details[open]") !== null;
 	box.innerHTML = head + '<div class="chart">' + svg + '<div class="tip"></div></div>' + table;
 	if (wasOpen) box.querySelector("details").open = true;
@@ -1010,6 +1047,8 @@ function stepChart(o) {
 		tip.innerHTML = '<b>' + quarter(r.start, r.end) + '</b>' +
 			o.series.map(s => '<br>' + sw(s.color) + esc(s.name) + ' ' + ct(at(s, r.start))).join("") +
 			' <span class="muted">ct/kWh</span>' +
+			(soc && socAt(t) !== null ? '<br>' + sw("soc") + (t <= now ? 'state of charge ' : 'planned state of charge ') +
+				pct(socAt(t)) : '') +
 			(stripAt(t) ? '<br>' + esc(stripAt(t).title) : '');
 		tip.style.display = "block";
 		const px = (e.clientX - pt.left);
@@ -1056,7 +1095,9 @@ function renderPrices() {
 	const v = (s, t) => { const g = s.segs.find(g => g.start <= t && t < g.end); return g ? g.v : null; };
 
 	const strips = planStrips();
+	const dpl = S && S.day_planner;
 	stepChart({ el: box, t0: t0, t1: t1, now: now, rows: quarters, strip: strips.battery,
+		soc: { hist: P.soc || [], plan: dpl && dpl.soc_plan ? dpl.soc_plan : [] },
 		aria: "electricity price per quarter, buy and sell, and gas price per kWh, the planned battery actions above it",
 		series: [ gas, sell, buy ],
 		legend: 'now: buy <b>' + ct(v(buy, now)) + '</b>, sell <b>' + ct(v(sell, now)) + '</b>, gas <b>' +
