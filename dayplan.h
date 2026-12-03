@@ -86,6 +86,16 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 /* the command of quarter t at E (the nearest level) */
 int dp_command(const dp_plan_t *pl, int t, double e);
 
+/* within a quarter: NOCHRG (the battery supplies the deficit, keeps the
+ * surplus out) becomes ZERO (it also stores a passing surplus) when a kWh
+ * through the battery (eta^2) is worth more than exporting it and buying
+ * it back: sell < buy x eta^2; never with saldering (sell = buy); NODISC
+ * stays (the plan keeps the energy, ZERO would give some of it away) */
+int dp_within(const dp_params_t *p, int cmd, double buy, double sell);
+
+/* dp_command with dp_within on the prices of quarter t */
+int dp_command_q(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e);
+
 /* what extra kWh (AC, extra > 0) of net load in quarter t cost at E,
  * EUR: the best command for the extra load and what is left after it
  * (the value of the plan from quarter t + 1 on); the prices of the

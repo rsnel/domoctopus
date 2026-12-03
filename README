@@ -350,7 +350,13 @@ Python): eta AC <-> DC each way (0.926, from the counters of the
 cluster), standby W lost all the time, CHARGE and DISCHARGE at "power"
 W (0: max_power of battery_plan), ZERO/NODISC/NOCHRG at most that too;
 moving energy must earn "margin" EUR/kWh (half on buy, half on sell),
-against wear. The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
+against wear. Per quarter (one net load) ZERO is the same as NODISC
+(surplus) or NOCHRG (deficit); it only differs within the quarter, where
+it pumps passing solar through the battery and loses eta^2 on it. So the
+planner prefers NODISC and NOCHRG, and makes NOCHRG ZERO only when that
+pays within the quarter: sell < buy x eta^2 (never with saldering, sell =
+buy; from 2027 when the gap is larger than the loss). NODISC stays: the
+plan keeps that energy for later. The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
 EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin
 (manual commands: 129); with the 2027 prices (no saldering) 85 and 77.
 

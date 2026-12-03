@@ -5,7 +5,7 @@ import numpy as np, sys
 
 EMAX, ETA, PMAX, LOSS, LEV = 123.8, 0.926, 13.8/4, 0.025, 121
 Eg = np.linspace(0, EMAX, LEV)
-MODES6 = ['ZERO', 'NODISC', 'NOCHRG', 'IDLE', 'CHARGE', 'DISCHARGE']
+MODES6 = ['NODISC', 'NOCHRG', 'ZERO', 'IDLE', 'CHARGE', 'DISCHARGE']
 NUM = {'IDLE': 0, 'CHARGE': 1, 'DISCHARGE': 2, 'ZERO': 3, 'NODISC': 4, 'NOCHRG': 5}
 
 def cost(net, buy, sell):

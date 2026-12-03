@@ -5699,7 +5699,7 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 	dayplan_params(d, emax, &p);
 	for (int k = 0; k < known; k++) {
 		double g, gas = dayplan_gas_price(dayplan.plan_start + (long long)k*DAYPLAN_QUARTER);
-		double e2 = dp_step(&p, dp_command(&dayplan.plan, k, e), e, dayplan.q[k].net, &g);
+		double e2 = dp_step(&p, dp_command_q(&p, &dayplan.plan, dayplan.q, k, e), e, dayplan.q[k].net, &g);
 
 		dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e,
 				DAYPLAN_HP_KWH)/DAYPLAN_HP_KWH;
@@ -5814,7 +5814,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	dayplan_params(d, emax, &p);
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
-		int cmd = k == k0 ? dayplan.cmd : dp_command(&dayplan.plan, k, e);
+		int cmd = k == k0 ? dayplan.cmd : dp_command_q(&p, &dayplan.plan, dayplan.q, k, e);
 		int heat = k == k0 ? dayplan.cmd_heat : dayplan.heat[k];
 		double g, e2 = dp_step(&p, cmd, e, q->net, &g);
 
@@ -6008,7 +6008,7 @@ static void dayplan_manage(data_t *d) {
 		// the command of this quarter, kept until the next
 		long long prev = dayplan.cmd_start;
 		dayplan.cmd_start = q;
-		dayplan.cmd = dp_command(&dayplan.plan, 0, e);
+		dayplan.cmd = dp_command_q(&p, &dayplan.plan, dayplan.q, 0, e);
 		dayplan.cmd_e = e;
 		// a new choice, or none before it: it starts now
 		if (dayplan.heat[0] != dayplan.cmd_heat || prev != q - DAYPLAN_QUARTER)

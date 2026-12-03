@@ -113,8 +113,14 @@ static void test_arbitrage(void) {
 	dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
 	CHECK(count(&pl, 0, 24, 0, BP_CHARGE) == 0, "a spread below the losses: no charging");
 	CHECK(count(&pl, 68, 84, 50, BP_DISCHARGE) == 0, "and discharging only via ZERO");
-	CHECK(count(&pl, 68, 84, 50, BP_ZERO) + count(&pl, 68, 84, 50, BP_NOCHRG) == 16,
-			"the house from the battery in the evening");
+	CHECK(count(&pl, 68, 84, 50, BP_NOCHRG) == 16, "the house from the battery in the evening: NOCHRG");
+	// within the quarter (sell 0.22 < 0.33 x 0.857): ZERO
+	{
+		int k = 0;
+		for (int t = 68; t < 84; t++)
+			k += dp_command_q(&p, &pl, q, t, 50) == BP_ZERO;
+		CHECK(k == 16, "sell below buy x eta^2: NOCHRG becomes ZERO (%d)", k);
+	}
 	dp_free(&pl);
 
 	// 20 ct against 30 ct: 0.30 x 0.857 = 0.257 > 0.20, but not with 10 ct margin
@@ -141,9 +147,23 @@ static void test_arbitrage(void) {
 			forbidden += c == BP_CHARGE || c == BP_DISCHARGE;
 		}
 	CHECK(forbidden == 0, "4 modes: %d times CHARGE or DISCHARGE", forbidden);
-	CHECK(count(&pl, 0, 24, 0, BP_ZERO) + count(&pl, 0, 24, 0, BP_NODISC) == 24,
-			"solar surplus when empty: into the battery");
+	CHECK(count(&pl, 0, 24, 0, BP_NODISC) == 24, "solar surplus when empty: into the battery (NODISC)");
+	{	// saldering (sell = buy): ZERO never, also not within the quarter
+		int zero = 0;
+		for (int t = 0; t < 192; t++)
+			for (int i = 0; i < p.levels; i++) {
+				zero += pl.policy[t*p.levels + i] == BP_ZERO;
+				zero += dp_command_q(&p, &pl, q, t, i*p.emax/(p.levels - 1)) == BP_ZERO;
+			}
+		CHECK(zero == 0, "saldering: never ZERO (%d)", zero);
+	}
 	dp_free(&pl);
+	// dp_within: only NOCHRG, only when sell < buy x eta^2 (0.857)
+	CHECK(dp_within(&p, BP_NOCHRG, 0.30, 0.30) == BP_NOCHRG &&
+			dp_within(&p, BP_NOCHRG, 0.30, 0.26) == BP_NOCHRG &&
+			dp_within(&p, BP_NOCHRG, 0.30, 0.25) == BP_ZERO &&
+			dp_within(&p, BP_NODISC, 0.30, 0.10) == BP_NODISC &&
+			dp_within(&p, BP_IDLE, 0.30, 0.10) == BP_IDLE, "dp_within");
 
 	CHECK(dp_plan(&p, q, 0, 0, &pl) == 0 && dp_command(&pl, 0, 0) == BP_IDLE, "nothing known");
 	dp_free(&pl);

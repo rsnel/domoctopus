@@ -22,9 +22,12 @@
 #include "batplan.h"
 #include "dayplan.h"
 
-/* the order in which the commands are tried, the first one wins a tie
+/* the order in which the commands are tried, the first one wins a tie;
+ * per quarter (one net load) ZERO equals NODISC (surplus) or NOCHRG
+ * (deficit): it only differs within the quarter, where it pumps passing
+ * solar through the battery; so last of the three (see dp_within)
  * (as MODES6 in the backtest): ZERO is the natural choice */
-static const int dp_order[] = { BP_ZERO, BP_NODISC, BP_NOCHRG, BP_IDLE, BP_CHARGE, BP_DISCHARGE };
+static const int dp_order[] = { BP_NODISC, BP_NOCHRG, BP_ZERO, BP_IDLE, BP_CHARGE, BP_DISCHARGE };
 #define DP_ORDER_N	((int)(sizeof(dp_order)/sizeof(dp_order[0])))
 
 static double dp_min(double a, double b) {
@@ -179,6 +182,18 @@ int dp_command(const dp_plan_t *pl, int t, double e) {
 	else i = (int)lround(e/pl->emax*(pl->levels - 1));
 
 	return pl->policy[(size_t)t*pl->levels + i];
+}
+
+int dp_within(const dp_params_t *p, int cmd, double buy, double sell) {
+	if (cmd == BP_NOCHRG && sell < buy*p->eta*p->eta) return BP_ZERO;
+	return cmd;
+}
+
+int dp_command_q(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e) {
+	int cmd = dp_command(pl, t, e);
+
+	if (t < 0 || t >= pl->n) return cmd;
+	return dp_within(p, cmd, q[t].buy, q[t].sell);
 }
 
 /* the cheapest command at e with net load net in quarter t, the plan
