@@ -442,6 +442,17 @@ v_zonneplan_check puts our own buy price (v_electricity_price: epex plus
 the tables fee, tax, btw) next to Zonneplan's, to check those tables;
 v_zonneplan_check_gas does the same for gas (v_gas_price).
 
+Zonneplan is also a fallback: after the last price of our own (epex,
+egsi) the planner and the status page take Zonneplan's (the views
+v_zonneplan_electricity and v_zonneplan_gas, in millicent like
+price_views.sql; sell from 2027 without the energy tax, as ours), so the
+prices of tomorrow are there as soon as either source has them. Our own
+come first where both have a quarter. Without those views domoctopus uses
+our own only (and tries them again after a day). The prices of tomorrow
+arrive between about 13:00 and 15:00, so fetch more often then, e.g.:
+  */10 12-15 * * *  zonneplan_fetch.py --sql | mariadb stroom
+  37 0-11,16-23 * * *  zonneplan_fetch.py --sql | mariadb stroom
+
 Heat pump or gas (day_planner "heat_pump")
 ------------------------------------------
 

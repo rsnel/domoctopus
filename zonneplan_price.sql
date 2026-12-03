@@ -11,6 +11,25 @@ CREATE TABLE IF NOT EXISTS zonneplan_price (
 	PRIMARY KEY (zp_kind, zp_start)
 );
 
+-- the prices of Zonneplan as domoctopus uses them when they go further
+-- than our own (the fallback, see zp_query in domoctopus.c), in millicent
+-- like price_views.sql (needs its views): buy all-in; sell the same, from
+-- 2027 without the energy tax (the end of netting), as v_electricity_price
+CREATE OR REPLACE VIEW v_zonneplan_electricity AS
+SELECT zp_start,
+	ROUND(100000*zp_incl, 0) AS buy,
+	ROUND(100000*zp_incl, 0) - IF(YEAR(FROM_UNIXTIME(zp_start)) >= 2027,
+		ROUND(1000*ROUND((100+btw_percent)*tax_per_kwh, 3), 0), 0) AS sell
+FROM zonneplan_price
+JOIN v_tax_period ON tax_start <= zp_start AND tax_end > zp_start
+JOIN v_btw_period ON btw_start <= zp_start AND btw_end > zp_start
+WHERE zp_kind = 'electricity';
+
+CREATE OR REPLACE VIEW v_zonneplan_gas AS
+SELECT zp_start, ROUND(100000*zp_incl, 0) AS gas
+FROM zonneplan_price
+WHERE zp_kind = 'gas';
+
 -- our own buy price (v_electricity_price, price_views.sql) next to the one
 -- of Zonneplan, in ct/kWh: a difference that is the same in every quarter
 -- is a fee or a tax that differs (the tables fee, tax, btw)

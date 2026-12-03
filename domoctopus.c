@@ -4836,6 +4836,7 @@ static struct {
 	dp_pricefit_t fit;
 	time_t fit_fetched;		/* monotonic, 0: never */
 	long long ned_fetched;		/* MAX(ned_fetched) at the last fit */
+	time_t zp_failed, zp_gas_failed;	/* the views of Zonneplan, see zp_query */
 	int ned_n;
 	long long ned_start[DAYPLAN_NED_MAX];
 	double ned_share[DAYPLAN_NED_MAX];
@@ -5089,15 +5090,62 @@ static void dayplan_gas_row(void *priv) {
 	dayplan.gn++;
 }
 
+/* the prices with the fallback of Zonneplan (zonneplan_fetch.py, the
+ * views of zonneplan_price.sql): after the last price of our own, the
+ * ones of Zonneplan, so tomorrow is there as soon as either has it; our
+ * own sentinel (NULL) at the end only when Zonneplan has nothing after it.
+ * Without those views (the query fails) only our own, and the views are
+ * tried again after a day. The parameters: from, from, from */
+#define ZP_ELECTRICITY "SELECT epex_start, CAST(buy AS SIGNED), CAST(sell AS SIGNED) " \
+	"FROM v_electricity_price WHERE epex_start >= ? AND (buy IS NOT NULL OR " \
+	"epex_start > (SELECT COALESCE(MAX(zp_start), 0) FROM v_zonneplan_electricity)) " \
+	"UNION ALL SELECT zp_start, CAST(buy AS SIGNED), CAST(sell AS SIGNED) " \
+	"FROM v_zonneplan_electricity WHERE zp_start >= ? AND zp_start > (SELECT " \
+	"COALESCE(MAX(epex_start), 0) FROM v_electricity_price WHERE buy IS NOT NULL " \
+	"AND epex_start >= ?) ORDER BY 1"
+/* gas per gas day, from the one that covers 'from' on; the parameters:
+ * since (from - a day), from, since */
+#define ZP_GAS "SELECT egsi_start, CAST(gas AS SIGNED) FROM v_gas_price WHERE egsi_start >= (" \
+	"SELECT COALESCE(MAX(egsi_start), ?) FROM egsi WHERE egsi_start <= ?) AND (gas IS NOT NULL OR " \
+	"egsi_start > (SELECT COALESCE(MAX(zp_start), 0) FROM v_zonneplan_gas)) " \
+	"UNION ALL SELECT zp_start, CAST(gas AS SIGNED) FROM v_zonneplan_gas WHERE zp_start >= ? " \
+	"AND zp_start >= (SELECT COALESCE(MAX(egsi_start), 0) FROM egsi WHERE egsi_price IS NOT NULL) " \
+	"+ 86400 - 3600 ORDER BY 1"
+#define ZP_RETRY	86400	/* s, the views of Zonneplan again after a failure */
+
+/* failed: of the caller (one per thread and query), when the views
+ * failed; rows: a count that the row function increments, reset when
+ * the query with the views failed halfway */
+static int zp_query(data_t *d, MYSQL_BIND *result, const char *with, MYSQL_BIND *pwith,
+		const char *own, MYSQL_BIND *pown, void (*row)(void *), void *priv,
+		int *rows, time_t *failed) {
+	time_t now = monotonic_s();
+	int n = rows ? *rows : 0;
+
+	if (!*failed || now - *failed >= ZP_RETRY) {
+		if (!do_mysql_query_rows(d, result, with, pwith, row, priv)) {
+			if (*failed) VERBOSE("prices: the fallback of Zonneplan works (again)");
+			*failed = 0;
+			return 0;
+		}
+		if (!*failed) VERBOSE("prices: no views of Zonneplan (zonneplan_price.sql), our own "
+				"prices only; trying again in a day");
+		*failed = now;
+		if (rows) *rows = n;
+	}
+	return do_mysql_query_rows(d, result, own, pown, row, priv);
+}
+
 /* the gas prices from the gas day that covers q on (v_gas_price, as the
  * status page); on an error the old ones are kept */
 static void dayplan_gas(data_t *d, long long q) {
 	long long since = q - 86400, from = q;
 	int old_n = dayplan.gn;
 	dayplan_row_t r;
-	MYSQL_BIND param[2] = {
+	MYSQL_BIND param[3] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since },
 	};
 	MYSQL_BIND result[2] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
@@ -5105,10 +5153,10 @@ static void dayplan_gas(data_t *d, long long q) {
 	};
 
 	dayplan.gn = 0;
-	if (do_mysql_query_rows(d, result, "SELECT egsi_start, CAST(gas AS SIGNED) "
+	if (zp_query(d, result, ZP_GAS, param, "SELECT egsi_start, CAST(gas AS SIGNED) "
 				"FROM v_gas_price WHERE egsi_start >= ("
 				"SELECT COALESCE(MAX(egsi_start), ?) FROM egsi WHERE egsi_start <= ?) "
-				"ORDER BY egsi_start", param, dayplan_gas_row, &r)) {
+				"ORDER BY egsi_start", param, dayplan_gas_row, &r, &dayplan.gn, &dayplan.zp_gas_failed)) {
 		if (!dayplan.warned_gas) WARNING("day planner: unable to get the gas prices");
 		dayplan.warned_gas = 1;
 		dayplan.gn = old_n;
@@ -5633,7 +5681,11 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 	long long from = q, old_last = dayplan.n ? dayplan.start[dayplan.n - 1] : 0;
 	int old_n = dayplan.n;
 	dayplan_row_t r;
-	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND param[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+	};
 	MYSQL_BIND result[3] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.buy, .is_null = &r.buy_null },
@@ -5644,10 +5696,10 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 				DAYPLAN_PRICES_REFRESH) && (!old_n || dayplan.start[0] == q))
 		return 0;
 	dayplan.n = 0;
-	if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
-				"CAST(sell AS SIGNED) FROM v_electricity_price "
+	if (zp_query(d, result, ZP_ELECTRICITY " LIMIT 300", param, "SELECT epex_start, "
+				"CAST(buy AS SIGNED), CAST(sell AS SIGNED) FROM v_electricity_price "
 				"WHERE epex_start >= ? ORDER BY epex_start LIMIT 300",
-				param, dayplan_price_row, &r)) {
+				param, dayplan_price_row, &r, &dayplan.n, &dayplan.zp_failed)) {
 		if (!dayplan.failed) WARNING("day planner: unable to get the electricity prices "
 				"from the database");
 		dayplan.failed = 1;
@@ -9445,11 +9497,13 @@ static void gas_row(void *priv) {
  * buy price of electricity, millicent/m3; from the gas day that covers
  * the start of today; the last row is the sentinel (NULL) of egsi */
 static json_t *get_gas_prices(data_t *d, long long from) {
+	static time_t zp_failed;
 	gas_row_t g = { .rows = json_array() };
 	long long since = from - 86400;
-	MYSQL_BIND param[2] = {
+	MYSQL_BIND param[3] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since },
 	};
 	MYSQL_BIND result[2] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &g.start },
@@ -9457,10 +9511,10 @@ static json_t *get_gas_prices(data_t *d, long long from) {
 	};
 
 	// the last gas day that started before 'from' and everything after
-	if (do_mysql_query_rows(d, result, "SELECT egsi_start, CAST(gas AS SIGNED) "
+	if (zp_query(d, result, ZP_GAS, param, "SELECT egsi_start, CAST(gas AS SIGNED) "
 				"FROM v_gas_price WHERE egsi_start >= ("
 				"SELECT COALESCE(MAX(egsi_start), ?) FROM egsi WHERE egsi_start <= ?) "
-				"ORDER BY egsi_start", param, gas_row, &g)) {
+				"ORDER BY egsi_start", param, gas_row, &g, NULL, &zp_failed)) {
 		json_decref(g.rows);
 		return NULL;
 	}
@@ -9521,8 +9575,11 @@ static json_t *soc_history(data_t *d, long long from) {
 static json_t *get_prices(data_t *d) {
 	time_t t = time(NULL), now = monotonic_s(), day_start = local_day_start(t);
 	long long from = day_start;
+	static time_t zp_failed;
 	price_row_t p = { .rows = json_array() };
-	MYSQL_BIND param[1] = {
+	MYSQL_BIND param[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
 	};
 	MYSQL_BIND result[3] = {
@@ -9538,10 +9595,10 @@ static json_t *get_prices(data_t *d) {
 	}
 
 	// the http thread waits for the mysql thread, never with d->mutex
-	if (do_mysql_query_rows(d, result, "SELECT epex_start, CAST(buy AS SIGNED), "
+	if (zp_query(d, result, ZP_ELECTRICITY, param, "SELECT epex_start, CAST(buy AS SIGNED), "
 				"CAST(sell AS SIGNED) FROM v_electricity_price "
 				"WHERE epex_start >= ? ORDER BY epex_start",
-				param, price_row, &p)) {
+				param, price_row, &p, NULL, &zp_failed)) {
 		json_decref(p.rows);
 		// keep showing the old prices of today, if there are any
 		if (prices.json && prices.day_start == day_start) {
