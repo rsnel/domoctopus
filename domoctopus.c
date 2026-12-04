@@ -6135,6 +6135,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"forecast_unknown", unknown,
 			"runs", runs);
 	json_object_set_new(j, "soc_plan", soc_plan);
+	json_object_set_new(j, "power_max", json_real(round(c->dayplan_power/100)/10));
 	json_object_set_new(j, "power", isnan(dayplan.cmd_power) ? json_null() :
 			json_real(round(dayplan.cmd_power/100)/10));
 	json_object_set_new(j, "loss_model", c->dayplan_lossmodel ? json_true() : json_false());

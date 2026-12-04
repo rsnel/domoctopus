@@ -100,8 +100,10 @@ details .kv { margin-top: 6px; }
 .err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
 a.ext { color: var(--accent); }
 /* price chart: categorical slots 1 and 2, validated for both modes */
-#prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; --soc: #d9a400; }
-@media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230; } }
+#prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; --soc: #d9a400;
+	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; }
+@media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230;
+	--chg: #40c057; --dis: #e64980; --zero: #9775fa; } }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
 .chart .grid line { stroke: var(--line); stroke-width: 1; }
@@ -122,14 +124,25 @@ a.ext { color: var(--accent); }
 /* the planned actions above the plot: what buys is the buy colour, what
  * sells the sell colour, holding is grey; the labels carry the meaning */
 .chart .act { stroke: var(--card); stroke-width: 2; }
-.chart .act.a-charge { fill: var(--buy); }
-.chart .act.a-discharge { fill: var(--sell); }
+.chart .act.a-charge { fill: var(--chg); }
+.chart .act.a-discharge { fill: var(--dis); }
 .chart .act.a-hold { fill: var(--line); }
+/* only charging (no discharge), only discharging, both (net zero):
+   hatched, they follow the net load */
+.chart .act.a-nodisc { fill: url(#hatch-chg); }
+.chart .act.a-nochrg { fill: url(#hatch-dis); }
+.chart .act.a-zero { fill: url(#hatch-zero); }
+.chart .hatch-bg { stroke: none; }
+.legend .sw.hatch { width: 22px; height: 6px; }
 .chart .act.a-heatpump { fill: var(--buy); }
 .chart .act.a-gas { fill: var(--gas); }
 .chart .act.predicted { opacity: .45; }
 .chart .actlabel { font-size: 10px; fill: #fff; font-weight: 600; pointer-events: none; }
-.chart .actlabel.a-hold { fill: var(--fg); }
+.chart .actlabel.a-hold, .chart .actlabel.a-nodisc, .chart .actlabel.a-nochrg,
+.chart .actlabel.a-zero, .chart .actlabel.pale { fill: var(--fg); }
+.chart .actlabel.a-nodisc, .chart .actlabel.a-nochrg, .chart .actlabel.a-zero {
+	stroke: var(--card); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; }
+.legend .sw.grad { width: 22px; height: 6px; }
 .legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; align-items: center; flex-wrap: wrap; }
 .legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 .tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line);
@@ -1061,14 +1074,20 @@ function stepChart(o) {
 
 	// the planned actions, a strip above the plot, a label where it fits
 	if (strip) {
+		// hatching for NODISC, NOCHRG and ZERO
+		svg += '<defs>' + [["chg", "chg"], ["dis", "dis"], ["zero", "zero"]].map(([id, c]) =>
+			'<pattern id="hatch-' + id + '" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+			'<rect class="hatch-bg" width="5" height="5" style="fill:color-mix(in srgb, var(--' + c + ') 18%, var(--card))"/>' +
+			'<rect class="hatch-bg" width="2" height="5" style="fill:var(--' + c + ')"/></pattern>').join("") + '</defs>';
 		svg += '<g>';
 		for (const a of strip.items) {
 			const xa = Math.max(x(a.start), ml), xb = Math.min(x(a.end), W - mr);
 			if (xb <= xa) continue;
 			svg += '<rect class="act a-' + a.cls + (a.predicted ? ' predicted' : '') + '" x="' + xa + '" y="16" width="' +
-				(xb - xa) + '" height="14" rx="2"><title>' + esc(a.title) + '</title></rect>';
+				(xb - xa) + '" height="14" rx="2"' + (a.fill ? ' style="fill:' + a.fill + '"' : '') +
+				'><title>' + esc(a.title) + '</title></rect>';
 			if (xb - xa > 6*a.label.length + 6)
-				svg += '<text class="actlabel a-' + a.cls + '" x="' + (xa + 3) + '" y="26">' + esc(a.label) + '</text>';
+				svg += '<text class="actlabel a-' + a.cls + (a.pale ? ' pale' : '') + '" x="' + (xa + 3) + '" y="26">' + esc(a.label) + '</text>';
 		}
 		svg += '</g>';
 	}
@@ -1213,8 +1232,15 @@ function renderPrices() {
 
 /* the plan of the day planner as strips: the battery command and the
  * heating (the runs of S.day_planner, until the end of the plan) */
-const ACT = { CHARGE: ["charge", "charge"], DISCHARGE: ["discharge", "discharge"], ZERO: ["zero", "hold"],
-	NODISC: ["no dis", "hold"], NOCHRG: ["no chg", "hold"], IDLE: ["idle", "hold"] };
+const ACT = { CHARGE: ["charge", "charge"], DISCHARGE: ["discharge", "discharge"], ZERO: ["zero", "zero"],
+	NODISC: ["no dis", "nodisc"], NOCHRG: ["no chg", "nochrg"], IDLE: ["idle", "hold"] };
+// CHARGE and DISCHARGE: the stronger, the darker (40% .. 100% of the colour)
+const actFill = (cls, power, max) => {
+	if (!power || !max || (cls !== "charge" && cls !== "discharge")) return null;
+	const f = Math.max(0, Math.min(1, power/max));
+	return { pale: f < 0.4,
+		fill: "color-mix(in srgb, var(--" + (cls === "charge" ? "chg" : "dis") + ") " + Math.round(40 + 60*f) + "%, var(--card))" };
+};
 function planStrips() {
 	const dp = S && S.day_planner;
 	if (!dp || !dp.runs || !dp.runs.length) return { battery: null, heat: null };
@@ -1233,10 +1259,17 @@ function planStrips() {
 		return out;
 	};
 	const pred = r => r.predicted ? " (estimated prices)" : "";
+	const pmax = dp.power_max || Math.max(0, ...dp.runs.map(r => r.power || 0));
+	const grad = c => '<span class="sw grad" style="background:linear-gradient(90deg, color-mix(in srgb, var(--' + c +
+		') 40%, var(--card)), var(--' + c + '))"></span>';
+	const pale = c => '<span class="sw hatch" style="background:repeating-linear-gradient(135deg, var(--' + c +
+		') 0 2px, color-mix(in srgb, var(--' + c + ') 18%, var(--card)) 2px 5px)"></span>';
 	const battery = { items: merge("cmdp", r => {
-			const a = ACT[r.command] || [r.command, "hold"];
-			return { label: a[0], cls: a[1], title: "battery: " + r.command + (r.power ? " at " + r.power.toFixed(1) + " kW" : "") + " planned" + pred(r) };
-		}), legend: 'battery plan: ' + sw("buy") + 'charge ' + sw("sell") + 'discharge ' + sw("line") + 'hold' +
+			const a = ACT[r.command] || [r.command, "hold"], g = actFill(a[1], r.power, pmax);
+			return { label: a[0], cls: a[1], fill: g ? g.fill : null, pale: g ? g.pale : false,
+				title: "battery: " + r.command + (r.power ? " at " + r.power.toFixed(1) + " kW" : "") + " planned" + pred(r) };
+		}), legend: 'battery plan: ' + grad("chg") + 'charge ' + grad("dis") + 'discharge (light: slow, dark: full power) ' +
+			pale("chg") + 'no discharge ' + pale("dis") + 'no charge ' + pale("zero") + 'zero ' + sw("line") + 'idle' +
 			(dp.mode === "on" ? '' : ' <span class="muted">(dry run)</span>') };
 	const heat = dp.heat === undefined ? null : { items: merge("heat", r => r.heat === null ?
 			{ label: "?", cls: "hold", title: "heating: unknown" } :
