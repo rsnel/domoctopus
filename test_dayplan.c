@@ -300,7 +300,50 @@ static void test_fitk(void) {
 	CHECK(isnan(dp_fit_holdout(x, 3, buy, sell, hour, N, 7*96, 0)), "holdout: nothing held out");
 }
 
+static void test_heat_runs(void) {
+	// a dip of the heat pump price for 2 quarters among gas: with runs of
+	// at least 4 quarters (1 h) the heat pump must be cheaper over the
+	// whole hour, not only in the dip
+	double hp[12], gas[12];
+	signed char out[12];
+	int sw;
+	for (int k = 0; k < 12; k++) { hp[k] = 0.20; gas[k] = 0.12; }
+	hp[4] = hp[5] = 0.10;	// 0.02 cheaper for 2 quarters, 0.08 more for the other 2
+	sw = dp_heat_runs(hp, gas, NULL, 12, 4, -1, 0, out);
+	int nhp = 0;
+	for (int k = 0; k < 12; k++) nhp += out[k];
+	CHECK(sw == 0 && nhp == 0, "a short dip that doesn't pay: no switch (%d switches, %d hp)", sw, nhp);
+	// a deep dip pays even with the hour: 4 quarters heat pump
+	hp[4] = hp[5] = 0.01;
+	sw = dp_heat_runs(hp, gas, NULL, 12, 4, -1, 0, out);
+	nhp = 0;
+	for (int k = 0; k < 12; k++) nhp += out[k];
+	CHECK(sw == 2 && nhp == 4 && out[4] && out[5], "a deep dip: an hour of heat pump around it (%d, %d)", sw, nhp);
+	// a cheap last 2 quarters: the last run may be short
+	for (int k = 0; k < 12; k++) hp[k] = 0.20;
+	hp[10] = hp[11] = 0.05;
+	sw = dp_heat_runs(hp, gas, NULL, 12, 4, -1, 0, out);
+	CHECK(sw == 1 && out[10] && out[11] && !out[9], "at the end a short run is fine");
+	// in force: the heat pump for 1 quarter, gas cheaper from now: it
+	// stays the heat pump until its hour is full
+	hp[10] = hp[11] = 0.20;
+	sw = dp_heat_runs(hp, gas, NULL, 12, 4, 1, 1, out);
+	CHECK(sw == 1 && out[0] && out[1] && out[2] && !out[3], "the run in force is finished first");
+	// in force long enough: switch at once
+	sw = dp_heat_runs(hp, gas, NULL, 12, 4, 1, 6, out);
+	CHECK(sw == 0 && !out[0] && !out[11], "a full run in force: switch at once");
+	// the same prices: never switch
+	for (int k = 0; k < 12; k++) hp[k] = gas[k];
+	sw = dp_heat_runs(hp, gas, NULL, 12, 4, 0, 0, out);
+	CHECK(sw == 0 && !out[0], "equal prices: stay");
+	// the plain cheaper choice per quarter without a minimum run
+	for (int k = 0; k < 12; k++) hp[k] = k%2 ? 0.10 : 0.20;
+	sw = dp_heat_runs(hp, gas, NULL, 12, 1, -1, 0, out);
+	CHECK(sw == 11 && out[1] && !out[0], "min_q 1: the cheaper one every quarter");
+}
+
 int main(void) {
+	test_heat_runs();
 	test_step();
 	test_fit();
 	test_fitk();

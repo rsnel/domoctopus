@@ -5872,30 +5872,37 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 		e = e2 < 0 ? 0 : e2 > emax ? emax : e2;
 	}
 
-	// against flipping: from the choice in force (this quarter or the one
-	// before), a choice stays at least heat_min_run s
-	long long q = dayplan.plan_start, since = 0;
-	int cur = -1;
+	// against flipping, with lookahead: from the choice in force (this
+	// quarter or the one before), every choice lasts at least
+	// heat_min_run s; the cheapest such sequence over the known prices, so
+	// it doesn't switch when it knows that it will soon regret it
+	long long q = dayplan.plan_start;
+	int cur = -1, run0 = 0, min_q = (c->dayplan_heat_min_run + DAYPLAN_QUARTER - 1)/DAYPLAN_QUARTER;
 	if (dayplan.cmd_start && dayplan.cmd_heat >= 0 && (dayplan.cmd_start == q ||
 				dayplan.cmd_start == q - DAYPLAN_QUARTER)) {
 		cur = dayplan.cmd_heat;
-		since = dayplan.heat_since;
+		run0 = (int)((q - dayplan.heat_since)/DAYPLAN_QUARTER);
+		if (run0 < 0) run0 = 0;
 	}
-	for (int k = 0; k < known; k++) {
-		long long s = q + (long long)k*DAYPLAN_QUARTER;
-		int raw = dayplan.heat[k];
-		if (raw < 0) {
+	for (int k = 0; k < known; ) {
+		if (dayplan.heat[k] < 0) {
 			cur = -1;
+			k++;
 			continue;
 		}
-		if (cur < 0) {
-			cur = raw;
-			since = s;
-		} else if (raw != cur && s - since >= c->dayplan_heat_min_run) {
-			cur = raw;
-			since = s;
+		// a stretch of quarters with both prices
+		int m = k, sw;
+		double hp[DAYPLAN_MAX], gas[DAYPLAN_MAX];
+		signed char out[DAYPLAN_MAX];
+		while (m < known && dayplan.heat[m] >= 0) {
+			hp[m - k] = dayplan.eprice[m]/dayplan.cop;
+			gas[m - k] = dayplan.gas_heat[m];
+			m++;
 		}
-		dayplan.heat[k] = cur;
+		sw = dp_heat_runs(hp, gas, NULL, m - k, min_q, cur, run0, out);
+		if (sw >= 0) for (int i = k; i < m; i++) dayplan.heat[i] = out[i - k];
+		cur = -1;
+		k = m;
 	}
 }
 

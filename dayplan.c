@@ -330,3 +330,81 @@ double dp_fit_holdout(const double *x, int k, const double *buy, const double *s
 	}
 	return sqrt(e2/cnt);
 }
+
+int dp_heat_runs(const double *hp, const double *gas, const double *w, int n,
+		int min_q, int cur, int run0, signed char *out) {
+	// state: source s (0 gas, 1 heat pump) and the length r of its run so
+	// far, 1 .. L (L: at least min_q, long enough to switch)
+	int L = min_q < 1 ? 1 : min_q, ns = 2*(L + 1), switches = 0;
+	const double eps = 1e-9;	// per switch: with equal costs fewer switches
+	double *cost, *next;
+	int *from;
+
+	if (n <= 0) return 0;
+	cost = malloc(ns*sizeof(*cost));
+	next = malloc(ns*sizeof(*next));
+	from = malloc((size_t)n*ns*sizeof(*from));
+	if (!cost || !next || !from) {
+		free(cost); free(next); free(from);
+		return -1;
+	}
+
+#define ST(s, r) ((s)*(L + 1) + (r))
+	for (int i = 0; i < ns; i++) cost[i] = INFINITY;
+	for (int s = 0; s < 2; s++) {
+		double q = (w ? w[0] : 1)*(s ? hp[0] : gas[0]);
+		if (cur < 0) {
+			cost[ST(s, 1)] = q;
+			from[ST(s, 1)] = -1;
+		} else if (s == cur) {
+			int r = run0 + 1 > L ? L : run0 + 1;
+			cost[ST(s, r)] = q;
+			from[ST(s, r)] = -1;
+		} else if (run0 >= L) {
+			cost[ST(s, 1)] = q + eps;
+			from[ST(s, 1)] = -1;
+		}
+	}
+	for (int k = 1; k < n; k++) {
+		int *fk = from + (size_t)k*ns;
+		for (int i = 0; i < ns; i++) next[i] = INFINITY;
+		for (int s = 0; s < 2; s++) for (int r = 1; r <= L; r++) {
+			double c0 = cost[ST(s, r)];
+			if (!isfinite(c0)) continue;
+			// stay
+			int r2 = r + 1 > L ? L : r + 1;
+			double c1 = c0 + (w ? w[k] : 1)*(s ? hp[k] : gas[k]);
+			if (c1 < next[ST(s, r2)]) {
+				next[ST(s, r2)] = c1;
+				fk[ST(s, r2)] = ST(s, r);
+			}
+			// switch, only after a full run
+			if (r < L) continue;
+			c1 = c0 + eps + (w ? w[k] : 1)*(s ? gas[k] : hp[k]);
+			if (c1 < next[ST(!s, 1)]) {
+				next[ST(!s, 1)] = c1;
+				fk[ST(!s, 1)] = ST(s, r);
+			}
+		}
+		double *t = cost; cost = next; next = t;
+	}
+
+	int best = -1;
+	for (int i = 0; i < ns; i++)
+		if (isfinite(cost[i]) && (best < 0 || cost[i] < cost[best])) best = i;
+	if (best < 0) {
+		free(cost); free(next); free(from);
+		return -1;
+	}
+	for (int k = n - 1; k >= 0; k--) {
+		out[k] = best >= L + 1;
+		if (k > 0) {
+			int prev = from[(size_t)k*ns + best];
+			if ((prev >= L + 1) != (best >= L + 1)) switches++;
+			best = prev;
+		}
+	}
+#undef ST
+	free(cost); free(next); free(from);
+	return switches;
+}

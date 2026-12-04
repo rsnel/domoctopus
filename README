@@ -519,10 +519,13 @@ otherwise be exported, the value of the stored energy when it comes out
 of the battery) divided by the COP (cop.c at the outdoor temperature,
 all the indoor units that heat a room running at half load) against the
 gas price of the gas day (v_gas_price) / (9.7694 kWh/m3 x
-boiler_efficiency). The heat pump is used whenever it is cheaper; gas
-does not help on its own. For now it is only decided and shown (the
-plan, the status page, the table dayplan); the switching of the aircos
-and the zones comes later.
+boiler_efficiency). Against flipping every choice lasts at least
+heat_min_run (default 3600 s), and the planner looks ahead over the
+known prices (dp_heat_runs): the cheapest sequence of heat pump and gas
+in which every run lasts that long, so it doesn't switch for a short dip
+that costs more over the rest of the hour, and it finishes the run in
+force first. The aircos and the gas zones follow the choice (see the
+mode per airco below).
 
 The mode of every airco is chosen in Home Assistant, a select per airco
 (the basement is one airco for all its rooms): heat (the planner decides

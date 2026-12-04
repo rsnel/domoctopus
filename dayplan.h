@@ -141,4 +141,15 @@ double dp_fit_buyk(const dp_pricefit_t *f, int hour, const double *x);
 double dp_fit_holdout(const double *x, int k, const double *buy, const double *sell,
 		const int *hour, int n, int min_n, double frac);
 
+/* heat pump (1) or gas (0) for n quarters, with lookahead: the cheapest
+ * sequence (sum of w[k] times the price of a kWh of heat, hp[k] or
+ * gas[k]; w NULL: 1) in which every run lasts at least min_q quarters,
+ * except the last one (cut off by the end); cur: the choice in force
+ * before quarter 0 (-1: none, free), run0: how many quarters it has
+ * already lasted; with equal costs the fewest switches; the choice per
+ * quarter in out[], returns the number of switches within out[] (-1: no
+ * memory, or no sequence) */
+int dp_heat_runs(const double *hp, const double *gas, const double *w, int n,
+		int min_q, int cur, int run0, signed char *out);
+
 #endif /* INCLUDE_DOMOCTOPUS_DAYPLAN_H */
