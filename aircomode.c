@@ -100,6 +100,7 @@ void am_wanted(int mode, int heat_pump, double setpoint, am_wanted_t *w) {
 	case AM_COOL:
 		w->power = 1;
 		w->mode = "cool";
+		w->target = setpoint;
 		w->why = "chosen";
 		return;
 	case AM_DRY:
@@ -132,7 +133,7 @@ void am_control(int mode, const double *temp, const double *setpoint, int n, dou
 	}
 	if (ctl->room < 0) return;
 	ctl->env = temp[ctl->room];
-	if (mode == AM_HEAT && isfinite(setpoint[ctl->room])) {
+	if ((mode == AM_HEAT || mode == AM_COOL) && isfinite(setpoint[ctl->room])) {
 		ctl->lo = setpoint[ctl->room] - band;
 		ctl->hi = setpoint[ctl->room] + band;
 	}

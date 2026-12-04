@@ -386,6 +386,7 @@ function renderRooms() {
 		if (!r.controlled) state = '<span class="muted">not controlled</span>';
 		else if (r.heat_off) state = pill("inhibited", "warn");
 		else if (r.mode === "off") state = pill("off");
+		else if (r.mode === "cool") state = pill("cool", "cool");
 		else if (r.by_airco && !r.floor_only) state = pill("airco heats", "on");
 		else state = onoff(r.open, "heating", "idle", "heat") +
 			(r.floor_only ? " " + pill("+ airco, radiators off", "on") : "");
@@ -851,7 +852,7 @@ function renderSolar() {
 			(am.behind ? '<p>' + pill("gas should help", "warn") + " " + esc(am.behind_reason) + '</p>' : "") +
 			kv(am.aircos.map(a => [a.airco.replace(/^airco_/, ""), H(aircoState(a))])) +
 			'<p class="muted" style="font-size:12px">domoctopus chooses heat, cool or off (auto); ' +
-			'the outdoor unit heats or cools, never both</p></div>';
+			'the outdoor unit heats or cools, never both (a room set to cool wins)</p></div>';
 	}
 	const tr = S.transformer;
 	if (tr) {

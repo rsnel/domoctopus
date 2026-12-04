@@ -25,6 +25,8 @@
 
 #define CONFIG_DEFAULT_PATH	"/etc/domoctopus/domoctopus.jsonc"
 
+/* a room uses off, heat and cool (with an airco); auto (of before) is
+ * read as heat */
 typedef enum climate_mode_e {
 	MODE_AUTO, MODE_OFF, MODE_COOL, MODE_HEAT, MODE_DRY, MODE_FAN_ONLY
 } climate_mode_t;
@@ -233,6 +235,7 @@ struct room_s {
 	/* an airco is sent to heat this room (airco_manage, mangrid thread,
 	 * under data.mutex): its gas heating stays off while this is fresh */
 	time_t airco_heats;		/* monotonic, 0: no */
+	time_t airco_cools;		/* the same, an airco is sent to cool it */
 	int by_airco;			/* warmtevraag: that is fresh */
 	int floor_only;			/* by_airco, but its zones stay (airco_keep_floor) */
 	time_t behind_since;		/* monotonic, the airco heats and it is

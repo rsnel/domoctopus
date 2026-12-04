@@ -761,7 +761,7 @@ static int parse_rooms(config_t *c, json_t *j) {
 		room->mode_state = xasprintf("domoctopus/radiator_%s/mode_state", id);
 		room->mode_command = xasprintf("domoctopus/radiator_%s/mode_command", id);
 		room->current_temperature = xasprintf("domoctopus/radiator_%s/current_temperature", id);
-		room->mode = MODE_AUTO;
+		room->mode = room->cooling_only ? MODE_OFF : MODE_HEAT;
 	}
 
 	// every connected zone and every radiator must be in a room

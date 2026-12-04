@@ -55,7 +55,8 @@ int am_conflict(const char *const *names, const int *chosen, const int *running,
 		char *why, size_t size);
 
 /* what to send to an airco: power, its mode (Faikin: heat, cool, dry)
- * and the target temperature (NAN: leave it, the unit keeps its own);
+ * and the target temperature (heat, cool: the setpoint; NAN: leave it,
+ * the unit keeps its own);
  * heat_pump: the decision of the day planner for this quarter (1 heat
  * pump, 0 gas, -1 unknown: gas), setpoint of its room (NAN: unknown) */
 typedef struct am_wanted_s {
@@ -72,8 +73,8 @@ void am_wanted(int mode, int heat_pump, double setpoint, am_wanted_t *w);
  * the reference room of an airco that serves more rooms (the basement):
  * heat, the room furthest below its setpoint, cool and dry the one
  * furthest above it; temp[i], setpoint[i] of its n rooms (NAN: unknown);
- * env NAN when no room has a temperature; heat: target the setpoint of
- * that room +- band, cool and dry: no target (lo = hi = NAN, the unit
+ * env NAN when no room has a temperature; heat and cool: target the
+ * setpoint of that room +- band, dry: no target (lo = hi = NAN, the unit
  * keeps its own) */
 typedef struct am_control_s {
 	double env, lo, hi;

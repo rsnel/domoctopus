@@ -728,16 +728,31 @@ typedef struct topic_s {
 	int oneshot;
 } topic_t;
 
+/* the modes of a room in HA: off, heat (gas, or the heat pump: the day
+ * planner decides) and cool (with an airco); a cooling_only room: off and
+ * cool; "auto" of before is heat (cooling_only: off) */
+static climate_mode_t room_mode_fix(const room_t *r, climate_mode_t m) {
+	if (m == MODE_OFF) return m;
+	if (m == MODE_COOL && r->no_aircos) return m;
+	if (r->cooling_only) return MODE_OFF;
+	return MODE_HEAT;
+}
+
 void on_room_mode_state(data_t *d, json_t *j, const char *topic, void *priv) {
 	room_t *r = priv;
 	const char *mode;
 
 	if (!mq_unpackj(j, topic, "{ s: s }", "mode", &mode)) return;
 
-	if (!strenum_to_enum(&hvacmode, mode, &r->mode)) {
+	climate_mode_t m;
+	if (!strenum_to_enum(&hvacmode, mode, &m)) {
 		WARNING("unexpected HVAC mode: %s", mode);
 		return;
 	}
+	// "auto" (before heat and cool) is heat now: put it right in HA
+	r->mode = room_mode_fix(r, m);
+	if (r->mode != m) mq_publishj(d->m, r->mode_state, "{ s: s }", "mode",
+			strenum_to_string(&hvacmode, r->mode));
 }
 
 void on_room_setpoint_state(data_t *d, json_t *j, const char *topic, void *priv) {
@@ -760,16 +775,16 @@ void on_room_mode_command(data_t *d, json_t *j, const char *topic, void *priv) {
 
         if (!mq_unpackj(j, topic, "s", &mode)) return;
 
-	if (!strenum_to_enum(&hvacmode, mode, &r->mode)) {
+	climate_mode_t m;
+	if (!strenum_to_enum(&hvacmode, mode, &m)) {
 		WARNING("unexpected HVAC mode: %s", mode);
 		return;
 	}
-
-	if (r->mode != MODE_OFF && r->mode != MODE_AUTO) {
-		WARNING("unsupported mode \"%s\", we only support \"auto\" and \"off\", "
-				"switching to \"auto\"", strenum_to_string(&hvacmode, r->mode));
-		r->mode = MODE_AUTO;
-	}
+	m = room_mode_fix(r, m);
+	if (strcmp(mode, strenum_to_string(&hvacmode, m)))
+		WARNING("room %s: mode \"%s\" not supported, \"%s\" instead", r->id, mode,
+				strenum_to_string(&hvacmode, m));
+	r->mode = m;
 
 	mq_publishj(d->m, r->mode_state, "{ s: s }", "mode", strenum_to_string(&hvacmode, r->mode));
 }
@@ -1015,6 +1030,16 @@ static double supply_from_deficit(data_t *d, double deficit, time_t now) {
 	return d->supply_target;
 }
 
+/* the action of a room in HA that its gas heating doesn't decide */
+static const char *room_action(const room_t *r, int by_airco, time_t now) {
+	int t = r->temp_valid && r->setpoint_valid;
+	if (r->heat_off || r->mode == MODE_OFF) return "off";
+	if (r->mode == MODE_COOL)
+		return r->airco_cools && now - r->airco_cools < AIRCO_HEATS_FRESH &&
+			t && r->temp > r->setpoint ? "cooling" : "idle";
+	return by_airco && t && r->setpoint > r->temp ? "heating" : "idle";
+}
+
 void warmtevraag(data_t *d) {
 	config_t *c = &d->cfg;
 	bool vraag = false, hot = false;
@@ -1072,9 +1097,14 @@ void warmtevraag(data_t *d) {
 		if (!r->no_zones && !r->no_radiators) {
 			// only an airco: nothing for the boiler
 			r->open = false;
-			mq_publishf(d->m, r->action, r->heat_off ? "off" : r->mode == MODE_OFF ? "off" :
-					by_airco && r->temp_valid && r->setpoint_valid &&
-					r->setpoint > r->temp ? "heating" : "idle");
+			mq_publishf(d->m, r->action, room_action(r, by_airco, now));
+		} else if (r->mode == MODE_COOL) {
+			// cooled by its airco: no gas
+			for (int k = 0; k < r->no_radiators; k++)
+				if (r->radiators[k]->type == RADIATOR_VALVE)
+					set_relay(d, &r->radiators[k]->relay, 0);
+			r->open = false;
+			mq_publishf(d->m, r->action, room_action(r, by_airco, now));
 		} else if (r->heat_off || (by_airco && !floor_only)) {
 			for (int k = 0; k < r->no_radiators; k++)
 				if (r->radiators[k]->type == RADIATOR_VALVE)
@@ -1083,7 +1113,7 @@ void warmtevraag(data_t *d) {
 			mq_publishf(d->m, r->action, r->heat_off ? "off" : r->temp_valid && r->setpoint_valid &&
 					r->setpoint > r->temp ? "heating" : "idle");
 		} else if (r->temp_valid && r->setpoint_valid) {
-			if (r->setpoint > r->temp && r->mode == MODE_AUTO) {
+			if (r->setpoint > r->temp && r->mode == MODE_HEAT) {
 				for (int k = 0; k < r->no_radiators; k++)
 					if (r->radiators[k]->type == RADIATOR_VALVE)
 						set_relay(d, &r->radiators[k]->relay, !floor_only);
@@ -1350,6 +1380,10 @@ void on_thermostat(data_t *d, json_t *j, const char *topic, void *priv) {
 void on_room_init(data_t *d, void *priv) {
 	room_t *r = priv;
 	char topic[128];
+	json_t *modes = json_pack("[s]", "off");
+
+	if (!r->cooling_only) json_array_append_new(modes, json_string("heat"));
+	if (r->no_aircos) json_array_append_new(modes, json_string("cool"));
 
 	if (snprintf(topic, sizeof(topic),"homeassistant/climate/vloerverwarming_%s/config",
 				r->id) >= sizeof(topic))
@@ -1358,7 +1392,7 @@ void on_room_init(data_t *d, void *priv) {
 
 	mq_publishj(d->m, topic,
 			"{ s: s, s: s+, s: s, s: s, s: s, s: s, s: s, s: s, s: s, "
-			"s: s, s: s, s: s, s: s, s: [ s, s ], s: f, s: O }",
+			"s: s, s: s, s: s, s: s, s: o, s: f, s: O }",
 			"name", r->name,
 			"unique_id", "vloerverwarming_", r->id,
 			"availability_topic", "domoctopus/status",
@@ -1372,7 +1406,7 @@ void on_room_init(data_t *d, void *priv) {
 			"mode_command_topic", r->mode_command,
 			"mode_state_template", "{{value_json.mode}}",
 			"mode_state_topic", r->mode_state,
-			"modes", "auto", "off",
+			"modes", modes,
 			"temp_step", r->setpoint_step, "device", d->device);
 }
 
@@ -6546,7 +6580,8 @@ static void airco_manage(data_t *d) {
 	static char *sent[AIRCO_MAX];		/* the last control message sent */
 	static time_t sent_when[AIRCO_MAX];	/* monotonic */
 	int cv_auto, econo, fresh_[AIRCO_MAX], heats[AIRCO_MAX], can_heat[AIRCO_MAX], is_auto[AIRCO_MAX];
-	int rooms_on[AIRCO_MAX];
+	int rooms_on[AIRCO_MAX], cool_rooms[AIRCO_MAX], room_cool[AIRCO_MAX], cool_blocked[AIRCO_MAX];
+	int cools[AIRCO_MAX];
 	static int auto_cooling[AIRCO_MAX];
 	double t_out;
 	static int behind_published = -1;
@@ -6557,7 +6592,7 @@ static void airco_manage(data_t *d) {
 	int chosen[AIRCO_MAX], running[AIRCO_MAX], heat = dayplan_heat_now(), found;
 	const char *names[AIRCO_MAX];
 	double setpoint[AIRCO_MAX];
-	double rtemp[AIRCO_MAX][8], rsp[AIRCO_MAX][8];
+	double rtemp[AIRCO_MAX][8], rsp[AIRCO_MAX][8], rsp_cool[AIRCO_MAX][8];
 	int nrooms[AIRCO_MAX];
 	char why[256];
 	json_t *all;
@@ -6589,9 +6624,14 @@ static void airco_manage(data_t *d) {
 		// a room whose climate is off in HA doesn't count: no setpoint;
 		// all its rooms off: the airco is off
 		rooms_on[i] = 0;
+		cool_rooms[i] = 0;
 		for (int r = 0; r < a->no_rooms; r++) {
 			if (a->rooms[r]->mode == MODE_OFF) continue;
 			rooms_on[i]++;
+			if (a->rooms[r]->mode == MODE_COOL) {
+				cool_rooms[i]++;
+				continue;
+			}
 			if (!a->rooms[r]->cooling_only) can_heat[i] = 1;
 			if (a->rooms[r]->setpoint_valid && !(a->rooms[r]->setpoint <= setpoint[i]))
 				setpoint[i] = a->rooms[r]->setpoint;
@@ -6600,7 +6640,10 @@ static void airco_manage(data_t *d) {
 		nrooms[i] = a->no_rooms < 8 ? a->no_rooms : 8;
 		for (int r = 0; r < nrooms[i]; r++) {
 			rtemp[i][r] = a->rooms[r]->temp_valid ? a->rooms[r]->temp : NAN;
-			rsp[i][r] = a->rooms[r]->setpoint_valid && a->rooms[r]->mode != MODE_OFF ?
+			// the heated rooms (cooled when auto cools), the rooms set to cool
+			rsp[i][r] = a->rooms[r]->setpoint_valid && a->rooms[r]->mode == MODE_HEAT ?
+				a->rooms[r]->setpoint : NAN;
+			rsp_cool[i][r] = a->rooms[r]->setpoint_valid && a->rooms[r]->mode == MODE_COOL ?
 				a->rooms[r]->setpoint : NAN;
 		}
 	}
@@ -6624,6 +6667,26 @@ static void airco_manage(data_t *d) {
 			chosen[i] = AM_OFF;
 			auto_cooling[i] = 0;
 		}
+	// a room set to cool in HA: its airco (in auto) cools it (to its
+	// setpoint); then the other auto aircos that would heat are off
+	// (gas heats their rooms): the outdoor unit heats or cools
+	int any_cool = 0;
+	for (int i = 0; i < n; i++) {
+		room_cool[i] = cool_rooms[i] && is_auto[i] && rooms_on[i];
+		if (room_cool[i]) {
+			chosen[i] = AM_COOL;
+			auto_cooling[i] = 0;
+			memcpy(rsp[i], rsp_cool[i], sizeof(rsp[i]));
+			setpoint[i] = NAN;
+			for (int r = 0; r < nrooms[i]; r++)
+				if (isfinite(rsp[i][r]) && !(rsp[i][r] >= setpoint[i])) setpoint[i] = rsp[i][r];
+		}
+		if (chosen[i] == AM_COOL || chosen[i] == AM_DRY) any_cool = 1;
+	}
+	for (int i = 0; i < n; i++) {
+		cool_blocked[i] = any_cool && is_auto[i] && chosen[i] == AM_HEAT;
+		if (cool_blocked[i]) chosen[i] = AM_OFF;
+	}
 
 	// economic while the battery is discharged to the grid for profit
 	pthread_mutex_lock(&d->solar_mutex);
@@ -6651,6 +6714,8 @@ static void airco_manage(data_t *d) {
 		if (!cv_auto) w.why = "not controlled: the CV auto switch is off";
 		else if (!rooms_on[i]) w.why = c->aircos[i].no_rooms > 1 ?
 			"the climate of its rooms is off" : "the climate of its room is off";
+		else if (room_cool[i]) w.why = "a room is set to cool";
+		else if (cool_blocked[i]) w.why = "another airco cools: gas heats";
 		else if (is_auto[i] && chosen[i] == AM_OFF) w.why = !can_heat[i] &&
 			!(isfinite(t_out) && t_out >= c->airco_cool_from) ? "auto: its rooms are not heated" :
 				"auto: warm outside, no room too warm";
@@ -6671,6 +6736,7 @@ static void airco_manage(data_t *d) {
 			int control = cv_auto && chosen[i] >= 0;
 			// it really heats its rooms: their gas heating goes off
 			heats[i] = control && c->airco_send && w.power && !strcmp(w.mode, "heat") && fresh_[i];
+			cools[i] = control && c->airco_send && w.power && !strcmp(w.mode, "cool") && fresh_[i];
 			if (w.power) {
 				json_object_set_new(ctl, "econo", econo ? json_true() : json_false());
 				am_control_t rc;
@@ -6734,6 +6800,7 @@ static void airco_manage(data_t *d) {
 			int low = heats[i] && room->temp_valid && room->setpoint_valid &&
 				room->setpoint - room->temp > AIRCO_BEHIND;
 			room->airco_heats = heats[i] ? now : 0;
+			room->airco_cools = cools[i] ? now : 0;
 			if (!low) room->behind_since = 0;
 			else if (!room->behind_since) room->behind_since = now;
 			if (low && now - room->behind_since >= AIRCO_BEHIND_TIME && !behind) {

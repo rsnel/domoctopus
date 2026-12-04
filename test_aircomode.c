@@ -69,7 +69,7 @@ int main(void) {
 	am_wanted(AM_HEAT, 1, NAN, &w);
 	CHECK(w.power == 0, "heat without a setpoint: gas");
 	am_wanted(AM_COOL, 0, 20.5, &w);
-	CHECK(w.power == 1 && !strcmp(w.mode, "cool") && isnan(w.target), "cool: its own target");
+	CHECK(w.power == 1 && !strcmp(w.mode, "cool") && w.target == 20.5, "cool: to the setpoint");
 	am_wanted(AM_DRY, -1, NAN, &w);
 	CHECK(w.power == 1 && !strcmp(w.mode, "dry"), "dry");
 	am_wanted(AM_OFF, 1, 20.5, &w);
@@ -85,8 +85,10 @@ int main(void) {
 		CHECK(c.room == 0 && c.env == 19.0 && c.lo == 19.5 && c.hi == 20.5,
 				"heat: the room furthest below its setpoint (1.0 below)");
 		am_control(AM_COOL, temp, sp, 3, 0.5, &c);
-		CHECK(c.room == 1 && c.env == 17.5 && isnan(c.lo) && isnan(c.hi),
-				"cool: the room furthest above it, no target");
+		CHECK(c.room == 1 && c.env == 17.5 && c.lo == 17.5 && c.hi == 18.5,
+				"cool: the room furthest above it (least below), its setpoint +- band");
+		am_control(AM_DRY, temp, sp, 3, 0.5, &c);
+		CHECK(c.room == 1 && isnan(c.lo) && isnan(c.hi), "dry: no target");
 		double t2[2] = { NAN, NAN }, s2[2] = { 20, 20 };
 		am_control(AM_HEAT, t2, s2, 2, 0.5, &c);
 		CHECK(c.room == -1 && isnan(c.env), "no temperature: nothing");

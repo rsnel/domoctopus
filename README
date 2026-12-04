@@ -40,6 +40,19 @@ Per room, domoctopus publishes the temperature it uses (from the sensors
 of the room) on domoctopus/radiator_<room>/current_temperature, the HA
 climate entity reads it from there.
 
+Every room with zones, radiators or an airco gets a climate entity in HA
+(MQTT discovery) with the modes off, heat and (with an airco) cool; a
+cooling_only room only off and cool. heat: gas, or the heat pump when
+the day planner says so; cool: its airco cools it to the setpoint, no
+gas. The mode auto of before is read as heat. A card for it in HA: the
+thermostat card with the feature "Climate HVAC modes":
+
+  type: thermostat
+  entity: climate.<the entity of the room>
+  features:
+    - type: climate-hvac-modes
+      hvac_modes: [off, heat, cool]
+
 mangrid power summary
 ---------------------
 
@@ -540,7 +553,10 @@ auto_cool_margin (default 2) C above its setpoint, until all are back
 within half of that, otherwise it is off. Every auto airco sees the same
 outdoor temperature, so they never heat and cool at once. A room whose
 climate is off in HA doesn't count (its setpoint is ignored); an airco
-whose rooms are all off is off, whatever its mode. The
+whose rooms are all off is off, whatever its mode. A room set to cool:
+its airco cools (in auto; a mode set by hand wins), to the setpoint of
+that room, and
+then every auto airco that would heat is off (gas heats its rooms). The
 5MXM90N is one outdoor unit: it heats or cools, never both, so an airco
 that heats (chosen or by hand) while another cools or dries is a
 conflict: a warning in the log and the binary sensor "Airco conflict"
