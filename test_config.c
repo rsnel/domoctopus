@@ -116,7 +116,7 @@ static void test_good(const char *path) {
 	CHECK(c.dayplan_mode == PLAN_MODE_DRY_RUN && c.dayplan_margin == 0.05 &&
 			c.dayplan_power == 9000 && c.dayplan_eta == 0.926 && c.dayplan_standby == 100 &&
 			c.dayplan_levels == 121 && c.dayplan_days == 7 && c.dayplan_modes == 0x3f &&
-			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 28 &&
+			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 400 && c.dayplan_fit_season == 30 &&
 			c.airco_remote == 1 && c.airco_control_interval == 60 && c.airco_band == 0.5 &&
 			c.airco_send == 0 && c.plan_derate_from == 82 && c.plan_derate_to == 90 &&
 			c.plan_derate_min == 4000 && c.plan_bumpy_power == 4000 && c.plan_bumpy_hold == 1800 && c.dayplan_heat_min_run == 3600 &&
@@ -267,6 +267,8 @@ static void test_broken(void) {
 			"day_planner.loss: the coefficients");
 	broken("dayplan power_levels", "\"power_steps\": 20", "\"power_levels\": [ 0.5, 1 ]",
 			"day_planner: power_levels: 1 first");
+	broken("dayplan fit_season", "\"fit_season\": 30", "\"fit_season\": 200",
+			"day_planner: fit_season must be between 0 (off) and 180 days");
 	broken("dayplan power_steps", "\"power_steps\": 20", "\"power_steps\": 33",
 			"day_planner: power_steps must be between 1 and 32");
 	broken("airco send", "\"send\": \"dry_run\",", "\"send\": \"yes\",",

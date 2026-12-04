@@ -308,31 +308,32 @@ void dp_free(dp_plan_t *pl) {
 	pl->n = 0;
 }
 
-int dp_fit_pricesk(const double *x, int k, const double *buy, const double *sell,
-		const int *hour, int n, int min_n, dp_pricefit_t *f) {
-	double sx[24][DP_FIT_VARS] = { { 0 } }, sy[24] = { 0 }, spread = 0, e2 = 0;
+int dp_fit_pricesw(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, const double *w, int n, int min_n, dp_pricefit_t *f) {
+	double sx[24][DP_FIT_VARS] = { { 0 } }, sy[24] = { 0 }, cnt[24] = { 0 }, spread = 0, e2 = 0, sw = 0;
 	double a[DP_FIT_VARS][DP_FIT_VARS + 1] = { { 0 } };
-	int cnt[24] = { 0 };
 
 	memset(f, 0, sizeof(*f));
 	if (k < 1 || k > DP_FIT_VARS || n < min_n || n < 48) return -1;
 	for (int i = 0; i < n; i++) {
-		if (hour[i] < 0 || hour[i] > 23) return -1;
-		for (int j = 0; j < k; j++) sx[hour[i]][j] += x[i*k + j];
-		sy[hour[i]] += buy[i];
-		cnt[hour[i]]++;
-		spread += buy[i] - sell[i];
+		double wi = w ? w[i] : 1;
+		if (hour[i] < 0 || hour[i] > 23 || !(wi >= 0)) return -1;
+		for (int j = 0; j < k; j++) sx[hour[i]][j] += wi*x[i*k + j];
+		sy[hour[i]] += wi*buy[i];
+		cnt[hour[i]] += wi;
+		spread += wi*(buy[i] - sell[i]);
+		sw += wi;
 	}
-	for (int h = 0; h < 24; h++) if (!cnt[h]) return -1;
-	// the slopes on the deviations from the mean of each hour: the
-	// normal equations, k x k
+	for (int h = 0; h < 24; h++) if (!(cnt[h] > 0)) return -1;
+	// the slopes on the deviations from the (weighted) mean of each hour:
+	// the normal equations, k x k
 	for (int i = 0; i < n; i++) {
 		int h = hour[i];
-		double d[DP_FIT_VARS], y = buy[i] - sy[h]/cnt[h];
+		double d[DP_FIT_VARS], y = buy[i] - sy[h]/cnt[h], wi = w ? w[i] : 1;
 		for (int j = 0; j < k; j++) d[j] = x[i*k + j] - sx[h][j]/cnt[h];
 		for (int j = 0; j < k; j++) {
-			for (int l = 0; l < k; l++) a[j][l] += d[j]*d[l];
-			a[j][k] += d[j]*y;
+			for (int l = 0; l < k; l++) a[j][l] += wi*d[j]*d[l];
+			a[j][k] += wi*d[j]*y;
 		}
 	}
 	// Gauss-Jordan with partial pivoting; a variable without variation
@@ -363,15 +364,20 @@ int dp_fit_pricesk(const double *x, int k, const double *buy, const double *sell
 		for (int j = 0; j < k; j++) o -= f->slopes[j]*sx[h][j];
 		f->offset[h] = o/cnt[h];
 	}
-	f->spread = spread/n;
+	f->spread = spread/sw;
 	f->n = n;
 	for (int i = 0; i < n; i++) {
 		double r = buy[i] - dp_fit_buyk(f, hour[i], x + i*k);
-		e2 += r*r;
+		e2 += (w ? w[i] : 1)*r*r;
 	}
-	f->rms = sqrt(e2/n);
+	f->rms = sqrt(e2/sw);
 
 	return 0;
+}
+
+int dp_fit_pricesk(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, int n, int min_n, dp_pricefit_t *f) {
+	return dp_fit_pricesw(x, k, buy, sell, hour, NULL, n, min_n, f);
 }
 
 double dp_fit_buyk(const dp_pricefit_t *f, int hour, const double *x) {
@@ -394,12 +400,17 @@ double dp_fit_buy(const dp_pricefit_t *f, int hour, double share) {
 
 double dp_fit_holdout(const double *x, int k, const double *buy, const double *sell,
 		const int *hour, int n, int min_n, double frac) {
+	return dp_fit_holdoutw(x, k, buy, sell, hour, NULL, n, min_n, frac);
+}
+
+double dp_fit_holdoutw(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, const double *w, int n, int min_n, double frac) {
 	dp_pricefit_t f;
 	int m = n - (int)(frac*n), cnt = 0;
 	double e2 = 0;
 
 	if (frac <= 0 || frac >= 1 || m >= n) return NAN;
-	if (dp_fit_pricesk(x, k, buy, sell, hour, m, min_n, &f)) return NAN;
+	if (dp_fit_pricesw(x, k, buy, sell, hour, w, m, min_n, &f)) return NAN;
 	for (int i = m; i < n; i++) {
 		double r = buy[i] - dp_fit_buyk(&f, hour[i], x + i*k);
 		e2 += r*r;

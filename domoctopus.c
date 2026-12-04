@@ -5381,9 +5381,33 @@ static double dayplan_fx[DAYPLAN_FIT_MAX], dayplan_fb[DAYPLAN_FIT_MAX], dayplan_
 static int dayplan_fh[DAYPLAN_FIT_MAX];
 static long long dayplan_ft[DAYPLAN_FIT_MAX];
 static double dayplan_F[DAYPLAN_FIT_MAX][DPF_N];	/* NAN: not known */
+static double dayplan_fw[DAYPLAN_FIT_MAX];	/* the weight of a quarter, dayplan_weights */
 /* the variables of one model, its rows */
 static double dayplan_kx[DPF_N*DAYPLAN_FIT_MAX], dayplan_kb[DAYPLAN_FIT_MAX], dayplan_ks[DAYPLAN_FIT_MAX];
 static int dayplan_kh[DAYPLAN_FIT_MAX];
+static double dayplan_kw[DAYPLAN_FIT_MAX];
+
+/* the weight of the quarters for the fit, seen from now: the recent days
+ * fully (exp(-age/30 days)), a day of an earlier year by how close it is
+ * in the time of year (a Gauss of season days), a little less per year
+ * back (x 0.7); the larger of both. So last December counts in December,
+ * last June hardly. season 0: every quarter 1 */
+#define DAYPLAN_RECENT		(30*86400.0)
+#define DAYPLAN_YEAR_DECAY	0.7
+static void dayplan_weights(int n, long long now, int season) {
+	for (int i = 0; i < n; i++) {
+		double age = now - dayplan_ft[i], dd, s;
+		if (!season) {
+			dayplan_fw[i] = 1;
+			continue;
+		}
+		// the distance in the time of year, days, -182.6 .. 182.6
+		dd = fmod(age/86400.0, 365.2425);
+		if (dd > 365.2425/2) dd -= 365.2425;
+		s = exp(-0.5*(dd/season)*(dd/season))*pow(DAYPLAN_YEAR_DECAY, age/(365.2425*86400));
+		dayplan_fw[i] = fmax(s, exp(-age/DAYPLAN_RECENT));
+	}
+}
 
 /* Saturday (1), Sunday or holiday (2) or a working day (0) at s, local */
 static int dayplan_day_kind(long long s) {
@@ -5419,6 +5443,7 @@ static int dayplan_rows(int n, int need, int mask, int *k) {
 		dayplan_kb[m] = dayplan_fb[i];
 		dayplan_ks[m] = dayplan_fs[i];
 		dayplan_kh[m] = dayplan_fh[i];
+		dayplan_kw[m] = dayplan_fw[i];
 		m++;
 	}
 	return m;
@@ -5843,7 +5868,7 @@ static void ned_status(data_t *d, long long q) {
 #define DAYPLAN_DE_BETTER	0.98	/* at least 2% lower rms */
 static void dayplan_select(int n) {
 	int universe = DPM_DAY, k, rows, mask = 0, old = dayplan.mask;
-	double best;
+	double best, hf;
 
 	for (int m = 0; m < 8; m++) dayplan.hold[m] = NAN;
 	memset(&dayplan.fit_m, 0, sizeof(dayplan.fit_m));
@@ -5863,8 +5888,11 @@ static void dayplan_select(int n) {
 	if (rows < 7*96) return;
 	dayplan.sel_quarters = rows;
 	dayplan_rows(n, universe, 0, &k);
-	best = dayplan.hold[0] = dp_fit_holdout(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh,
-			rows, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
+	// the holdout: the last quarter of them, at most the last two weeks
+	// (seen from now: the weights fit those)
+	hf = rows > 56*96 ? 14*96.0/rows : DAYPLAN_DE_HOLDOUT;
+	best = dayplan.hold[0] = dp_fit_holdoutw(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh,
+			dayplan_kw, rows, 7*96*(1 - DAYPLAN_DE_HOLDOUT), hf);
 	if (!isfinite(best)) return;
 	for (;;) {
 		int add = 0;
@@ -5872,23 +5900,25 @@ static void dayplan_select(int n) {
 		for (int g = 1; g < 8; g <<= 1) {
 			if (!(universe & g) || (mask & g)) continue;
 			dayplan_rows(n, universe, mask | g, &k);
-			double h = dayplan.hold[mask | g] = dp_fit_holdout(dayplan_kx, k, dayplan_kb, dayplan_ks,
-					dayplan_kh, rows, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
+			double h = dayplan.hold[mask | g] = dp_fit_holdoutw(dayplan_kx, k, dayplan_kb,
+					dayplan_ks, dayplan_kh, dayplan_kw, rows, 7*96*(1 - DAYPLAN_DE_HOLDOUT), hf);
 			if (h < b) { b = h; add = g; }
 		}
-		if (!add || !(b < DAYPLAN_DE_BETTER*best)) break;
+		// at least 2% better, and at least 0.01 ct (not rounding noise)
+		if (!add || !(b < DAYPLAN_DE_BETTER*best) || best - b < 1e-4) break;
 		mask |= add;
 		best = b;
 	}
 	// fitted on all quarters that have what it uses
 	rows = dayplan_rows(n, mask, mask, &k);
-	if (dp_fit_pricesk(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh, rows, 7*96, &dayplan.fit_m)) {
+	if (dp_fit_pricesw(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh, dayplan_kw, rows, 7*96,
+				&dayplan.fit_m)) {
 		memset(&dayplan.fit_m, 0, sizeof(dayplan.fit_m));
 		return;
 	}
 	if (mask & DPM_DE) {
 		rows = dayplan_rows(n, mask & ~DPM_DE, mask & ~DPM_DE, &k);
-		if (dp_fit_pricesk(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh, rows, 7*96,
+		if (dp_fit_pricesw(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh, dayplan_kw, rows, 7*96,
 					&dayplan.fit_m_nde))
 			memset(&dayplan.fit_m_nde, 0, sizeof(dayplan.fit_m_nde));
 	}
@@ -5953,7 +5983,8 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 			return 0;
 		}
 		dayplan.fit_quarters = r.n;
-		if (dp_fit_prices(dayplan_fx, dayplan_fb, dayplan_fs, dayplan_fh, r.n, 7*96,
+		dayplan_weights(r.n, time(NULL), c->dayplan_fit_season);
+		if (dp_fit_pricesw(dayplan_fx, 1, dayplan_fb, dayplan_fs, dayplan_fh, dayplan_fw, r.n, 7*96,
 					&dayplan.fit)) {
 			if (!dayplan.warned_ned) WARNING("day planner: %d quarters of prices and NED "
 					"data, too few to predict prices (a week is needed)", r.n);

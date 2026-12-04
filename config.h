@@ -408,6 +408,8 @@ typedef struct config_s {
 	int dayplan_days;		/* look back at most this many days for the net load */
 	int dayplan_extend;		/* h of predicted prices after the known ones (NED), 0: none */
 	int dayplan_fit_days;		/* days of prices and NED data to fit on */
+	int dayplan_fit_season;		/* days: the weight of a day of an earlier
+					   year, by its distance in the year; 0: all 1 */
 	int dayplan_heat_pump;		/* decide heat pump or gas per quarter (the rooms
 					   with an airco) */
 	int dayplan_heat_min_run;	/* s, a choice stays at least this long */

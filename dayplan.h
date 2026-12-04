@@ -168,11 +168,20 @@ int dp_fit_pricesk(const double *x, int k, const double *buy, const double *sell
 
 double dp_fit_buyk(const dp_pricefit_t *f, int hour, const double *x);
 
+/* the same, every quarter with a weight w[i] >= 0 (NULL: 1): weighted
+ * least squares (e.g. the same time of year and recent quarters more) */
+int dp_fit_pricesw(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, const double *w, int n, int min_n, dp_pricefit_t *f);
+
 /* how good the model is on quarters it was not fitted on: fitted on the
  * first quarters, the rms of the last frac of them (EUR/kWh); NAN if it
  * can't be fitted; the quarters in the order of time */
 double dp_fit_holdout(const double *x, int k, const double *buy, const double *sell,
 		const int *hour, int n, int min_n, double frac);
+/* the same with the weights of dp_fit_pricesw for the fit (the error on
+ * the last quarters is not weighted) */
+double dp_fit_holdoutw(const double *x, int k, const double *buy, const double *sell,
+		const int *hour, const double *w, int n, int min_n, double frac);
 
 /* a public holiday in the Netherlands (the days that work like a
  * Sunday for the load): New Year, Easter Monday, King's Day (27 April,

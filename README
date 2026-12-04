@@ -463,9 +463,14 @@ lower. Then it is fitted on all quarters that have what it uses. A
 predicted quarter without the German index uses the same model without
 it; after the last known gas price the last one counts. The status page
 shows what is used, the slopes (e.g. Saturday -2 ct) and the holdout rms
-of every model tried (hover). fit_days (7..400) is the history: longer
-teaches it more holidays and weekends, but the hours of the day shift
-with the seasons; 60 to 120 days is a good start.
+of every model tried (hover). fit_days (7..400, default 400) is the
+history, weighted (least squares with a weight per quarter, seen from
+now): the last month fully (exp(-age/30 days)), a day of an earlier year
+by how close it is in the time of year (a Gauss of fit_season days,
+default 30, times 0.7 per year back), the larger of both; so last
+December counts in December and last June hardly, the hours of the day
+follow the season and the holidays of last year are learnt from.
+fit_season 0: every day the same. The holdout is then the last two weeks.
 
 The French nuclear fleet matters too (on cold, still days France imports).
 Under REMIT every outage of a big unit is published; plants_fetch.py reads

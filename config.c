@@ -954,7 +954,8 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_days = 7;
 	c->dayplan_heat_pump = 1;
 	c->dayplan_extend = 24;
-	c->dayplan_fit_days = 28;
+	c->dayplan_fit_days = 400;
+	c->dayplan_fit_season = 30;
 	c->dayplan_heat_min_run = 3600;
 	double heat_margin = -1;
 	json_t *loss = NULL, *plev = NULL;
@@ -962,7 +963,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_nlev = 0;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
@@ -970,7 +971,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 				"heat_pump", &c->dayplan_heat_pump, "extend", &c->dayplan_extend,
 				"fit_days", &c->dayplan_fit_days, "heat_min_run", &c->dayplan_heat_min_run,
 				"heat_margin", &heat_margin, "loss", &loss, "power_levels", &plev,
-				"power_steps", &steps)) return -1;
+				"power_steps", &steps, "fit_season", &c->dayplan_fit_season)) return -1;
 	if (loss) {
 		json_t *ch = NULL, *dis = NULL;
 		if (unpack(loss, "day_planner.loss", "{s: o, s: o}", "charge", &ch, "discharge", &dis)) return -1;
@@ -1012,6 +1013,8 @@ static int parse_day_planner(config_t *c, json_t *j) {
 		return fail("day_planner", "heat_min_run must be between 0 and 86400 (s)");
 	if (c->dayplan_extend < 0 || c->dayplan_extend > 48)
 		return fail("day_planner", "extend must be between 0 and 48 (h)");
+	if (c->dayplan_fit_season < 0 || c->dayplan_fit_season > 180)
+		return fail("day_planner", "fit_season must be between 0 (off) and 180 days");
 	if (c->dayplan_fit_days < 7 || c->dayplan_fit_days > 400)
 		return fail("day_planner", "fit_days must be between 7 and 400");
 	if (!strcmp(mode, "off")) c->dayplan_mode = PLAN_MODE_OFF;

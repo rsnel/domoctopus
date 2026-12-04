@@ -425,6 +425,28 @@ static void test_heat_runs(void) {
 	CHECK(sw == 11 && out[1] && !out[0], "min_q 1: the cheaper one every quarter");
 }
 
+/* weighted: an old regime and a new one, the weights pick the new one */
+static void test_weighted(void) {
+	enum { N = 96*28 };
+	static double x[N], b[N], s[N], w[N];
+	static int h[N];
+	dp_pricefit_t f;
+
+	for (int i = 0; i < N; i++) {
+		x[i] = ((i*7919)%100)/100.0;
+		h[i] = i/4%24;
+		b[i] = s[i] = (i < N/2 ? 0.30 - 0.20*x[i] : 0.40 - 0.40*x[i]);
+		w[i] = i < N/2 ? 0.0 : 1.0;
+	}
+	CHECK(dp_fit_pricesw(x, 1, b, s, h, w, N, 96, &f) == 0 && fabs(f.slope + 0.40) < 1e-9 &&
+			fabs(f.offset[5] - 0.40) < 1e-9 && f.rms < 1e-9, "weighted: only the new regime counts");
+	CHECK(dp_fit_pricesw(x, 1, b, s, h, NULL, N, 96, &f) == 0 && fabs(f.slope + 0.30) < 0.02,
+			"unweighted: in between (%.3f)", f.slope);
+	for (int i = 0; i < N; i++) w[i] = i < N/2 ? 0.1 : 1.0;
+	CHECK(dp_fit_pricesw(x, 1, b, s, h, w, N, 96, &f) == 0 && f.slope < -0.37,
+			"the old one a little: close to the new (%.3f)", f.slope);
+}
+
 static void test_holidays(void) {
 	CHECK(dp_nl_holiday(2026, 1, 1) && dp_nl_holiday(2026, 12, 25) && dp_nl_holiday(2026, 12, 26),
 			"New Year, Christmas");
@@ -449,6 +471,7 @@ static void test_holidays(void) {
 }
 
 int main(void) {
+	test_weighted();
 	test_holidays();
 	test_levels();
 	test_heat_runs();
