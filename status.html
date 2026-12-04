@@ -578,7 +578,7 @@ function renderCluster() {
 		else {
 			const phaseCls = s.phase === "on the grid" ? "on" : s.phase === "inverters off" ? "" : "warn";
 			const power = "power" in s ? num(s.power, "W", 0) : '<span class="muted">–</span>';
-			const dir = !("power" in s) ? "" : s.power > 0 ? "AC, delivering" : s.power < 0 ? "AC, taking" : "AC";
+			const dir = !("power" in s) ? "" : s.power > 0 ? "AC, discharging" : s.power < 0 ? "AC, charging" : "AC";
 			body = '<div class="tiles">' +
 				tile("Power reference", power, s.power_valid ? dir : pill(s.energy_saving ?
 					"energy saving: last value" : "not on the grid: last value", "warn")) +
@@ -671,8 +671,8 @@ function renderSolar() {
 			kv([["inverter", bc.inverter]].concat(bc.mode === "Automatic" ?
 				[["the plan writes", bc.effective === "nothing" ? H(pill("no fresh plan, nothing", "bad")) :
 					H(esc(bc.effective) + (bc.effective_setpoint === null ? "" :
-						", " + num(bc.effective_setpoint, "W", 0) + " (+ delivering)"))]] :
-				[["AC setpoint", bc.setpoint === null ? "–" : H(num(bc.setpoint, "W", 0) + " (+ delivering)")]]).concat([
+						", " + num(bc.effective_setpoint, "W", 0) + " (+ discharging, − charging)"))]] :
+				[["AC setpoint", bc.setpoint === null ? "–" : H(num(bc.setpoint, "W", 0) + " (+ discharging, − charging)")]]).concat([
 				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]])) +
 			(bc.mode === "Not controlled" || bc.mode === "unknown" ? '<p class="muted" style="font-size:12px">' +
 				'domoctopus writes nothing to the battery inverter; choose a mode in Home Assistant</p>' : "") +
@@ -694,7 +694,7 @@ function renderSolar() {
 			const rows = [["command", H((bp.command_valid ? esc(bp.command) : pill(bp.command, "bad") + " (treated as IDLE)") +
 					' <span class="muted">' + src + '</span>')],
 				["plan", H(esc(bp.plan) + (bp.plan === "Idle" ? "" : (bp.plan === "Zero Export" ? ", estimate " : ", ") +
-					num(bp.setpoint, "W", 0) + " AC (+ delivering)"))],
+					num(bp.setpoint, "W", 0) + " AC (+ discharging, − charging)"))],
 				["the fuses allow", H(rng)],
 				["state of charge", H((bp.est_soc === null || bp.est_soc === undefined ? pill("no estimate: no discharge", "bad") :
 					num(bp.est_soc, "%", 1) + " (reserve " + num(bp.reserve, "%", 0) + ")" +
