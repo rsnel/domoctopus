@@ -182,13 +182,15 @@
 	// what counts; loss: instead of eta the loss per direction at P kW
 	// AC, c0 + c1 P + c2 P^2 W ([ c0, c1, c2 ], tools/battery_fit.py on
 	// the export of tools/battery_export.sh), then CHARGE and DISCHARGE
-	// at one of power_levels (fractions of power, 1 first): slower is
-	// more efficient (without loss the levels make no difference)
+	// at a power of 100%, then down in power_steps equal steps (20: 5%
+	// steps, max 32), or a list power_levels (fractions of power, 1
+	// first): slower is more efficient, the most profitable one is
+	// chosen (without loss the power makes no difference)
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
 		"standby": 100, "levels": 121, "days": 7, "heat_pump": true,
 		"extend": 24, "fit_days": 28, "heat_min_run": 3600,
 		"loss": { "charge": [ 29, 0.0, 6.68 ], "discharge": [ 43, 1.5, 6.84 ] },
-		"power_levels": [ 1, 0.75, 0.5, 0.25 ],
+		"power_steps": 20,
 		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },

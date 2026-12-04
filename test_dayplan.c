@@ -353,6 +353,27 @@ static void test_levels(void) {
 	CHECK(slow > full && e > 9, "a calm day: slower charging");
 	dp_free(&pl);
 
+	// a tight window: 8 cheap quarters for 20 kWh: 20 steps of 5% cost
+	// less than 4 (it can't spread evenly over the window with 4)
+	{
+		double cost[2];
+		for (int t = 0; t < N; t++) q[t].buy = q[t].sell = t < 8 ? 0.20 : 0.40;
+		p.emax = 20;
+		for (int v = 0; v < 2; v++) {
+			dp_params_t pv = p;
+			if (v) {
+				pv.nlev = 20;
+				for (int l = 0; l < 20; l++) pv.frac[l] = 1 - l/20.0;
+			}
+			CHECK(dp_plan(&pv, q, N, 0.40*0.95, &pl) == 0, "plan, tight window");
+			cost[v] = pl.value0;
+			dp_free(&pl);
+		}
+		printf("  tight window: 4 levels %.4f EUR, 20 steps %.4f EUR\n", cost[0], cost[1]);
+		CHECK(cost[1] < cost[0] - 0.01, "20 steps of 5%%: cheaper than 4 levels");
+		p.emax = 10;
+	}
+
 	// one cheap quarter (a dip of 0.15): full power in it
 	for (int t = 0; t < N; t++) q[t].buy = q[t].sell = 0.30;
 	q[10].buy = q[10].sell = 0.15;

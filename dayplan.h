@@ -47,7 +47,7 @@
  * to discharge later only happens if the spread (after the losses) is
  * more than the margin. */
 
-#define DP_LEVELS_MAX	8
+#define DP_LEVELS_MAX	32	/* fits in the policy: 5 bits */
 
 typedef struct dp_params_s {
 	double emax;		/* DC kWh between the reserve and full */
@@ -58,7 +58,7 @@ typedef struct dp_params_s {
 				   DC stored) and discharging (DC taken - AC out)
 				   at P kW AC */
 	int nlev;		/* powers of CHARGE and DISCHARGE, 1..DP_LEVELS_MAX
-				   (0: 1) */
+				   (0: 1), e.g. 20: 100%, 95%, .. 5% */
 	double frac[DP_LEVELS_MAX];	/* of pmax, frac[0] = 1 */
 	double pmax;		/* AC kWh per quarter, CHARGE and DISCHARGE and ZERO */
 	double loss;		/* DC kWh per quarter */

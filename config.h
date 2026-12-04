@@ -401,7 +401,7 @@ typedef struct config_s {
 	int dayplan_lossmodel;		/* 1: dayplan_lc, dayplan_ld instead of eta */
 	double dayplan_lc[3], dayplan_ld[3];	/* W, W/kW, W/kW^2 (tools/battery_fit.py) */
 	int dayplan_nlev;		/* power levels of CHARGE and DISCHARGE */
-	double dayplan_frac[8];		/* of power, [0] = 1 */
+	double dayplan_frac[32];	/* of power, [0] = 1 (DP_LEVELS_MAX) */
 	double dayplan_standby;		/* W DC lost all the time */
 	int dayplan_levels;		/* of the state of charge in the planning */
 	unsigned dayplan_modes;		/* allowed commands, 1 << bp_command_t */

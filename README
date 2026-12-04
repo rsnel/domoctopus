@@ -380,8 +380,9 @@ battery inverter per minute, netload, dayplan) and tools/battery_fit.py
 fits it and prints the setting. On our cluster (Oct-Dec 2026) the round
 trip is 93.5% at 2-3 kW and 81.5% at 13.8 kW; the temperature of the
 battery (9-28 C) made no difference for the inverters. With the loss
-model the planner chooses for CHARGE and DISCHARGE one of power_levels
-(fractions of power, default 1, 0.75, 0.5, 0.25): on a calm day it
+model the planner chooses for CHARGE and DISCHARGE the most profitable
+power: 100% and then down in power_steps equal steps (default 20: 5%,
+0.7 kW at 13.8 kW; at most 32), or a list power_levels: on a calm day it
 charges slower over more quarters (more efficient), for a deep short dip
 at full power. The power goes to battery_plan as its max_power for that
 quarter (the fuses, the derating and the reserve still apply), to the

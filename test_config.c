@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include "verbose.h"
@@ -120,8 +121,8 @@ static void test_good(const char *path) {
 			c.airco_send == 0 && c.plan_derate_from == 82 && c.plan_derate_to == 90 &&
 			c.plan_derate_min == 4000 && c.plan_bumpy_power == 4000 && c.plan_bumpy_hold == 1800 && c.dayplan_heat_min_run == 3600 &&
 			c.dayplan_lossmodel && c.dayplan_lc[0] == 29 && c.dayplan_lc[2] == 6.68 &&
-			c.dayplan_ld[1] == 1.5 && c.dayplan_nlev == 4 && c.dayplan_frac[0] == 1 &&
-			c.dayplan_frac[3] == 0.25,
+			c.dayplan_ld[1] == 1.5 && c.dayplan_nlev == 20 && c.dayplan_frac[0] == 1 &&
+			c.dayplan_frac[1] == 0.95 && fabs(c.dayplan_frac[19] - 0.05) < 1e-12,
 			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
@@ -264,8 +265,10 @@ static void test_broken(void) {
 			"day_planner.loss: charge and discharge");
 	broken("dayplan loss value", "\"charge\": [ 29, 0.0, 6.68 ]", "\"charge\": [ 29, -1, 6.68 ]",
 			"day_planner.loss: the coefficients");
-	broken("dayplan power_levels", "\"power_levels\": [ 1, 0.75, 0.5, 0.25 ]", "\"power_levels\": [ 0.5, 1 ]",
+	broken("dayplan power_levels", "\"power_steps\": 20", "\"power_levels\": [ 0.5, 1 ]",
 			"day_planner: power_levels: 1 first");
+	broken("dayplan power_steps", "\"power_steps\": 20", "\"power_steps\": 33",
+			"day_planner: power_steps must be between 1 and 32");
 	broken("airco send", "\"send\": \"dry_run\",", "\"send\": \"yes\",",
 			"airco_defaults: send must be");
 	broken("bumpy hold", "\"bumpy_hold\": 1800", "\"bumpy_hold\": -1",
