@@ -123,7 +123,7 @@ a.ext { color: var(--accent); }
 .chart .dot { stroke: var(--card); stroke-width: 2; }
 /* the planned actions above the plot: what buys is the buy colour, what
  * sells the sell colour, holding is grey; the labels carry the meaning */
-.chart .act { stroke: var(--card); stroke-width: 2; }
+.chart .act { stroke: none; shape-rendering: crispEdges; }
 .chart .act.a-charge { fill: var(--chg); }
 .chart .act.a-discharge { fill: var(--dis); }
 .chart .act.a-hold { fill: var(--line); }
@@ -137,11 +137,6 @@ a.ext { color: var(--accent); }
 .chart .act.a-heatpump { fill: var(--buy); }
 .chart .act.a-gas { fill: var(--gas); }
 .chart .act.predicted { opacity: .45; }
-.chart .actlabel { font-size: 10px; fill: #fff; font-weight: 600; pointer-events: none; }
-.chart .actlabel.a-hold, .chart .actlabel.a-nodisc, .chart .actlabel.a-nochrg,
-.chart .actlabel.a-zero, .chart .actlabel.pale { fill: var(--fg); }
-.chart .actlabel.a-nodisc, .chart .actlabel.a-nochrg, .chart .actlabel.a-zero {
-	stroke: var(--card); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; }
 .legend .sw.grad { width: 22px; height: 6px; }
 .legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; align-items: center; flex-wrap: wrap; }
 .legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
@@ -1084,10 +1079,8 @@ function stepChart(o) {
 			const xa = Math.max(x(a.start), ml), xb = Math.min(x(a.end), W - mr);
 			if (xb <= xa) continue;
 			svg += '<rect class="act a-' + a.cls + (a.predicted ? ' predicted' : '') + '" x="' + xa + '" y="16" width="' +
-				(xb - xa) + '" height="14" rx="2"' + (a.fill ? ' style="fill:' + a.fill + '"' : '') +
+				(xb - xa) + '" height="14"' + (a.fill ? ' style="fill:' + a.fill + '"' : '') +
 				'><title>' + esc(a.title) + '</title></rect>';
-			if (xb - xa > 6*a.label.length + 6)
-				svg += '<text class="actlabel a-' + a.cls + (a.pale ? ' pale' : '') + '" x="' + (xa + 3) + '" y="26">' + esc(a.label) + '</text>';
 		}
 		svg += '</g>';
 	}
