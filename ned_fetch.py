@@ -20,7 +20,11 @@
 # the capacity (kW). Forecasts go 7 days ahead: further than the
 # day-ahead prices, so the planner can estimate the prices after the end
 # of the known ones (wind and solar against the load push the price).
-# At most 200 requests per 5 minutes: on HTTP 429 it waits and tries again.
+# At most 200 requests per 5 minutes: it keeps itself below that (and on
+# HTTP 429 it waits and tries again). A long --days-back (e.g. 365 to fit
+# the prices on more history: about 4 x 175 pages of 200 quarters, some
+# 20 minutes) is fetched in parts of 30 days; with --sql every part is
+# written at once, progress on stderr.
 #
 # usage: ned_fetch.py [--key-file F] [--days-back N] [--days-ahead N]
 #                     [--sql] [--probe] [--selftest]
@@ -57,8 +61,30 @@ ACTIVITY = 1		# providing
 ACTIVITIES = { 59: (2, 1) }
 PER_PAGE = 200
 
+CHUNK_DAYS = 30		# a long --days-back in parts, each stored at once
+RATE_N, RATE_S = 190, 300	# at most 200 requests per 5 minutes: stay below
+
 class ApiError(Exception):
 	pass
+
+def say(msg):
+	"""progress on stderr (also with --sql: that goes to mariadb)"""
+	print("# " + msg, file=sys.stderr, flush=True)
+
+_requests = []		# times of the last requests, for the rate limit
+
+def throttle(now=time.monotonic, sleep=None):
+	"""wait so that there are at most RATE_N requests per RATE_S seconds"""
+	sleep = sleep or time.sleep
+	t = now()
+	while _requests and _requests[0] <= t - RATE_S: _requests.pop(0)
+	if len(_requests) >= RATE_N:
+		wait = _requests[0] + RATE_S - t + 1
+		say("rate limit of NED: waiting %.0f s" % wait)
+		sleep(wait)
+		t = now()
+		while _requests and _requests[0] <= t - RATE_S: _requests.pop(0)
+	_requests.append(t)
 
 def get(path, key, opener=None, tries=5):
 	"""one GET of the API, the answer as a dict (JSON-LD); waits and tries
@@ -70,6 +96,7 @@ def get(path, key, opener=None, tries=5):
 		"User-Agent": USER_AGENT,
 	})
 	for attempt in range(tries):
+		if not opener: throttle()
 		try:
 			with (opener or urllib.request.urlopen)(req, timeout=60) as f:
 				return json.load(f)
@@ -77,7 +104,9 @@ def get(path, key, opener=None, tries=5):
 			body = e.read(300).decode("utf-8", "replace") if hasattr(e, "read") else ""
 			if (e.code == 429 or e.code >= 500) and attempt + 1 < tries:
 				wait = int(e.headers.get("Retry-After", "0") or 0) if e.headers else 0
-				time.sleep(max(wait, 30*(attempt + 1)))
+				wait = max(wait, 30*(attempt + 1))
+				say("HTTP %d: waiting %d s" % (e.code, wait))
+				time.sleep(wait)
 				continue
 			hint = {401: " (the API key? ~/.ned.key or $NED_KEY)",
 				403: " (the API key, or refused; Cloudflare error 1010: try another $NED_USER_AGENT)",
@@ -155,36 +184,52 @@ def read_key(path):
 	with open(os.path.expanduser(path)) as f:
 		return f.read().strip()
 
-def fetch(key, days_back, days_ahead, opener=None, today=None, log=None):
+def fetch_parts(key, days_back, days_ahead, opener=None, today=None, log=None, errors=None):
 	"""measurements of the last days (to fit the prices on) and the
-	forecasts ahead, per type; classification 1 forecast, 2 current; a
-	type that fails is reported and skipped (the others are still stored)"""
+	forecasts ahead, per type; classification 1 forecast, 2 current; the
+	measurements in parts of CHUNK_DAYS days, every part yields its rows
+	(so a long --days-back is stored as it goes); a type that fails is
+	reported in errors and skipped (the others still come)"""
 	today = today or datetime.datetime.now(datetime.timezone.utc).date()
 	day = datetime.timedelta(days=1)
-	out = []
-	errors = []
+	errors = errors if errors is not None else []
 	for typ in TYPES:
-		for cl, a, b in ((CURRENT, today - days_back*day, today + day),
-				(FORECAST, today - day, today + (days_ahead + 1)*day)):
-			what = "%s %s" % (TYPES[typ], "forecast" if cl == FORECAST else "current")
+		acts = ACTIVITIES.get(typ, (ACTIVITY,))
+		spans = []
+		a = today - days_back*day
+		while a < today + day:
+			b = min(a + CHUNK_DAYS*day, today + day)
+			spans.append((CURRENT, a, b))
+			a = b
+		spans.append((FORECAST, today - day, today + (days_ahead + 1)*day))
+		for cl, a, b in spans:
+			what = "%s %s %s..%s" % (TYPES[typ], "forecast" if cl == FORECAST else "current", a, b - day)
 			try:
 				# the load is consumption: NED's manual doesn't say which
 				# activity it has, an empty answer is no error, so try both
+				# (the one that answers is kept for the next parts)
 				recs = []
-				for act in ACTIVITIES.get(typ, (ACTIVITY,)):
+				for act in acts:
 					recs = utilizations(key, typ, cl, a.isoformat(), b.isoformat(), opener, act)
-					if recs: break
+					if recs:
+						acts = (act,) + tuple(x for x in acts if x != act)
+						break
 			except ApiError as e:
 				errors.append("%s: %s" % (what, e))
 				continue
 			if not recs:
 				# without the load there is no share of wind and solar:
 				# the planner can't estimate prices
-				errors.append("%s: no data (activity %s)" % (what,
-					" and ".join(str(x) for x in ACTIVITIES.get(typ, (ACTIVITY,)))))
+				errors.append("%s: no data (activity %s)" % (what, " and ".join(str(x) for x in acts)))
 				continue
-			out += rows(recs, typ, cl)
-			if log: log("%s %s: %d quarters" % (TYPES[typ], "forecast" if cl == FORECAST else "current", len(recs)))
+			if log: log("%s: %d quarters" % (what, len(recs)))
+			yield rows(recs, typ, cl)
+
+def fetch(key, days_back, days_ahead, opener=None, today=None, log=None):
+	"""fetch_parts as one list"""
+	out, errors = [], []
+	for part in fetch_parts(key, days_back, days_ahead, opener, today, log, errors):
+		out += part
 	for e in errors: print("ned_fetch: %s" % e, file=sys.stderr)
 	if errors and not out: raise ApiError("nothing fetched")
 	return out
@@ -276,6 +321,24 @@ def selftest():
 	assert [x for x in r if x[1] == 59 and x[2] == CURRENT], "the measured load from activity 1"
 	assert not [x for x in r if x[1] == 59 and x[2] == FORECAST], "no forecast of the load"
 	assert any("type=59" in u and "activity=2" in u for u in load.asked), "activity 2 asked first"
+	# a long --days-back in parts of CHUNK_DAYS days
+	fake.asked = []
+	parts = list(fetch_parts("k", 65, 7, fake, datetime.date(2026, 12, 1)))
+	cur = [u for u in fake.asked if "type=1&" in u and "classification=2" in u]
+	assert len(cur) == 3, "65 days back: 3 parts (%d)" % len(cur)
+	assert "validfrom%5Bafter%5D=2026-09-27" in cur[0] and "strictly_before%5D=2026-10-27" in cur[0], cur[0]
+	assert "strictly_before%5D=2026-12-02" in cur[2], cur[2]
+	assert len(parts) == 4*4, "a part per type and span: %d" % len(parts)
+	# the rate limit: the 191st request in 5 minutes waits
+	t = [1000.0]
+	waits = []
+	def sl(s): waits.append(s); t[0] += s
+	del _requests[:]
+	for k in range(RATE_N + 1):
+		throttle(lambda: t[0], sl)
+		t[0] += 0.1
+	assert len(waits) == 1 and 280 < waits[0] < 302, waits
+	del _requests[:]
 	print("selftest OK")
 
 def main():
@@ -297,10 +360,17 @@ def main():
 			for r in get_all("/v1/" + what, key):
 				print("  %s  %s" % (last_id(r.get("@id", r.get("id"))), r.get("name", r.get("description"))))
 		return
-	r = fetch(key, a.days_back, a.days_ahead, log=None if a.sql else lambda m: print("# " + m, file=sys.stderr))
 	if a.sql:
-		print(sql(r, int(datetime.datetime.now().timestamp())))
+		# every part at once: mariadb stores it while the rest comes
+		now, n, errors = int(datetime.datetime.now().timestamp()), 0, []
+		for part in fetch_parts(key, a.days_back, a.days_ahead, log=say, errors=errors):
+			print(sql(part, now), flush=True)
+			n += len(part)
+		for e in errors: print("ned_fetch: %s" % e, file=sys.stderr)
+		if errors and not n: raise ApiError("nothing fetched")
+		say("done: %d quarters" % n)
 		return
+	r = fetch(key, a.days_back, a.days_ahead, log=say)
 	for start, typ, cl, cap, vol, upd in sorted(r):
 		print("%s  %-13s %-8s %10.0f kW %10.0f kWh" % (
 			datetime.datetime.fromtimestamp(start, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"),
