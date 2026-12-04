@@ -485,3 +485,41 @@ int dp_heat_runs(const double *hp, const double *gas, const double *w, int n,
 	free(cost); free(next); free(from);
 	return switches;
 }
+
+/* Easter Sunday (Gregorian, the anonymous algorithm), month and day */
+static void dp_easter(int y, int *month, int *day) {
+	int a = y%19, b = y/100, c = y%100, d = b/4, e = b%4, f = (b + 8)/25, g = (b - f + 1)/3;
+	int h = (19*a + b - d - g + 15)%30, i = c/4, k = c%4, l = (32 + 2*e + 2*i - h - k)%7;
+	int m = (a + 11*h + 22*l)/451;
+
+	*month = (h + l - 7*m + 114)/31;
+	*day = (h + l - 7*m + 114)%31 + 1;
+}
+
+/* days since 1 Jan of year 0 (proleptic Gregorian), to add days */
+static long dp_days(int y, int m, int d) {
+	if (m < 3) { y--; m += 12; }
+	return 365L*y + y/4 - y/100 + y/400 + (153*(m - 3) + 2)/5 + d;
+}
+
+int dp_nl_holiday(int y, int month, int day) {
+	int em, ed;
+	long n = dp_days(y, month, day), easter;
+
+	if ((month == 1 && day == 1) || (month == 12 && (day == 25 || day == 26))) return 1;
+	if (month == 4) {
+		// King's Day: the 27th, the 26th when the 27th is a Sunday
+		// (1 Jan 2023 was a Sunday: n - that is 0 mod 7 on Sundays)
+		int sun27 = (dp_days(y, 4, 27) - dp_days(2023, 1, 1))%7 == 0;
+		if (day == (sun27 ? 26 : 27)) return 1;
+	}
+	if (month == 5 && day == 5 && y%5 == 0) return 1;
+	dp_easter(y, &em, &ed);
+	easter = dp_days(y, em, ed);
+	return n == easter + 1 || n == easter + 39 || n == easter + 50;
+}
+
+int dp_day_kind(int y, int month, int day, int wday) {
+	if (wday == 0 || dp_nl_holiday(y, month, day)) return 2;
+	return wday == 6;
+}

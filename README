@@ -441,11 +441,31 @@ key): the wind at 100 m at 9 points where Germany has its wind turbines
 radiation at 7 points, for the past 30 and the next 8 days, as an index
 per quarter (0 to 1, types 201 and 202 in the table ned); from cron, e.g.
 every hour: de_weather.py --sql | mariadb stroom. The planner then also
-fits a model with the Dutch share and both German indices, and uses it
-only when, fitted on the first three quarters of the days, it predicts
-the last quarter better (at least 2% lower rms) than the Dutch share
-alone; the status page shows both. A predicted quarter without the German
-index uses the Dutch model.
+tries the German indices in the model (see below). For more history:
+de_weather.py --archive 2025-12-01 --sql | mariadb stroom fetches the
+measured past from the archive of Open-Meteo (ERA5, free, about 5 days
+behind) in parts of a month, and ned_fetch.py --days-back 365 --sql |
+mariadb stroom a year of NED (some 20 minutes: NED allows 200 requests
+per 5 minutes; in parts of 30 days, each stored at once, progress on
+stderr).
+
+The model of the prices is chosen every hour: on the quarters that have
+everything that is there (at least a week), fitted on the first three
+quarters and tested on the last quarter of them (holdout, quarters it
+has not seen), it starts with the Dutch share alone and adds, one by one,
+the best of: the German weather (wind and solar index), the kind of day
+(Saturday, and Sunday or a Dutch public holiday: New Year, Easter Monday,
+King's Day, Liberation Day every five years, Ascension Day, Whit Monday,
+Christmas; the load is lower, the price too) and the gas price of the
+gas day (v_gas_price; when there is little wind and sun the gas plants
+set the price); a group stays when it makes the holdout rms at least 2%
+lower. Then it is fitted on all quarters that have what it uses. A
+predicted quarter without the German index uses the same model without
+it; after the last known gas price the last one counts. The status page
+shows what is used, the slopes (e.g. Saturday -2 ct) and the holdout rms
+of every model tried (hover). fit_days (7..400) is the history: longer
+teaches it more holidays and weekends, but the hours of the day shift
+with the seasons; 60 to 120 days is a good start.
 
 The French nuclear fleet matters too (on cold, still days France imports).
 Under REMIT every outage of a big unit is published; plants_fetch.py reads

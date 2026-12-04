@@ -425,7 +425,31 @@ static void test_heat_runs(void) {
 	CHECK(sw == 11 && out[1] && !out[0], "min_q 1: the cheaper one every quarter");
 }
 
+static void test_holidays(void) {
+	CHECK(dp_nl_holiday(2026, 1, 1) && dp_nl_holiday(2026, 12, 25) && dp_nl_holiday(2026, 12, 26),
+			"New Year, Christmas");
+	// Easter 2026: 5 April; Easter Monday 6 April, Ascension 14 May, Whit Monday 25 May
+	CHECK(dp_nl_holiday(2026, 4, 6) && dp_nl_holiday(2026, 5, 14) && dp_nl_holiday(2026, 5, 25),
+			"Easter Monday, Ascension, Whit Monday 2026");
+	CHECK(!dp_nl_holiday(2026, 4, 7) && !dp_nl_holiday(2026, 5, 13), "not the days after/before");
+	// Easter 2025: 20 April; 2027: 28 March
+	CHECK(dp_nl_holiday(2025, 4, 21) && dp_nl_holiday(2025, 5, 29) && dp_nl_holiday(2025, 6, 9),
+			"2025: Easter Monday 21 Apr, Ascension 29 May, Whit Monday 9 Jun");
+	CHECK(dp_nl_holiday(2027, 3, 29) && dp_nl_holiday(2027, 5, 6) && dp_nl_holiday(2027, 5, 17),
+			"2027: Easter Monday 29 Mar, Ascension 6 May, Whit Monday 17 May");
+	// King's Day: 27 April 2025 was a Sunday: the 26th
+	CHECK(dp_nl_holiday(2025, 4, 26) && !dp_nl_holiday(2025, 4, 27), "King's Day 2025 on the 26th");
+	CHECK(dp_nl_holiday(2026, 4, 27) && !dp_nl_holiday(2026, 4, 26), "King's Day 2026 on the 27th");
+	CHECK(dp_nl_holiday(2025, 5, 5) && !dp_nl_holiday(2026, 5, 5) && dp_nl_holiday(2030, 5, 5),
+			"Liberation Day every five years");
+	// 5 Dec 2026 is a Saturday, 6 Dec a Sunday, 7 Dec a Monday
+	CHECK(dp_day_kind(2026, 12, 5, 6) == 1 && dp_day_kind(2026, 12, 6, 0) == 2 &&
+			dp_day_kind(2026, 12, 7, 1) == 0 && dp_day_kind(2026, 12, 25, 5) == 2,
+			"the kinds of day");
+}
+
 int main(void) {
+	test_holidays();
 	test_levels();
 	test_heat_runs();
 	test_step();

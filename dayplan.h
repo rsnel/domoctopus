@@ -145,7 +145,7 @@ void dp_free(dp_plan_t *pl);
  * slope x share, fitted by least squares on the known prices (an offset
  * per hour, one slope); sell = buy - the mean of buy - sell; or with
  * more variables (the German wind and solar index): one slope each */
-#define DP_FIT_VARS	3
+#define DP_FIT_VARS	8
 typedef struct dp_pricefit_s {
 	double offset[24], slope, spread;	/* slope: slopes[0] */
 	double slopes[DP_FIT_VARS];
@@ -173,6 +173,17 @@ double dp_fit_buyk(const dp_pricefit_t *f, int hour, const double *x);
  * can't be fitted; the quarters in the order of time */
 double dp_fit_holdout(const double *x, int k, const double *buy, const double *sell,
 		const int *hour, int n, int min_n, double frac);
+
+/* a public holiday in the Netherlands (the days that work like a
+ * Sunday for the load): New Year, Easter Monday, King's Day (27 April,
+ * the 26th when the 27th is a Sunday), Liberation Day (5 May, every five
+ * years), Ascension Day, Whit Monday, Christmas (25, 26 December); y,
+ * month 1..12, day 1..31 */
+int dp_nl_holiday(int y, int month, int day);
+
+/* the kind of day for the prices: 0 a working day, 1 Saturday, 2 Sunday
+ * or a holiday; wday 0 Sunday .. 6 Saturday */
+int dp_day_kind(int y, int month, int day, int wday);
 
 /* heat pump (1) or gas (0) for n quarters, with lookahead: the cheapest
  * sequence (sum of w[k] times the price of a kWh of heat, hp[k] or

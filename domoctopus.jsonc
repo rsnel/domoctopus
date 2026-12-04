@@ -177,7 +177,10 @@
 	// forecast of the share of wind and solar in the load of the
 	// Netherlands (NED, table ned, filled by ned_fetch.py), with an offset
 	// per hour of the day and a slope fitted on the last fit_days days of
-	// prices and NED measurements; only to value what is left at the end
+	// prices and NED measurements (7..400; plus what helps on days it has
+	// not seen: the German weather, Saturday/Sunday/holiday, the gas
+	// price; 60-120 days with history from ned_fetch.py --days-back and
+	// de_weather.py --archive); only to value what is left at the end
 	// of the known prices better, the commands of the known quarters are
 	// what counts; loss: instead of eta the loss per direction at P kW
 	// AC, c0 + c1 P + c2 P^2 W ([ c0, c1, c2 ], tools/battery_fit.py on

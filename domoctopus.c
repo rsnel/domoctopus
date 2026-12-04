@@ -4829,7 +4829,7 @@ static void solar_manage(data_t *d) {
 #define DAYPLAN_BATTERY_FRESH	60	/* s, data of the battery inverter */
 #define DAYPLAN_AIRCO_FRESH	120	/* s, the state of a Faikin */
 #define DAYPLAN_GAS_MAX		16	/* gas days */
-#define DAYPLAN_FIT_MAX		(60*96)	/* quarters to fit the prices on */
+#define DAYPLAN_FIT_MAX		(400*96)	/* quarters to fit the prices on (fit_days) */
 #define DAYPLAN_NED_MAX		192	/* quarters of the NED forecast */
 #define DAYPLAN_FIT_REFRESH	3600	/* s, fit the prices again */
 #define DAYPLAN_KWH_PER_M3	9.7694	/* upper calorific value, as the heat price */
@@ -4899,12 +4899,15 @@ static struct {
 	long long ned_start[DAYPLAN_NED_MAX];
 	double ned_share[DAYPLAN_NED_MAX];
 	double ned_de[DAYPLAN_NED_MAX][2];	/* German wind, solar index; NAN: none */
-	/* the model with the German weather (de_weather.py): fitted on the
-	 * quarters that have it, used when it predicts better on quarters it
-	 * has not seen (holdout) than the Dutch share alone */
-	dp_pricefit_t fit_de;
-	int use_de, de_quarters;
-	double hold_nl, hold_de;		/* EUR/kWh, NAN: not tested */
+	/* the model chosen on quarters it has not seen (holdout): the Dutch
+	 * share, plus what helps of the German weather (de_weather.py), the
+	 * kind of day (Saturday, Sunday or holiday) and the gas price; fit_m
+	 * with all of mask, fit_m_nde without the German weather (for the
+	 * quarters that lack it) */
+	dp_pricefit_t fit_m, fit_m_nde;
+	int mask, de_quarters, gas_quarters, sel_quarters;
+	double hold[8];			/* EUR/kWh per mask tried, NAN: not tried */
+	double gas_last;		/* EUR/m3, the last of the fit: after the known gas */
 	int fit_quarters;		/* quarters of prices and NED there were to fit on */
 	int predicted;			/* quarters of the plan after the known prices */
 	long long plan_end;		/* the end of the plan, with the predicted ones */
@@ -5366,31 +5369,125 @@ typedef struct dayplan_fit_row_s {
 	int n, m;			/* rows, rows with the German index */
 } dayplan_fit_row_t;
 
+/* the variables of the model of the prices */
+enum { DPF_SHARE, DPF_DEW, DPF_DES, DPF_SAT, DPF_SUN, DPF_GAS, DPF_N };
+/* groups of them that are added when they help, bits of dayplan.mask */
+#define DPM_DE		1	/* the German wind and solar index */
+#define DPM_DAY		2	/* Saturday, Sunday or holiday */
+#define DPM_GAS		4	/* the gas price */
+static const char *dpm_names[] = { "German weather", "kind of day", "gas price" };
+
 static double dayplan_fx[DAYPLAN_FIT_MAX], dayplan_fb[DAYPLAN_FIT_MAX], dayplan_fs[DAYPLAN_FIT_MAX];
 static int dayplan_fh[DAYPLAN_FIT_MAX];
-/* the rows with the German index: share, wind, solar; and the share alone */
-static double dayplan_dx[3*DAYPLAN_FIT_MAX], dayplan_d1[DAYPLAN_FIT_MAX];
-static double dayplan_db[DAYPLAN_FIT_MAX], dayplan_ds[DAYPLAN_FIT_MAX];
-static int dayplan_dh[DAYPLAN_FIT_MAX];
+static long long dayplan_ft[DAYPLAN_FIT_MAX];
+static double dayplan_F[DAYPLAN_FIT_MAX][DPF_N];	/* NAN: not known */
+/* the variables of one model, its rows */
+static double dayplan_kx[DPF_N*DAYPLAN_FIT_MAX], dayplan_kb[DAYPLAN_FIT_MAX], dayplan_ks[DAYPLAN_FIT_MAX];
+static int dayplan_kh[DAYPLAN_FIT_MAX];
+
+/* Saturday (1), Sunday or holiday (2) or a working day (0) at s, local */
+static int dayplan_day_kind(long long s) {
+	time_t t = s;
+	struct tm tm;
+
+	localtime_r(&t, &tm);
+	return dp_day_kind(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_wday);
+}
+
+/* the variables of a mask in order: the share, then the groups */
+static int dayplan_vars(int mask, int *v) {
+	int k = 0;
+
+	v[k++] = DPF_SHARE;
+	if (mask & DPM_DE) { v[k++] = DPF_DEW; v[k++] = DPF_DES; }
+	if (mask & DPM_DAY) { v[k++] = DPF_SAT; v[k++] = DPF_SUN; }
+	if (mask & DPM_GAS) v[k++] = DPF_GAS;
+	return k;
+}
+
+/* the rows (of the first n) that have every variable of need (a mask),
+ * as k variables of mask into dayplan_k*; returns the number of rows */
+static int dayplan_rows(int n, int need, int mask, int *k) {
+	int v[DPF_N], vn[DPF_N], nn = dayplan_vars(need, vn), m = 0;
+
+	*k = dayplan_vars(mask, v);
+	for (int i = 0; i < n; i++) {
+		int ok = 1;
+		for (int j = 0; j < nn && ok; j++) ok = isfinite(dayplan_F[i][vn[j]]);
+		if (!ok) continue;
+		for (int j = 0; j < *k; j++) dayplan_kx[m*(*k) + j] = dayplan_F[i][v[j]];
+		dayplan_kb[m] = dayplan_fb[i];
+		dayplan_ks[m] = dayplan_fs[i];
+		dayplan_kh[m] = dayplan_fh[i];
+		m++;
+	}
+	return m;
+}
 
 static void dayplan_fit_row(void *priv) {
 	dayplan_fit_row_t *r = priv;
+	int kind;
 
 	if (r->n == DAYPLAN_FIT_MAX || r->buy_null || r->sell_null || r->share_null) return;
 	dayplan_fx[r->n] = r->share;
 	dayplan_fb[r->n] = r->buy/1e5;
 	dayplan_fs[r->n] = r->sell/1e5;
 	dayplan_fh[r->n] = r->start/3600%24;
+	dayplan_ft[r->n] = r->start;
+	kind = dayplan_day_kind(r->start);
+	dayplan_F[r->n][DPF_SHARE] = r->share;
+	dayplan_F[r->n][DPF_DEW] = r->dew_null ? NAN : r->dew;
+	dayplan_F[r->n][DPF_DES] = r->des_null ? NAN : r->des;
+	dayplan_F[r->n][DPF_SAT] = kind == 1;
+	dayplan_F[r->n][DPF_SUN] = kind == 2;
+	dayplan_F[r->n][DPF_GAS] = NAN;		/* dayplan_fit_gas */
+	if (!r->dew_null && !r->des_null) r->m++;
 	r->n++;
-	if (r->dew_null || r->des_null) return;
-	dayplan_dx[3*r->m] = r->share;
-	dayplan_dx[3*r->m + 1] = r->dew;
-	dayplan_dx[3*r->m + 2] = r->des;
-	dayplan_d1[r->m] = r->share;
-	dayplan_db[r->m] = r->buy/1e5;
-	dayplan_ds[r->m] = r->sell/1e5;
-	dayplan_dh[r->m] = r->start/3600%24;
-	r->m++;
+}
+
+/* the gas price of every row of the fit (v_gas_price, per gas day: the
+ * last one that started before the quarter); returns the rows with one */
+typedef struct dayplan_gas_hist_s {
+	long long start, gas;
+	my_bool null;
+	int n;
+	long long s[1024];
+	double g[1024];
+} dayplan_gas_hist_t;
+
+static void dayplan_gas_hist_row(void *priv) {
+	dayplan_gas_hist_t *h = priv;
+
+	if (h->null || h->n == 1024) return;
+	h->s[h->n] = h->start;
+	h->g[h->n] = h->gas/1e5;
+	h->n++;
+}
+
+static int dayplan_fit_gas(data_t *d, int n, long long from) {
+	static dayplan_gas_hist_t h;
+	long long since = from - 2*86400;
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &since } };
+	MYSQL_BIND res[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &h.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &h.gas, .is_null = &h.null },
+	};
+	int m = 0;
+
+	h.n = 0;
+	dayplan.gas_last = NAN;
+	if (do_mysql_query_rows(d, res, "SELECT egsi_start, CAST(gas AS SIGNED) FROM v_gas_price "
+				"WHERE egsi_start >= ? ORDER BY egsi_start", param, dayplan_gas_hist_row, &h))
+		return 0;
+	for (int i = 0, j = 0; i < n; i++) {
+		while (j + 1 < h.n && h.s[j + 1] <= dayplan_ft[i]) j++;
+		if (h.n && h.s[j] <= dayplan_ft[i] && dayplan_ft[i] - h.s[j] < 2*86400) {
+			dayplan_F[i][DPF_GAS] = h.g[j];
+			m++;
+		}
+	}
+	if (h.n) dayplan.gas_last = h.g[h.n - 1];
+	return m;
 }
 
 static void dayplan_ned_row(void *priv) {
@@ -5404,14 +5501,32 @@ static void dayplan_ned_row(void *priv) {
 	dayplan.ned_n++;
 }
 
-/* the estimated buy price in a quarter of hour (UTC) with the Dutch
- * share and the German wind and solar index (NAN: not known) */
-static double dayplan_predict(int hour, double share, double dew, double des) {
-	if (dayplan.use_de && isfinite(dew) && isfinite(des)) {
-		double x[3] = { share, dew, des };
-		return dp_fit_buyk(&dayplan.fit_de, hour, x);
+/* the estimated buy price in the quarter that starts at s, with the
+ * Dutch share and the German wind and solar index (NAN: not known), with
+ * the model that was chosen; the gas price: of its gas day, after the
+ * last known one the last one */
+static double dayplan_predict(long long s, double share, double dew, double des) {
+	int hour = s/3600%24, v[DPF_N], k, kind, mask = dayplan.mask;
+	double F[DPF_N], x[DPF_N], g = dayplan_gas_price(s);
+	const dp_pricefit_t *f = &dayplan.fit_m;
+
+	if (!dayplan.fit_m.n) return dp_fit_buy(&dayplan.fit, hour, share);
+	if ((mask & DPM_DE) && !(isfinite(dew) && isfinite(des))) {
+		if (!dayplan.fit_m_nde.n) return dp_fit_buy(&dayplan.fit, hour, share);
+		mask &= ~DPM_DE;
+		f = &dayplan.fit_m_nde;
 	}
-	return dp_fit_buy(&dayplan.fit, hour, share);
+	kind = dayplan_day_kind(s);
+	F[DPF_SHARE] = share;
+	F[DPF_DEW] = dew;
+	F[DPF_DES] = des;
+	F[DPF_SAT] = kind == 1;
+	F[DPF_SUN] = kind == 2;
+	F[DPF_GAS] = isfinite(g) ? g : dayplan.gas_last;
+	k = dayplan_vars(mask, v);
+	for (int j = 0; j < k; j++) x[j] = F[v[j]];
+	if (!isfinite(x[k - 1])) return dp_fit_buy(&dayplan.fit, hour, share);
+	return dp_fit_buyk(f, hour, x);
 }
 
 /* the share of wind (on land, at sea) and solar in the load of the
@@ -5499,7 +5614,7 @@ static void ned_forecast_row(void *priv) {
 		day->dn++;
 	}
 	if (dayplan.fit.n) {
-		double p = dayplan_predict(r->start/3600%24, share, r->dew_null ? NAN : r->dew,
+		double p = dayplan_predict(r->start, share, r->dew_null ? NAN : r->dew,
 				r->des_null ? NAN : r->des);
 		day->psum += p;
 		day->pn++;
@@ -5512,15 +5627,29 @@ static json_t *ned_num(double x, double scale) {
 	return isfinite(x) ? json_real(round(x*scale)/scale) : json_null();
 }
 
-/* the model with the German weather: quarters, holdout, used, slopes */
+/* the model of the prices: what it uses, how good it was on quarters it
+ * had not seen, its slopes (EUR/kWh per unit) */
 static json_t *dayplan_de_json(void) {
-	json_t *o = json_pack("{s: i, s: o, s: o, s: b}", "quarters", dayplan.de_quarters,
-			"holdout_rms", ned_num(dayplan.hold_de, 10000),
-			"holdout_rms_nl", ned_num(dayplan.hold_nl, 10000), "used", dayplan.use_de);
-	if (dayplan.use_de) json_object_set_new(o, "slopes", json_pack("[f, f, f]",
-				round(10000*dayplan.fit_de.slopes[0])/10000,
-				round(10000*dayplan.fit_de.slopes[1])/10000,
-				round(10000*dayplan.fit_de.slopes[2])/10000));
+	json_t *o, *used = json_array(), *hold = json_object(), *sl = json_object();
+	int v[DPF_N], k = dayplan_vars(dayplan.mask, v);
+	static const char *vn[] = { "share", "de_wind", "de_solar", "saturday", "sunday", "gas" };
+
+	for (int g = 0; g < 3; g++) if (dayplan.mask & 1 << g) json_array_append_new(used, json_string(dpm_names[g]));
+	for (int m = 0; m < 8; m++) if (isfinite(dayplan.hold[m])) {
+		char name[80] = "share";
+		for (int g = 0; g < 3; g++) if (m & 1 << g) {
+			strcat(name, " + ");
+			strcat(name, dpm_names[g]);
+		}
+		json_object_set_new(hold, name, ned_num(dayplan.hold[m], 10000));
+	}
+	if (dayplan.fit_m.n) for (int j = 0; j < k && j < dayplan.fit_m.k; j++)
+		json_object_set_new(sl, vn[v[j]], ned_num(dayplan.fit_m.slopes[j], 10000));
+	o = json_pack("{s: i, s: i, s: i, s: o, s: o, s: o, s: o}", "quarters", dayplan.de_quarters,
+			"gas_quarters", dayplan.gas_quarters, "selected_on", dayplan.sel_quarters,
+			"used", used, "holdout", hold, "slopes", sl,
+			"holdout_rms", ned_num(dayplan.hold[dayplan.mask], 10000));
+	json_object_set_new(o, "holdout_rms_nl", ned_num(dayplan.hold[0], 10000));
 	return o;
 }
 
@@ -5704,41 +5833,76 @@ static void ned_status(data_t *d, long long q) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
-/* the model with the German wind and solar index, on the m quarters that
- * have it: used when on the last quarter of them it predicts better than
- * the Dutch share alone (fitted on the first three quarters, both) */
+/* the model of the prices: on the quarters that have every group that is
+ * there enough (a week), fitted on the first three quarters and tested
+ * on the last quarter of them (holdout), the groups (German weather, kind
+ * of day, gas price) are added one by one, the best first, as long as it
+ * gets at least 2% better; then fitted on all quarters that have what it
+ * uses */
 #define DAYPLAN_DE_HOLDOUT	0.25
 #define DAYPLAN_DE_BETTER	0.98	/* at least 2% lower rms */
-static void dayplan_fit_de(int m) {
-	int was = dayplan.use_de;
+static void dayplan_select(int n) {
+	int universe = DPM_DAY, k, rows, mask = 0, old = dayplan.mask;
+	double best;
 
-	dayplan.de_quarters = m;
-	dayplan.use_de = 0;
-	dayplan.hold_nl = dayplan.hold_de = NAN;
-	memset(&dayplan.fit_de, 0, sizeof(dayplan.fit_de));
-	if (!dayplan.fit.n || m < 7*96) {
-		if (was) VERBOSE("day planner: too few quarters with the German weather (%d), "
-				"the Dutch share alone", m);
+	for (int m = 0; m < 8; m++) dayplan.hold[m] = NAN;
+	memset(&dayplan.fit_m, 0, sizeof(dayplan.fit_m));
+	memset(&dayplan.fit_m_nde, 0, sizeof(dayplan.fit_m_nde));
+	dayplan.mask = 0;
+	dayplan.sel_quarters = 0;
+	if (!dayplan.fit.n) return;
+	if (dayplan.de_quarters >= 7*96) universe |= DPM_DE;
+	if (dayplan.gas_quarters >= 7*96) universe |= DPM_GAS;
+	// the quarters to choose on: with everything there is; too few: without
+	// the German weather (it came later)
+	rows = dayplan_rows(n, universe, 0, &k);
+	if (rows < 7*96 && (universe & DPM_DE)) {
+		universe &= ~DPM_DE;
+		rows = dayplan_rows(n, universe, 0, &k);
+	}
+	if (rows < 7*96) return;
+	dayplan.sel_quarters = rows;
+	dayplan_rows(n, universe, 0, &k);
+	best = dayplan.hold[0] = dp_fit_holdout(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh,
+			rows, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
+	if (!isfinite(best)) return;
+	for (;;) {
+		int add = 0;
+		double b = best;
+		for (int g = 1; g < 8; g <<= 1) {
+			if (!(universe & g) || (mask & g)) continue;
+			dayplan_rows(n, universe, mask | g, &k);
+			double h = dayplan.hold[mask | g] = dp_fit_holdout(dayplan_kx, k, dayplan_kb, dayplan_ks,
+					dayplan_kh, rows, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
+			if (h < b) { b = h; add = g; }
+		}
+		if (!add || !(b < DAYPLAN_DE_BETTER*best)) break;
+		mask |= add;
+		best = b;
+	}
+	// fitted on all quarters that have what it uses
+	rows = dayplan_rows(n, mask, mask, &k);
+	if (dp_fit_pricesk(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh, rows, 7*96, &dayplan.fit_m)) {
+		memset(&dayplan.fit_m, 0, sizeof(dayplan.fit_m));
 		return;
 	}
-	dayplan.hold_nl = dp_fit_holdout(dayplan_d1, 1, dayplan_db, dayplan_ds, dayplan_dh,
-			m, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
-	dayplan.hold_de = dp_fit_holdout(dayplan_dx, 3, dayplan_db, dayplan_ds, dayplan_dh,
-			m, 7*96*(1 - DAYPLAN_DE_HOLDOUT), DAYPLAN_DE_HOLDOUT);
-	if (!(dayplan.hold_de < DAYPLAN_DE_BETTER*dayplan.hold_nl) ||
-			dp_fit_pricesk(dayplan_dx, 3, dayplan_db, dayplan_ds, dayplan_dh, m, 7*96,
-				&dayplan.fit_de)) {
-		if (was) VERBOSE("day planner: the German weather doesn't "
-				"help (holdout rms %.4f with, %.4f without), the Dutch share alone",
-				dayplan.hold_de, dayplan.hold_nl);
-		memset(&dayplan.fit_de, 0, sizeof(dayplan.fit_de));
-		return;
+	if (mask & DPM_DE) {
+		rows = dayplan_rows(n, mask & ~DPM_DE, mask & ~DPM_DE, &k);
+		if (dp_fit_pricesk(dayplan_kx, k, dayplan_kb, dayplan_ks, dayplan_kh, rows, 7*96,
+					&dayplan.fit_m_nde))
+			memset(&dayplan.fit_m_nde, 0, sizeof(dayplan.fit_m_nde));
 	}
-	dayplan.use_de = 1;
-	VERBOSE("day planner: with the German weather (%d quarters): %.4f per share, %.4f per "
-			"wind index, %.4f per solar index EUR/kWh; holdout rms %.4f, without %.4f",
-			m, dayplan.fit_de.slopes[0], dayplan.fit_de.slopes[1], dayplan.fit_de.slopes[2],
-			dayplan.hold_de, dayplan.hold_nl);
+	dayplan.mask = mask;
+	if (mask != old || !mask) {
+		char what[80] = "";
+		for (int g = 0; g < 3; g++) if (mask & 1 << g) {
+			strcat(what, " + ");
+			strcat(what, dpm_names[g]);
+		}
+		VERBOSE("day planner: prices from the share%s (holdout rms %.4f EUR/kWh, the share "
+				"alone %.4f; chosen on %d quarters)", what, best, dayplan.hold[0],
+				dayplan.sel_quarters);
+	}
 }
 
 /* fit the prices on the share of the last days (every hour, and when
@@ -5800,7 +5964,9 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 					"per share of wind and solar in the load, rms %.4f EUR/kWh",
 					r.n, dayplan.fit.slope, dayplan.fit.rms);
 		}
-		dayplan_fit_de(r.m);
+		dayplan.de_quarters = r.m;
+		dayplan.gas_quarters = dayplan_fit_gas(d, r.n, from);
+		dayplan_select(r.n);
 		// the status page: the data, the coming days (with the new fit)
 		ned_status(d, q);
 	}
@@ -5853,7 +6019,8 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 	}
 	dayplan.failed = 0;
 	dayplan.fetched = now;
-	if (d->cfg.dayplan_heat_pump) dayplan_gas(d, q);
+	// the gas: for the heat pump, and for the prices after the known ones
+	if (d->cfg.dayplan_heat_pump || (dayplan.mask & DPM_GAS)) dayplan_gas(d, q);
 	return dayplan.n != old_n || (dayplan.n && dayplan.start[dayplan.n - 1] != old_last);
 }
 
@@ -6524,7 +6691,7 @@ static void dayplan_manage(data_t *d) {
 		long long s = q + (long long)total*DAYPLAN_QUARTER;
 		if (dayplan.ned_start[i] < s) continue;
 		if (dayplan.ned_start[i] > s) break;
-		dayplan.q[total].buy = dayplan_predict(s/3600%24, dayplan.ned_share[i],
+		dayplan.q[total].buy = dayplan_predict(s, dayplan.ned_share[i],
 				dayplan.ned_de[i][0], dayplan.ned_de[i][1]);
 		dayplan.q[total].sell = dayplan.q[total].buy - dayplan.fit.spread;
 		total++;

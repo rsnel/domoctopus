@@ -34,6 +34,11 @@
 # and uses them when they make the price model better.
 #
 # usage: de_weather.py [--days-back N] [--days-ahead N] [--sql] [--selftest]
+#        de_weather.py --archive YYYY-MM-DD [--archive-to YYYY-MM-DD] [--sql]
+#   --archive: the measured past from the archive of Open-Meteo (ERA5,
+#          free, since 1940, about 5 days behind), in parts of a month, to
+#          fit the prices on more history (the forecast API goes back 92
+#          days at most); then the usual run fills the last days
 #   --sql: REPLACE statements for the table ned, for
 #          de_weather.py --sql | mariadb stroom   (e.g. every hour from cron)
 #
@@ -51,6 +56,8 @@ import urllib.parse
 import urllib.request
 
 URL = "https://api.open-meteo.com/v1/forecast"
+ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"	# ERA5, since 1940, ~5 days behind
+ARCHIVE_DAYS = 31		# days per request of the archive
 USER_AGENT = os.environ.get("DE_WEATHER_USER_AGENT", "de_weather/1.0 (domoctopus)")
 WIND, SOLAR, TEMP = 201, 202, 203
 TYPES = { WIND: "de_wind", SOLAR: "de_solar", TEMP: "nl_temp" }
@@ -83,9 +90,9 @@ POINTS = [
 class ApiError(Exception):
 	pass
 
-def get(params, opener=None, tries=4):
+def get(params, opener=None, tries=4, base=URL):
 	"""one GET of Open-Meteo, the answer as a list of locations"""
-	url = URL + "?" + urllib.parse.urlencode(params)
+	url = base + "?" + urllib.parse.urlencode(params)
 	req = urllib.request.Request(url, headers={ "User-Agent": USER_AGENT })
 	for attempt in range(tries):
 		try:
@@ -97,7 +104,7 @@ def get(params, opener=None, tries=4):
 			if (e.code == 429 or e.code >= 500) and attempt + 1 < tries:
 				time.sleep(30*(attempt + 1))
 				continue
-			raise ApiError("HTTP %d for %s: %s" % (e.code, URL, body.strip()))
+			raise ApiError("HTTP %d for %s: %s" % (e.code, base, body.strip()))
 
 def power_curve(v):
 	"""the share of the rated power of a wind turbine at v m/s (100 m)"""
@@ -179,6 +186,30 @@ def fetch(days_back, days_ahead, opener=None, now=None):
 	return [(q, typ, CURRENT if q + QUARTER <= now else FORECAST, 0.0, v, now)
 		for (q, typ), v in sorted(idx.items())]
 
+def fetch_archive(start, end, opener=None, now=None, log=None, pause=2):
+	"""the measured past from the archive (ERA5) of Open-Meteo, from date
+	start until date end (both datetime.date, inclusive), in parts of
+	ARCHIVE_DAYS days; yields the rows of every part (all measured,
+	classification 2), so a long history is stored as it comes"""
+	now = now or int(time.time())
+	day = datetime.timedelta(days=1)
+	a = start
+	while a <= end:
+		b = min(a + (ARCHIVE_DAYS - 1)*day, end)
+		params = [
+			("latitude", ",".join(str(p[0]) for p in POINTS)),
+			("longitude", ",".join(str(p[1]) for p in POINTS)),
+			("hourly", "wind_speed_100m,shortwave_radiation,temperature_2m"),
+			("wind_speed_unit", "ms"), ("timeformat", "unixtime"), ("timezone", "GMT"),
+			("start_date", a.isoformat()), ("end_date", b.isoformat()),
+		]
+		idx = indices(get(params, opener, base=ARCHIVE), now)
+		rows_ = [(q, typ, CURRENT, 0.0, v, now) for (q, typ), v in sorted(idx.items())]
+		if log: log("%s..%s: %d quarters" % (a, b, len(rows_)//3 if rows_ else 0))
+		yield rows_
+		a = b + day
+		if a <= end and pause: time.sleep(pause)	# be kind to a free service
+
 def sql(rows_, now):
 	"""REPLACE statements for the table ned"""
 	lines = []
@@ -232,6 +263,17 @@ def selftest():
 	# without temperature: the wind and the sun still
 	i = indices([loc([3, 6, 12, 12, 30, 30], [0, 0, 500, 1000, 1000, 1000]) for p in POINTS], t0)
 	assert (t0, WIND) in i and not any(typ == TEMP for q, typ in i)
+	# the archive: in parts, every quarter measured
+	asked.clear()
+	def arch(req, timeout=None):
+		asked.append(req.full_url)
+		assert req.full_url.startswith(ARCHIVE), req.full_url
+		return Answer(json.dumps([loc([3, 6, 12, 12, 30, 30], [0, 0, 500, 1000, 1000, 1000],
+			[-2, 0, 2, 4, 6, 8] if p[4] else None) for p in POINTS]).encode())
+	parts = list(fetch_archive(datetime.date(2026, 1, 1), datetime.date(2026, 3, 5), arch, now=t0 + 86400, pause=0))
+	assert len(asked) == 3 and "start_date=2026-01-01" in asked[0] and "end_date=2026-01-31" in asked[0], asked
+	assert "start_date=2026-03-04" in asked[2] and "end_date=2026-03-05" in asked[2], asked[2]
+	assert all(r[2] == CURRENT for p in parts for r in p) and len(parts) == 3
 	# a point missing in the answer
 	try:
 		indices([loc([3]*6, [0]*6)], t0)
@@ -245,12 +287,26 @@ def main():
 	p.add_argument("--days-back", type=int, default=30)
 	p.add_argument("--days-ahead", type=int, default=8)
 	p.add_argument("--sql", action="store_true", help="REPLACE statements for the table ned")
+	p.add_argument("--archive", metavar="YYYY-MM-DD", help="the measured past from this date on "
+		"(the archive of Open-Meteo, until 5 days ago), in parts of a month")
+	p.add_argument("--archive-to", metavar="YYYY-MM-DD", help="until this date (default: 5 days ago)")
 	p.add_argument("--selftest", action="store_true")
 	a = p.parse_args()
 	if a.selftest:
 		selftest()
 		return
 	now = int(time.time())
+	if a.archive:
+		start = datetime.date.fromisoformat(a.archive)
+		end = datetime.date.fromisoformat(a.archive_to) if a.archive_to else \
+			datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=5)
+		say = lambda m: print("# " + m, file=sys.stderr, flush=True)
+		n = 0
+		for part in fetch_archive(start, end, now=now, log=say):
+			n += len(part)
+			if a.sql: print(sql(part, now), flush=True)
+		say("done: %d rows" % n)
+		return
 	r = fetch(a.days_back, a.days_ahead, now=now)
 	if not r: raise ApiError("no quarters")
 	if a.sql:

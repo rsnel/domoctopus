@@ -280,13 +280,17 @@ function frNuclear(fr, now) {
 
 // the price model with the German weather: used, or why not
 function deModel(de) {
-	return !de ? "" : !de.quarters ? "; without the German weather (no data)" :
-		de.used ? "; with the German weather: " + num(de.slopes[1], "€/kWh", 3) + " per unit of wind, " +
-			num(de.slopes[2], "€/kWh", 3) + " per unit of sun (on days it has not seen: rms " +
-			num(100*de.holdout_rms, "ct", 1) + ", without " + num(100*de.holdout_rms_nl, "ct", 1) + ")" :
-		de.holdout_rms === null ? "; the German weather: too few quarters yet (" + de.quarters + ")" :
-		"; the German weather doesn't help (on days it has not seen: rms " + num(100*de.holdout_rms, "ct", 1) +
-			", without " + num(100*de.holdout_rms_nl, "ct", 1) + ")";
+	if (!de || !de.holdout || !Object.keys(de.holdout).length) return "";
+	const ct = (v, u) => (v > 0 ? "+" : "") + num(100*v, "ct", 1) + (u ? " " + u : "");
+	const sl = de.slopes || {}, parts = [];
+	if ("saturday" in sl) parts.push("Saturday " + ct(sl.saturday) + ", Sunday/holiday " + ct(sl.sunday));
+	if ("gas" in sl) parts.push(ct(sl.gas, "per €/m³ gas"));
+	if ("de_wind" in sl) parts.push(ct(sl.de_wind, "per unit of German wind") + ", " + ct(sl.de_solar, "per unit of sun"));
+	const tried = Object.entries(de.holdout).map(([k, v]) => k + ": " + num(100*v, "ct", 2)).join("; ");
+	return "; " + (de.used.length ? "with " + de.used.join(", ") + " (" + parts.join(", ") + ")" : "the share alone") +
+		' <span class="muted" title="rms on days it has not seen, per model tried: ' + esc(tried) + '">(on days it has not seen: rms ' +
+		num(100*de.holdout_rms, "ct", 1) + (de.used.length ? ", the share alone " + num(100*de.holdout_rms_nl, "ct", 1) : "") +
+		"; chosen on " + Math.round(de.selected_on/96) + " days)</span>";
 }
 
 function kv(pairs) {

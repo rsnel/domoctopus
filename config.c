@@ -1012,8 +1012,8 @@ static int parse_day_planner(config_t *c, json_t *j) {
 		return fail("day_planner", "heat_min_run must be between 0 and 86400 (s)");
 	if (c->dayplan_extend < 0 || c->dayplan_extend > 48)
 		return fail("day_planner", "extend must be between 0 and 48 (h)");
-	if (c->dayplan_fit_days < 7 || c->dayplan_fit_days > 60)
-		return fail("day_planner", "fit_days must be between 7 and 60");
+	if (c->dayplan_fit_days < 7 || c->dayplan_fit_days > 400)
+		return fail("day_planner", "fit_days must be between 7 and 400");
 	if (!strcmp(mode, "off")) c->dayplan_mode = PLAN_MODE_OFF;
 	else if (!strcmp(mode, "dry_run")) c->dayplan_mode = PLAN_MODE_DRY_RUN;
 	else if (!strcmp(mode, "on")) c->dayplan_mode = PLAN_MODE_ON;
