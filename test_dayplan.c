@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 #include "batplan.h"
 #include "dayplan.h"
 
@@ -300,6 +301,67 @@ static void test_fitk(void) {
 	CHECK(isnan(dp_fit_holdout(x, 3, buy, sell, hour, N, 7*96, 0)), "holdout: nothing held out");
 }
 
+/* the loss model and the power levels */
+static void test_levels(void) {
+	dp_params_t p = params();
+	double lc[3] = { 29, 0, 6.68 }, ld[3] = { 43, 1.5, 6.84 };
+
+	p.lossmodel = 1;
+	memcpy(p.lc, lc, sizeof(lc));
+	memcpy(p.ld, ld, sizeof(ld));
+	p.nlev = 4;
+	p.frac[0] = 1; p.frac[1] = 0.75; p.frac[2] = 0.5; p.frac[3] = 0.25;
+	p.emax = 30;
+	p.loss = 0;
+	p.levels = 151;
+
+	// 4 kW for a quarter: 1 kWh AC, the loss (29 + 6.68 x 16)/4000
+	CHECK(fabs(dp_dc_in(&p, 1) - (1 - (29 + 6.68*16)/4000)) < 1e-12, "dc in at 4 kW");
+	CHECK(fabs(dp_dc_out(&p, 1) - (1 + (43 + 1.5*4 + 6.84*16)/4000)) < 1e-12, "dc out at 4 kW");
+	CHECK(dp_dc_in(&p, 3.45)/3.45 < dp_dc_in(&p, 1.725)/1.725, "slower charging is more efficient");
+	CHECK(dp_frac(&p, BP_CHARGE | 2 << DP_LEVEL_SHIFT) == 0.5 && dp_frac(&p, BP_ZERO) == 1, "dp_frac");
+
+	// charging from the reserve with room: a CHARGE at half power stores
+	// what it takes, the end of the battery limits the AC
+	double g, e2 = dp_step(&p, BP_CHARGE | 2 << DP_LEVEL_SHIFT, 0, 0, &g);
+	CHECK(fabs(g - 3.45/2) < 1e-12 && fabs(e2 - dp_dc_in(&p, 3.45/2)) < 1e-12, "CHARGE at half power");
+	e2 = dp_step(&p, BP_CHARGE, 29.5, 0, &g);
+	CHECK(fabs(e2 - 30) < 1e-3 && g < 0.6, "CHARGE until full: %.4f kWh, %.3f AC", e2, g);
+	e2 = dp_step(&p, BP_DISCHARGE, 0.5, 0, &g);
+	CHECK(fabs(e2) < 1e-3 && g > -0.5, "DISCHARGE until empty: %.4f kWh, %.3f AC", e2, g);
+
+	// a calm day: 16 cheap quarters (0.20) for 10 kWh, then dear (0.30):
+	// slower over more quarters instead of 13.8 kW for 3 of them
+	enum { N = 48 };
+	dp_quarter_t q[N];
+	dp_plan_t pl;
+	for (int t = 0; t < N; t++) {
+		q[t].net = 0;
+		q[t].buy = q[t].sell = t < 16 ? 0.20 + 0.0005*t : 0.30;
+	}
+	p.emax = 10;
+	CHECK(dp_plan(&p, q, N, 0.30*0.95, &pl) == 0, "plan, calm day");
+	double e = 0, imp = 0, full = 0, slow = 0;
+	for (int t = 0; t < 16; t++) {
+		int cl = dp_command_full(&pl, t, e);
+		if (DP_CMD(cl) == BP_CHARGE) { if (DP_LEVEL(cl)) slow++; else full++; }
+		e = dp_step(&p, cl, e, q[t].net, &g);
+		imp += g;
+	}
+	printf("  calm day: %.0f quarters at full power, %.0f slower, %.2f kWh stored for %.2f kWh\n",
+			full, slow, e, imp);
+	CHECK(slow > full && e > 9, "a calm day: slower charging");
+	dp_free(&pl);
+
+	// one cheap quarter (a dip of 0.15): full power in it
+	for (int t = 0; t < N; t++) q[t].buy = q[t].sell = 0.30;
+	q[10].buy = q[10].sell = 0.15;
+	CHECK(dp_plan(&p, q, N, 0.30*0.95, &pl) == 0, "plan, a dip");
+	CHECK(dp_command_full(&pl, 10, 0) == BP_CHARGE, "a deep short dip: full power (%d)",
+			dp_command_full(&pl, 10, 0));
+	dp_free(&pl);
+}
+
 static void test_heat_runs(void) {
 	// a dip of the heat pump price for 2 quarters among gas: with runs of
 	// at least 4 quarters (1 h) the heat pump must be cheaper over the
@@ -343,6 +405,7 @@ static void test_heat_runs(void) {
 }
 
 int main(void) {
+	test_levels();
 	test_heat_runs();
 	test_step();
 	test_fit();

@@ -675,7 +675,8 @@ function renderSolar() {
 		if (!bp.plan) html += '<p class="muted">no decision yet (waiting for the energy meter)</p>';
 		else {
 			const rng = bp.lo === null ? "– (no meter)" : num(bp.lo, "W", 0) + " … " + num(bp.hi, "W", 0);
-			const src = bp.command_source === "day_planner" ? "from the day planner" :
+			const src = bp.command_source === "day_planner" ? "from the day planner" +
+				(bp.dayplan_power ? " at " + (bp.dayplan_power/1000).toFixed(1) + " kW" : "") :
 				"from the table commands" + (!("dayplan" in bp) ? "" : bp.dayplan === null ? " (the day planner has no plan)" :
 				" (the day planner, dry run: " + bp.dayplan + ")");
 			const rows = [["command", H((bp.command_valid ? esc(bp.command) : pill(bp.command, "bad") + " (treated as IDLE)") +
@@ -701,11 +702,11 @@ function renderSolar() {
 	const dp = S.day_planner;
 	if (dp) {
 		html += '<div class="card wide"><h3>Day planner ' + pill(dp.mode, dp.mode === "on" ? "on" : "warn") +
-			(dp.command ? " " + pill(dp.command, "on") : "") + '</h3>';
+			(dp.command ? " " + pill(dp.command + (dp.power ? " " + dp.power.toFixed(1) + " kW" : ""), "on") : "") + '</h3>';
 		if (!dp.command) html += '<p class="muted">no plan yet (prices, state of charge)</p>';
 		else {
 			const t = x => dayTime(x);
-			html += kv([["this quarter", H(esc(dp.command) + ", " + num(dp.kwh, "kWh", 1) + " of " +
+			html += kv([["this quarter", H(esc(dp.command) + (dp.power ? " at " + num(dp.power, "kW", 1) : "") + ", " + num(dp.kwh, "kWh", 1) + " of " +
 					num(dp.kwh_max, "kWh", 1) + " above the reserve (" + num(dp.soc, "%", 1) + ")")],
 				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)" +
 					(dp.predicted_until ? ", predicted until " + t(dp.predicted_until) : "")],
@@ -729,7 +730,7 @@ function renderSolar() {
 					num(dp.electricity_price, "€/kWh", 3) + " / COP " + num(dp.cop, "", 2) + " at " +
 					num(dp.t_out, "°C", 1) + "), gas " + num(dp.gas_heat_price, "€/kWh", 3))]] : [])) +
 				'<details><summary>the plan (' + dp.runs.length + ' changes)</summary>' +
-				kv(dp.runs.map(r => [t(r.start) + (r.predicted ? " (predicted)" : ""), H(esc(r.command) + (r.heat ? ", " + (r.heat === "heat_pump" ?
+				kv(dp.runs.map(r => [t(r.start) + (r.predicted ? " (predicted)" : ""), H(esc(r.command) + (r.power ? " " + num(r.power, "kW", 1) : "") + (r.heat ? ", " + (r.heat === "heat_pump" ?
 					"heat pump" : "gas") : "") + ' <span class="muted">' +
 					num(r.kwh, "kWh", 0) + ", " + (r.quarters > 1 ? "mean " : "") + num(r.buy, "€/kWh", 3) +
 					(r.quarters > 1 && r.buy_max > r.buy_min ? " (" + r.buy_min.toFixed(3) + "–" + r.buy_max.toFixed(3) + ")" : "") +
@@ -1218,7 +1219,8 @@ function planStrips() {
 	const dp = S && S.day_planner;
 	if (!dp || !dp.runs || !dp.runs.length) return { battery: null, heat: null };
 	const end = dp.predicted_until || dp.until;
-	const runs = dp.runs.map((r, i) => ({ ...r, end: i + 1 < dp.runs.length ? dp.runs[i+1].start : end }));
+	const runs = dp.runs.map((r, i) => ({ ...r, cmdp: r.command + "/" + (r.power || ""),
+		end: i + 1 < dp.runs.length ? dp.runs[i+1].start : end }));
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	// runs split at a change of the command or the heating: merge for each strip
 	const merge = (key, f) => {
@@ -1231,9 +1233,9 @@ function planStrips() {
 		return out;
 	};
 	const pred = r => r.predicted ? " (estimated prices)" : "";
-	const battery = { items: merge("command", r => {
+	const battery = { items: merge("cmdp", r => {
 			const a = ACT[r.command] || [r.command, "hold"];
-			return { label: a[0], cls: a[1], title: "battery: " + r.command + " planned" + pred(r) };
+			return { label: a[0], cls: a[1], title: "battery: " + r.command + (r.power ? " at " + r.power.toFixed(1) + " kW" : "") + " planned" + pred(r) };
 		}), legend: 'battery plan: ' + sw("buy") + 'charge ' + sw("sell") + 'discharge ' + sw("line") + 'hold' +
 			(dp.mode === "on" ? '' : ' <span class="muted">(dry run)</span>') };
 	const heat = dp.heat === undefined ? null : { items: merge("heat", r => r.heat === null ?

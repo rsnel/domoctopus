@@ -48,8 +48,11 @@ CREATE TABLE IF NOT EXISTS dayplan (
 	dayplan_heat VARCHAR(10) NULL,			-- heat_pump or gas (the rooms with an airco)
 	dayplan_eprice DOUBLE NULL,			-- EUR/kWh electricity at the margin
 	dayplan_gas_heat DOUBLE NULL,			-- EUR/kWh heat from gas
-	dayplan_cop DOUBLE NULL
+	dayplan_cop DOUBLE NULL,
+	dayplan_power DOUBLE NULL			-- W AC of CHARGE and DISCHARGE (power levels)
 );
+-- an existing table:
+--   ALTER TABLE dayplan ADD COLUMN IF NOT EXISTS dayplan_power DOUBLE NULL;
 
 -- the planner next to the commands, per quarter (with the net load)
 CREATE OR REPLACE VIEW v_dayplan AS

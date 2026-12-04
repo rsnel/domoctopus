@@ -957,16 +957,49 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_fit_days = 28;
 	c->dayplan_heat_min_run = 3600;
 	double heat_margin = -1;
+	json_t *loss = NULL, *plev = NULL;
+	c->dayplan_nlev = 4;
+	c->dayplan_frac[0] = 1; c->dayplan_frac[1] = 0.75; c->dayplan_frac[2] = 0.5; c->dayplan_frac[3] = 0.25;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
 				"modes", &modes, "days", &c->dayplan_days,
 				"heat_pump", &c->dayplan_heat_pump, "extend", &c->dayplan_extend,
 				"fit_days", &c->dayplan_fit_days, "heat_min_run", &c->dayplan_heat_min_run,
-				"heat_margin", &heat_margin)) return -1;
+				"heat_margin", &heat_margin, "loss", &loss, "power_levels", &plev)) return -1;
+	if (loss) {
+		json_t *ch = NULL, *dis = NULL;
+		if (unpack(loss, "day_planner.loss", "{s: o, s: o}", "charge", &ch, "discharge", &dis)) return -1;
+		for (int k = 0; k < 2; k++) {
+			json_t *a = k ? dis : ch;
+			double *dst = k ? c->dayplan_ld : c->dayplan_lc;
+			if (!json_is_array(a) || json_array_size(a) != 3)
+				return fail("day_planner.loss", "charge and discharge: [ W, W/kW, W/kW^2 ]");
+			for (int l = 0; l < 3; l++) {
+				json_t *x = json_array_get(a, l);
+				if (!json_is_number(x) || json_number_value(x) < 0 || json_number_value(x) > 1000)
+					return fail("day_planner.loss", "the coefficients must be numbers between 0 and 1000");
+				dst[l] = json_number_value(x);
+			}
+		}
+		c->dayplan_lossmodel = 1;
+	}
+	if (plev) {
+		size_t n = json_is_array(plev) ? json_array_size(plev) : 0;
+		if (n < 1 || n > 8)
+			return fail("day_planner", "power_levels must be a list of 1 to 8 fractions of power");
+		for (size_t l = 0; l < n; l++) {
+			json_t *x = json_array_get(plev, l);
+			double f = json_is_number(x) ? json_number_value(x) : -1;
+			if (!(f > 0 && f <= 1) || (l == 0 && f != 1) || (l > 0 && f >= c->dayplan_frac[l - 1]))
+				return fail("day_planner", "power_levels: 1 first, then decreasing fractions above 0");
+			c->dayplan_frac[l] = f;
+		}
+		c->dayplan_nlev = (int)n;
+	}
 	if (heat_margin >= 0) WARNING("day_planner.heat_margin is no longer used, remove it");
 	if (c->dayplan_heat_min_run < 0 || c->dayplan_heat_min_run > 86400)
 		return fail("day_planner", "heat_min_run must be between 0 and 86400 (s)");

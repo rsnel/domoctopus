@@ -38,31 +38,86 @@ static double dp_max(double a, double b) {
 	return a > b ? a : b;
 }
 
-double dp_step(const dp_params_t *p, int cmd, double e, double net, double *grid) {
-	double a, g = net;
+double dp_frac(const dp_params_t *p, int cmdl) {
+	int l = DP_LEVEL(cmdl);
 
-	switch (cmd) {
+	if (l <= 0 || l >= p->nlev) return 1;
+	return p->frac[l];
+}
+
+/* the loss (kWh) in a quarter at a kWh AC, c in W, W/kW, W/kW^2 */
+static double dp_loss(const double *c, double a) {
+	double pw = 4*a;	/* kW */
+
+	return (c[0] + c[1]*pw + c[2]*pw*pw)/4000;
+}
+
+double dp_dc_in(const dp_params_t *p, double a) {
+	if (a <= 0) return 0;
+	if (!p->lossmodel) return a*p->eta;
+	return dp_max(a - dp_loss(p->lc, a), 0);
+}
+
+double dp_dc_out(const dp_params_t *p, double a) {
+	if (a <= 0) return 0;
+	if (!p->lossmodel) return a/p->eta;
+	return a + dp_loss(p->ld, a);
+}
+
+/* the most AC (at most amax) that stores at most room DC */
+static double dp_ac_for_room(const dp_params_t *p, double amax, double room) {
+	double a = amax;
+
+	if (room <= 0) return 0;
+	if (dp_dc_in(p, amax) <= room) return amax;
+	// the efficiency at the power, twice (it hardly changes)
+	for (int k = 0; k < 3; k++) {
+		double eff = a > 0 ? dp_dc_in(p, a)/a : 0;
+		if (eff <= 0) return 0;
+		a = dp_min(amax, room/eff);
+	}
+	return a;
+}
+
+/* the most AC out (at most amax) that takes at most e DC */
+static double dp_ac_for_e(const dp_params_t *p, double amax, double e) {
+	double a = amax;
+
+	if (e <= 0) return 0;
+	if (dp_dc_out(p, amax) <= e) return amax;
+	for (int k = 0; k < 3; k++) {
+		double r = a > 0 ? dp_dc_out(p, a)/a : 0;
+		if (r <= 0) return 0;
+		a = dp_min(amax, e/r);
+	}
+	return a;
+}
+
+double dp_step(const dp_params_t *p, int cmdl, double e, double net, double *grid) {
+	double a, g = net, pm = p->pmax*dp_frac(p, cmdl);
+
+	switch (DP_CMD(cmdl)) {
 	case BP_CHARGE:
-		a = dp_min(p->pmax, (p->emax - e)/p->eta);
+		a = dp_ac_for_room(p, pm, p->emax - e);
 		*grid = net + a;
-		return e + a*p->eta - p->loss;
+		return e + dp_dc_in(p, a) - p->loss;
 	case BP_DISCHARGE:
-		a = dp_min(p->pmax, dp_max(e, 0)*p->eta);
+		a = dp_ac_for_e(p, pm, e);
 		*grid = net - a;
-		return e - a/p->eta - p->loss;
+		return e - dp_dc_out(p, a) - p->loss;
 	case BP_ZERO:
 	case BP_NOCHRG:
 		if (net > 0) {
-			a = dp_min(dp_min(net, p->pmax), dp_max(e, 0)*p->eta);
-			e -= a/p->eta;
+			a = dp_ac_for_e(p, dp_min(net, p->pmax), e);
+			e -= dp_dc_out(p, a);
 			g -= a;
 		}
-		if (cmd == BP_NOCHRG) break;
+		if (DP_CMD(cmdl) == BP_NOCHRG) break;
 		/* fall through, ZERO also charges */
 	case BP_NODISC:
 		if (net < 0) {
-			a = dp_min(dp_min(-net, p->pmax), dp_max(p->emax - e, 0)/p->eta);
-			e += a*p->eta;
+			a = dp_ac_for_room(p, dp_min(-net, p->pmax), p->emax - e);
+			e += dp_dc_in(p, a);
 			g += a;
 		}
 		break;
@@ -107,6 +162,12 @@ static double dp_interp(const double *v, int levels, double emax, double e) {
 	return v[i] + (x - i)*(v[i + 1] - v[i]);
 }
 
+/* the power levels of a command: CHARGE and DISCHARGE nlev, the rest 1 */
+static int dp_nlev(const dp_params_t *p, int cmd) {
+	if (cmd != BP_CHARGE && cmd != BP_DISCHARGE) return 1;
+	return p->nlev < 1 ? 1 : p->nlev > DP_LEVELS_MAX ? DP_LEVELS_MAX : p->nlev;
+}
+
 int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_price,
 		dp_plan_t *out) {
 	int L = p->levels;
@@ -147,17 +208,21 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 			int arg = BP_ZERO;
 
 			for (int k = 0; k < DP_ORDER_N; k++) {
-				int cmd = dp_order[k];
-				double g, e2, c;
+				int cmd = dp_order[k], nl = dp_nlev(p, cmd);
 
 				if (!(p->modes & (1u << cmd))) continue;
-				e2 = dp_step(p, cmd, e, q[t].net, &g);
-				if (e2 < 0) e2 = 0;
-				if (e2 > p->emax) e2 = p->emax;
-				c = dp_cost(g, buy, sell) + dp_interp(v, L, p->emax, e2);
-				if (c < best) {
-					best = c;
-					arg = cmd;
+				for (int l = 0; l < nl; l++) {
+					int cmdl = cmd | l << DP_LEVEL_SHIFT;
+					double g, e2, c;
+
+					e2 = dp_step(p, cmdl, e, q[t].net, &g);
+					if (e2 < 0) e2 = 0;
+					if (e2 > p->emax) e2 = p->emax;
+					c = dp_cost(g, buy, sell) + dp_interp(v, L, p->emax, e2);
+					if (c < best) {
+						best = c;
+						arg = cmdl;
+					}
 				}
 			}
 			nv[i] = best;
@@ -173,7 +238,7 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 	return 0;
 }
 
-int dp_command(const dp_plan_t *pl, int t, double e) {
+int dp_command_full(const dp_plan_t *pl, int t, double e) {
 	int i;
 
 	if (!pl->policy || t < 0 || t >= pl->n) return BP_IDLE;
@@ -184,16 +249,25 @@ int dp_command(const dp_plan_t *pl, int t, double e) {
 	return pl->policy[(size_t)t*pl->levels + i];
 }
 
+int dp_command(const dp_plan_t *pl, int t, double e) {
+	return DP_CMD(dp_command_full(pl, t, e));
+}
+
 int dp_within(const dp_params_t *p, int cmd, double buy, double sell) {
 	if (cmd == BP_NOCHRG && sell < buy*p->eta*p->eta) return BP_ZERO;
 	return cmd;
 }
 
-int dp_command_q(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e) {
-	int cmd = dp_command(pl, t, e);
+int dp_command_qfull(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e) {
+	int cmdl = dp_command_full(pl, t, e), cmd = DP_CMD(cmdl);
 
-	if (t < 0 || t >= pl->n) return cmd;
-	return dp_within(p, cmd, q[t].buy, q[t].sell);
+	if (t < 0 || t >= pl->n) return cmdl;
+	if (dp_within(p, cmd, q[t].buy, q[t].sell) != cmd) return dp_within(p, cmd, q[t].buy, q[t].sell);
+	return cmdl;
+}
+
+int dp_command_q(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e) {
+	return DP_CMD(dp_command_qfull(p, pl, q, t, e));
 }
 
 /* the cheapest command at e with net load net in quarter t, the plan
@@ -204,15 +278,18 @@ static double dp_best(const dp_params_t *p, const dp_plan_t *pl, const dp_quarte
 	double best = INFINITY;
 
 	for (int k = 0; k < DP_ORDER_N; k++) {
-		int cmd = dp_order[k];
-		double g, e2, c;
+		int cmd = dp_order[k], nl = dp_nlev(p, cmd);
 
 		if (!(p->modes & (1u << cmd))) continue;
-		e2 = dp_step(p, cmd, e, net, &g);
-		if (e2 < 0) e2 = 0;
-		if (e2 > p->emax) e2 = p->emax;
-		c = dp_cost(g, q[t].buy, q[t].sell) + dp_interp(v, pl->levels, p->emax, e2);
-		if (c < best) best = c;
+		for (int l = 0; l < nl; l++) {
+			double g, e2, c;
+
+			e2 = dp_step(p, cmd | l << DP_LEVEL_SHIFT, e, net, &g);
+			if (e2 < 0) e2 = 0;
+			if (e2 > p->emax) e2 = p->emax;
+			c = dp_cost(g, q[t].buy, q[t].sell) + dp_interp(v, pl->levels, p->emax, e2);
+			if (c < best) best = c;
+		}
 	}
 	return best;
 }

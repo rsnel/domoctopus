@@ -27,8 +27,13 @@
  *   ZERO: discharge for a positive net load, charge for a negative,
  *   NODISC: only the charging of ZERO, NOCHRG: only the discharging,
  *   IDLE: nothing, CHARGE/DISCHARGE: pmax AC from/to the grid
- * - AC to DC and back: eta each way, the battery loses loss kWh DC every
- *   quarter (standby, drain)
+ * - AC to DC and back: eta each way, or (lossmodel) a loss per direction
+ *   that depends on the power: c0 + c1 P + c2 P^2 W at P kW AC (the
+ *   inverters and the cells, tools/battery_fit.py); the battery loses
+ *   loss kWh DC every quarter (standby, drain)
+ * - CHARGE and DISCHARGE at one of nlev powers, frac[l] x pmax (frac[0]:
+ *   1): with the loss model slower is more efficient, so on a calm day
+ *   it charges slower over more quarters
  * - the cost of the grid: import x buy, export x sell
  *
  * Dynamic programming over a grid of levels values of E, backwards from
@@ -42,9 +47,19 @@
  * to discharge later only happens if the spread (after the losses) is
  * more than the margin. */
 
+#define DP_LEVELS_MAX	8
+
 typedef struct dp_params_s {
 	double emax;		/* DC kWh between the reserve and full */
-	double eta;		/* AC <-> DC, each way */
+	double eta;		/* AC <-> DC, each way (without lossmodel; with it
+				   only for valuing: the term price, dp_within) */
+	int lossmodel;		/* 1: lc and ld instead of eta */
+	double lc[3], ld[3];	/* W, W/kW, W/kW^2: the loss charging (AC in -
+				   DC stored) and discharging (DC taken - AC out)
+				   at P kW AC */
+	int nlev;		/* powers of CHARGE and DISCHARGE, 1..DP_LEVELS_MAX
+				   (0: 1) */
+	double frac[DP_LEVELS_MAX];	/* of pmax, frac[0] = 1 */
 	double pmax;		/* AC kWh per quarter, CHARGE and DISCHARGE and ZERO */
 	double loss;		/* DC kWh per quarter */
 	double margin;		/* EUR/kWh */
@@ -60,7 +75,8 @@ typedef struct dp_quarter_s {
 typedef struct dp_plan_s {
 	int n, levels;
 	double emax;
-	unsigned char *policy;	/* n x levels commands */
+	unsigned char *policy;	/* n x levels commands: bp_command_t | power
+				   level << DP_LEVEL_SHIFT */
 	double *value;		/* (n + 1) x levels: the expected cost from quarter
 				   t at level i, with the margin; row n: the end */
 	double value0;		/* the expected cost (EUR, with the margin) from
@@ -69,8 +85,21 @@ typedef struct dp_plan_s {
 
 #define DP_MODES_ALL	0x3f	/* IDLE CHARGE DISCHARGE ZERO NODISC NOCHRG */
 
-/* one quarter: E and the command, returns the new E (not clipped) and
- * the grid (AC kWh, + import) in *grid */
+/* a command with its power level (CHARGE, DISCHARGE), as in the policy */
+#define DP_LEVEL_SHIFT	3
+#define DP_CMD(x)	((x) & ((1 << DP_LEVEL_SHIFT) - 1))
+#define DP_LEVEL(x)	((x) >> DP_LEVEL_SHIFT)
+
+/* the fraction of pmax of a command with its level (1 for the others) */
+double dp_frac(const dp_params_t *p, int cmdl);
+
+/* DC kWh stored from a kWh AC in one quarter, DC kWh taken for a kWh AC
+ * out in one quarter (a >= 0) */
+double dp_dc_in(const dp_params_t *p, double a);
+double dp_dc_out(const dp_params_t *p, double a);
+
+/* one quarter: E and the command (with its level), returns the new E
+ * (not clipped) and the grid (AC kWh, + import) in *grid */
 double dp_step(const dp_params_t *p, int cmd, double e, double net, double *grid);
 
 /* the cost of the grid in one quarter */
@@ -83,8 +112,10 @@ double dp_term_price(const dp_quarter_t *q, int n, double eta);
 int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_price,
 		dp_plan_t *out);
 
-/* the command of quarter t at E (the nearest level) */
+/* the command of quarter t at E (the nearest level of E), without and
+ * with its power level */
 int dp_command(const dp_plan_t *pl, int t, double e);
+int dp_command_full(const dp_plan_t *pl, int t, double e);
 
 /* within a quarter: NOCHRG (the battery supplies the deficit, keeps the
  * surplus out) becomes ZERO (it also stores a passing surplus) when a kWh
@@ -93,8 +124,10 @@ int dp_command(const dp_plan_t *pl, int t, double e);
  * stays (the plan keeps the energy, ZERO would give some of it away) */
 int dp_within(const dp_params_t *p, int cmd, double buy, double sell);
 
-/* dp_command with dp_within on the prices of quarter t */
+/* dp_command with dp_within on the prices of quarter t; _full: with its
+ * power level */
 int dp_command_q(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e);
+int dp_command_qfull(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t, double e);
 
 /* what extra kWh (AC, extra > 0) of net load in quarter t cost at E,
  * EUR: the best command for the extra load and what is left after it

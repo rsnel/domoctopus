@@ -369,7 +369,27 @@ it pumps passing solar through the battery and loses eta^2 on it. So the
 planner prefers NODISC and NOCHRG, and makes NOCHRG ZERO only when that
 pays within the quarter: sell < buy x eta^2 (never with saldering, sell =
 buy; from 2027 when the gap is larger than the loss). NODISC stays: the
-plan keeps that energy for later. The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
+plan keeps that energy for later.
+
+Losses that depend on the power (day_planner.loss): instead of one eta
+the loss per direction at P kW AC is c0 + c1 P + c2 P^2 W (charging: AC
+in - DC stored, discharging: DC taken - AC out), the inverters and the
+cells (I^2 R) together. tools/battery_export.sh exports the data (a few
+MB: batstats, the battery temperature, power and kWh counters of the
+battery inverter per minute, netload, dayplan) and tools/battery_fit.py
+fits it and prints the setting. On our cluster (Oct-Dec 2026) the round
+trip is 93.5% at 2-3 kW and 81.5% at 13.8 kW; the temperature of the
+battery (9-28 C) made no difference for the inverters. With the loss
+model the planner chooses for CHARGE and DISCHARGE one of power_levels
+(fractions of power, default 1, 0.75, 0.5, 0.25): on a calm day it
+charges slower over more quarters (more efficient), for a deep short dip
+at full power. The power goes to battery_plan as its max_power for that
+quarter (the fuses, the derating and the reserve still apply), to the
+status page, and into dayplan_power (ALTER in dayplan.sql). The forecast
+of the state of charge uses the same model. eta remains for valuing what
+is left at the end and for dp_within.
+
+The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
 EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin
 (manual commands: 129); with the 2027 prices (no saldering) 85 and 77.
 

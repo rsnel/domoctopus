@@ -4875,6 +4875,8 @@ static struct {
 	/* the command of this quarter */
 	long long cmd_start;		/* 0: none */
 	int cmd;
+	int cmd_full;			/* with its power level (dayplan.h) */
+	double cmd_power;		/* W AC of CHARGE and DISCHARGE, NAN: others */
 	double cmd_e;
 	/* the gas price per gas day, EUR/m3 */
 	int gn;
@@ -4911,7 +4913,7 @@ static struct {
 	/* of this quarter */
 	int cmd_heat;
 	double cmd_eprice, cmd_gas_heat;
-	int warned_store, warned_net, warned_hist, warned_soc, warned_prices, warned_gas;
+	int warned_store, warned_power, warned_net, warned_hist, warned_soc, warned_prices, warned_gas;
 } dayplan;
 
 typedef struct dayplan_row_s {
@@ -5881,6 +5883,26 @@ static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
 	p->margin = c->dayplan_margin;
 	p->levels = c->dayplan_levels;
 	p->modes = c->dayplan_modes;
+	p->lossmodel = c->dayplan_lossmodel;
+	memcpy(p->lc, c->dayplan_lc, sizeof(p->lc));
+	memcpy(p->ld, c->dayplan_ld, sizeof(p->ld));
+	p->nlev = c->dayplan_nlev;
+	for (int l = 0; l < DP_LEVELS_MAX; l++) p->frac[l] = l < c->dayplan_nlev ? c->dayplan_frac[l] : 1;
+}
+
+/* " at 6.9 kW", or "" */
+static const char *dayplan_power_label(double w) {
+	static char buf[32];
+
+	if (isnan(w)) return "";
+	snprintf(buf, sizeof(buf), " at %.1f kW", w/1000);
+	return buf;
+}
+
+/* W AC of a command with its level: CHARGE and DISCHARGE, NAN otherwise */
+static double dayplan_power_of(const config_t *c, const dp_params_t *p, int cmdl) {
+	if (DP_CMD(cmdl) != BP_CHARGE && DP_CMD(cmdl) != BP_DISCHARGE) return NAN;
+	return dp_frac(p, cmdl)*c->dayplan_power;
 }
 
 /* heat pump or gas for every quarter of the plan: along the expected
@@ -5897,7 +5919,7 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 	dayplan_params(d, emax, &p);
 	for (int k = 0; k < known; k++) {
 		double g, gas = dayplan_gas_price(dayplan.plan_start + (long long)k*DAYPLAN_QUARTER);
-		double e2 = dp_step(&p, dp_command_q(&p, &dayplan.plan, dayplan.q, k, e), e, dayplan.q[k].net, &g);
+		double e2 = dp_step(&p, dp_command_qfull(&p, &dayplan.plan, dayplan.q, k, e), e, dayplan.q[k].net, &g);
 
 		dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e,
 				DAYPLAN_HP_KWH)/DAYPLAN_HP_KWH;
@@ -5992,7 +6014,21 @@ static void dayplan_store(data_t *d, double soc) {
 		if (!dayplan.warned_store) WARNING("day planner: unable to store the command in "
 				"dayplan (see dayplan.sql)");
 		dayplan.warned_store = 1;
-	} else dayplan.warned_store = 0;
+	} else {
+		dayplan.warned_store = 0;
+		// the power apart: without the column (ALTER in dayplan.sql) the rest is stored
+		double pw = dayplan.cmd_power;
+		my_bool pw_null = isnan(pw);
+		MYSQL_BIND pp[2] = {
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pw, .is_null = &pw_null },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		};
+		if (do_mysql_query(d, NULL, "UPDATE dayplan SET dayplan_power = ? WHERE dayplan_start = ?", pp) < 0) {
+			if (!dayplan.warned_power) WARNING("day planner: unable to store the power in dayplan "
+					"(ALTER TABLE in dayplan.sql)");
+			dayplan.warned_power = 1;
+		} else dayplan.warned_power = 0;
+	}
 }
 
 /* the plan as JSON: what is expected from now on with the forecast */
@@ -6034,7 +6070,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	json_array_append_new(soc_plan, json_pack("[I, f]", (json_int_t)time(NULL), DAYPLAN_PCT(e)));
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
-		int cmd = k == k0 ? dayplan.cmd : dp_command_q(&p, &dayplan.plan, dayplan.q, k, e);
+		int cmd = k == k0 ? dayplan.cmd_full : dp_command_qfull(&p, &dayplan.plan, dayplan.q, k, e);
 		int heat = k == k0 ? dayplan.cmd_heat : dayplan.heat[k];
 		double g, e2 = dp_step(&p, cmd, e, q->net, &g);
 
@@ -6051,10 +6087,12 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		if (cmd != last || heat != last_heat || predicted != last_predicted) {
 			const char *h = dayplan_heat_name(heat);
 			dayplan_run_close(run, rsum, rn, rmin, rmax);
-			run = json_pack("{s: I, s: s, s: f, s: o, s: b}",
+			double pw = dayplan_power_of(c, &p, cmd);
+			run = json_pack("{s: I, s: s, s: f, s: o, s: b, s: o}",
 					"start", dayplan.plan_start + (long long)k*DAYPLAN_QUARTER,
-					"command", bp_command_name(cmd), "kwh", round(10*e)/10,
-					"heat", h ? json_string(h) : json_null(), "predicted", predicted);
+					"command", bp_command_name(DP_CMD(cmd)), "kwh", round(10*e)/10,
+					"heat", h ? json_string(h) : json_null(), "predicted", predicted,
+					"power", isnan(pw) ? json_null() : json_real(round(pw/100)/10));
 			json_array_append_new(runs, run);
 			rsum = rn = 0;
 			rmin = INFINITY;
@@ -6097,6 +6135,9 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"forecast_unknown", unknown,
 			"runs", runs);
 	json_object_set_new(j, "soc_plan", soc_plan);
+	json_object_set_new(j, "power", isnan(dayplan.cmd_power) ? json_null() :
+			json_real(round(dayplan.cmd_power/100)/10));
+	json_object_set_new(j, "loss_model", c->dayplan_lossmodel ? json_true() : json_false());
 	{	// the heat pump in the forecast: changed for the outdoor temperature
 		double adj = 0;
 		int nt = 0;
@@ -6531,7 +6572,9 @@ static void dayplan_manage(data_t *d) {
 		// the command of this quarter, kept until the next
 		long long prev = dayplan.cmd_start;
 		dayplan.cmd_start = q;
-		dayplan.cmd = dp_command_q(&p, &dayplan.plan, dayplan.q, 0, e);
+		dayplan.cmd_full = dp_command_qfull(&p, &dayplan.plan, dayplan.q, 0, e);
+		dayplan.cmd = DP_CMD(dayplan.cmd_full);
+		dayplan.cmd_power = dayplan_power_of(c, &p, dayplan.cmd_full);
 		dayplan.cmd_e = e;
 		// a new choice, or none before it: it starts now
 		if (dayplan.heat[0] != dayplan.cmd_heat || prev != q - DAYPLAN_QUARTER)
@@ -6544,9 +6587,9 @@ static void dayplan_manage(data_t *d) {
 				"gas %.4f EUR/kWh heat)", dayplan.cmd_heat < 0 ? "? (unknown)" :
 				dayplan_heat_name(dayplan.cmd_heat), dayplan.cmd_eprice, dayplan.cop,
 				dayplan.t_out, dayplan.cmd_eprice/dayplan.cop, dayplan.cmd_gas_heat);
-		VERBOSE("day planner: %s this quarter (%.1f of %.1f kWh above the reserve, "
+		VERBOSE("day planner: %s%s this quarter (%.1f of %.1f kWh above the reserve, "
 				"buy %.4f sell %.4f EUR/kWh, forecast %.2f kWh, planned until %lld)",
-				bp_command_name(dayplan.cmd), e, emax, dayplan.q[0].buy, dayplan.q[0].sell,
+				bp_command_name(dayplan.cmd), dayplan_power_label(dayplan.cmd_power), e, emax, dayplan.q[0].buy, dayplan.q[0].sell,
 				dayplan.q[0].net, dayplan.plan_until);
 		dayplan_store(d, soc);
 	} else VERBOSE("day planner: new prices, planned until %lld", dayplan.plan_until);
@@ -6868,6 +6911,15 @@ static void airco_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* the power (W) of the command of the planner for this quarter, NAN: none
+ * (full power, or not CHARGE/DISCHARGE) */
+static double dayplan_command_power(void) {
+	time_t t = time(NULL);
+
+	if (!dayplan.cmd_start || dayplan.cmd_start != t - t%DAYPLAN_QUARTER) return NAN;
+	return dayplan.cmd_power;
+}
+
 /* the command of the planner for this quarter, -1: none */
 static int dayplan_command(void) {
 	time_t t = time(NULL);
@@ -7073,6 +7125,12 @@ static void plan_manage(data_t *d) {
 	if (bumpy && c->plan_derate_to && p.max_power > c->plan_bumpy_power)
 		p.max_power = c->plan_bumpy_power;
 	else bumpy = NULL;
+	// the day planner: CHARGE or DISCHARGE at a lower power (more efficient)
+	double dp_power = NAN;
+	if (c->dayplan_mode == PLAN_MODE_ON && dayplan_command() >= 0) {
+		dp_power = dayplan_command_power();
+		if (dp_power < p.max_power) p.max_power = dp_power;
+	}
 
 	pthread_mutex_lock(&bat->mutex);
 	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
@@ -7139,6 +7197,7 @@ static void plan_manage(data_t *d) {
 	if (c->dayplan_mode != PLAN_MODE_OFF) {
 		int cmd = dayplan_command();
 		json_object_set_new(j, "dayplan", cmd >= 0 ? json_string(bp_command_name(cmd)) : json_null());
+		json_object_set_new(j, "dayplan_power", isnan(dp_power) ? json_null() : json_real(dp_power));
 		json_object_set_new(j, "command_source", c->dayplan_mode == PLAN_MODE_ON && cmd >= 0 ?
 				json_string("day_planner") : json_string("commands"));
 	}

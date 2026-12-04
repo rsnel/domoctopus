@@ -398,6 +398,10 @@ typedef struct config_s {
 	double dayplan_margin;		/* EUR/kWh that moving energy must earn */
 	double dayplan_power;		/* W AC of CHARGE and DISCHARGE in the model */
 	double dayplan_eta;		/* AC <-> DC, each way */
+	int dayplan_lossmodel;		/* 1: dayplan_lc, dayplan_ld instead of eta */
+	double dayplan_lc[3], dayplan_ld[3];	/* W, W/kW, W/kW^2 (tools/battery_fit.py) */
+	int dayplan_nlev;		/* power levels of CHARGE and DISCHARGE */
+	double dayplan_frac[8];		/* of power, [0] = 1 */
 	double dayplan_standby;		/* W DC lost all the time */
 	int dayplan_levels;		/* of the state of charge in the planning */
 	unsigned dayplan_modes;		/* allowed commands, 1 << bp_command_t */
