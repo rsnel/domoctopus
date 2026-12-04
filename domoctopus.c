@@ -6581,9 +6581,11 @@ static void airco_manage(data_t *d) {
 	static time_t sent_when[AIRCO_MAX];	/* monotonic */
 	int cv_auto, econo, fresh_[AIRCO_MAX], heats[AIRCO_MAX], can_heat[AIRCO_MAX], is_auto[AIRCO_MAX];
 	int rooms_on[AIRCO_MAX], cool_rooms[AIRCO_MAX], room_cool[AIRCO_MAX], cool_blocked[AIRCO_MAX];
-	int cools[AIRCO_MAX];
+	int cools[AIRCO_MAX], no_cool[AIRCO_MAX];
+	char no_cool_why[96];
 	static int auto_cooling[AIRCO_MAX];
 	double t_out;
+	const char *heat_room;
 	static int behind_published = -1;
 	static char behind_why[256];
 	config_t *c = &d->cfg;
@@ -6647,6 +6649,15 @@ static void airco_manage(data_t *d) {
 				a->rooms[r]->setpoint : NAN;
 		}
 	}
+	// heating requested somewhere (a room set to heat below its setpoint,
+	// whatever heats it): then nothing cools
+	heat_room = NULL;
+	for (int r = 0; r < c->no_rooms && !heat_room; r++) {
+		room_t *room = &c->rooms[r];
+		if (room->mode == MODE_HEAT && !room->cooling_only && !room->heat_off &&
+				room->temp_valid && room->setpoint_valid && room->setpoint > room->temp)
+			heat_room = room->id;
+	}
 	pthread_mutex_unlock(&d->mutex);
 
 	// auto (and no choice): domoctopus chooses heat, cool or off; from
@@ -6672,6 +6683,16 @@ static void airco_manage(data_t *d) {
 	// (gas heats their rooms): the outdoor unit heats or cools
 	int any_cool = 0;
 	for (int i = 0; i < n; i++) {
+		// heating requested somewhere: no cooling (auto or a room set to cool)
+		// (its heated rooms may still have it heat)
+		no_cool[i] = heat_room && is_auto[i] && (cool_rooms[i] || chosen[i] == AM_COOL) &&
+			chosen[i] != AM_HEAT;
+		if (heat_room && is_auto[i]) {
+			if (chosen[i] == AM_COOL) chosen[i] = AM_OFF;
+			auto_cooling[i] = 0;
+			room_cool[i] = 0;
+			continue;
+		}
 		room_cool[i] = cool_rooms[i] && is_auto[i] && rooms_on[i];
 		if (room_cool[i]) {
 			chosen[i] = AM_COOL;
@@ -6714,7 +6735,10 @@ static void airco_manage(data_t *d) {
 		if (!cv_auto) w.why = "not controlled: the CV auto switch is off";
 		else if (!rooms_on[i]) w.why = c->aircos[i].no_rooms > 1 ?
 			"the climate of its rooms is off" : "the climate of its room is off";
-		else if (room_cool[i]) w.why = "a room is set to cool";
+		else if (no_cool[i]) {
+			snprintf(no_cool_why, sizeof(no_cool_why), "no cooling: %s asks for heat", heat_room);
+			w.why = no_cool_why;
+		} else if (room_cool[i]) w.why = "a room is set to cool";
 		else if (cool_blocked[i]) w.why = "another airco cools: gas heats";
 		else if (is_auto[i] && chosen[i] == AM_OFF) w.why = !can_heat[i] &&
 			!(isfinite(t_out) && t_out >= c->airco_cool_from) ? "auto: its rooms are not heated" :

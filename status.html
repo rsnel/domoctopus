@@ -852,7 +852,7 @@ function renderSolar() {
 			(am.behind ? '<p>' + pill("gas should help", "warn") + " " + esc(am.behind_reason) + '</p>' : "") +
 			kv(am.aircos.map(a => [a.airco.replace(/^airco_/, ""), H(aircoState(a))])) +
 			'<p class="muted" style="font-size:12px">domoctopus chooses heat, cool or off (auto); ' +
-			'the outdoor unit heats or cools, never both (a room set to cool wins)</p></div>';
+			'the outdoor unit heats or cools, never both (heating comes first)</p></div>';
 	}
 	const tr = S.transformer;
 	if (tr) {
