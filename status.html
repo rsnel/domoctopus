@@ -1239,11 +1239,16 @@ const actFill = (cls, power, max) => {
 		fill: "color-mix(in srgb, var(--" + (cls === "charge" ? "chg" : "dis") + ") " + Math.round(40 + 60*f) + "%, var(--card))" };
 };
 function planStrips() {
-	const dp = S && S.day_planner;
-	if (!dp || !dp.runs || !dp.runs.length) return { battery: null, heat: null };
+	const dp = (S && S.day_planner) || {};
+	const live = dp.runs || [];
+	// what the planner decided in the past quarters (the table dayplan)
+	const first = live.length ? live[0].start : Infinity;
+	const past = ((P && P.plan_hist) || []).filter(h => h[0] < first).map(h => ({ start: h[0], end: h[0] + 900,
+		command: h[1], heat: h[2], power: h[3], predicted: false, past: true }));
+	if (!live.length && !past.length) return { battery: null, heat: null };
 	const end = dp.predicted_until || dp.until;
-	const runs = dp.runs.map((r, i) => ({ ...r, cmdp: r.command + "/" + (r.power || ""),
-		end: i + 1 < dp.runs.length ? dp.runs[i+1].start : end }));
+	const runs = past.concat(live.map((r, i) => ({ ...r,
+		end: i + 1 < live.length ? live[i+1].start : end }))).map(r => ({ ...r, cmdp: r.command + "/" + (r.power || "") }));
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	// runs split at a change of the command or the heating: merge for each strip
 	const merge = (key, f) => {
@@ -1256,7 +1261,7 @@ function planStrips() {
 		return out;
 	};
 	const pred = r => r.predicted ? " (estimated prices)" : "";
-	const pmax = dp.power_max || Math.max(0, ...dp.runs.map(r => r.power || 0));
+	const pmax = dp.power_max || Math.max(0, ...runs.map(r => r.power || 0));
 	const grad = c => '<span class="sw grad" style="background:linear-gradient(90deg, color-mix(in srgb, var(--' + c +
 		') 40%, var(--card)), var(--' + c + '))"></span>';
 	const pale = c => '<span class="sw hatch" style="background:repeating-linear-gradient(135deg, var(--' + c +
@@ -1264,11 +1269,12 @@ function planStrips() {
 	const battery = { items: merge("cmdp", r => {
 			const a = ACT[r.command] || [r.command, "hold"], g = actFill(a[1], r.power, pmax);
 			return { label: a[0], cls: a[1], fill: g ? g.fill : null, pale: g ? g.pale : false,
-				title: "battery: " + r.command + (r.power ? " at " + r.power.toFixed(1) + " kW" : "") + " planned" + pred(r) };
+				title: "battery: " + r.command + (r.power ? " at " + r.power.toFixed(1) + " kW" : "") +
+					(r.past ? " (decided)" : " planned") + pred(r) };
 		}), legend: 'battery plan: ' + grad("chg") + 'charge ' + grad("dis") + 'discharge (light: slow, dark: full power) ' +
 			pale("chg") + 'no discharge ' + pale("dis") + 'no charge ' + pale("zero") + 'zero ' + sw("line") + 'idle' +
 			(dp.mode === "on" ? '' : ' <span class="muted">(dry run)</span>') };
-	const heat = dp.heat === undefined ? null : { items: merge("heat", r => r.heat === null ?
+	const heat = dp.heat === undefined && !past.some(r => r.heat) ? null : { items: merge("heat", r => r.heat === null ?
 			{ label: "?", cls: "hold", title: "heating: unknown" } :
 			{ label: r.heat === "heat_pump" ? "heat pump" : "gas", cls: r.heat === "heat_pump" ? "heatpump" : "gas",
 			  title: "heating (airco rooms): " + (r.heat === "heat_pump" ? "heat pump" : "gas") + pred(r) }),

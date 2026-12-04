@@ -10390,6 +10390,64 @@ static json_t *soc_history(data_t *d, long long from) {
 	return r.rows;
 }
 
+/* what the planner decided in the past quarters (the table dayplan), from
+ * from until the current quarter, for the strips of the charts:
+ * [start, command, heat (null), kW AC of CHARGE/DISCHARGE (null)]; without
+ * the column dayplan_power (ALTER in dayplan.sql) without the power */
+typedef struct plan_hist_row_s {
+	long long start;
+	char cmd[17], heat[11];
+	unsigned long cmd_len, heat_len;
+	double power;
+	my_bool heat_null, power_null;
+	json_t *rows;
+} plan_hist_row_t;
+
+static void plan_hist_row(void *priv) {
+	plan_hist_row_t *r = priv;
+
+	r->cmd[r->cmd_len < 16 ? r->cmd_len : 16] = '\0';
+	r->heat[r->heat_len < 10 ? r->heat_len : 10] = '\0';
+	json_array_append_new(r->rows, json_pack("[I, s, o, o]", (json_int_t)r->start, r->cmd,
+				r->heat_null ? json_null() : json_string(r->heat),
+				r->power_null ? json_null() : json_real(round(r->power/100)/10)));
+}
+
+static json_t *plan_history(data_t *d, long long from) {
+	static plan_hist_row_t r;
+	time_t t = time(NULL);
+	long long until = t - t%DAYPLAN_QUARTER;
+	MYSQL_BIND param[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &until },
+	};
+	MYSQL_BIND result[4] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.cmd, .buffer_length = 16, .length = &r.cmd_len },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.heat, .buffer_length = 10, .length = &r.heat_len,
+			.is_null = &r.heat_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.power, .is_null = &r.power_null },
+	};
+	static int no_power;	/* no column dayplan_power: the query without it */
+
+	r.rows = json_array();
+	if (!no_power && !do_mysql_query_rows(d, result, "SELECT dayplan_start, dayplan_command, "
+				"dayplan_heat, dayplan_power FROM dayplan WHERE dayplan_start >= ? AND "
+				"dayplan_start < ? ORDER BY dayplan_start", param, plan_hist_row, &r))
+		return r.rows;
+	json_decref(r.rows);
+	r.rows = json_array();
+	no_power = 1;
+	r.power_null = 1;
+	if (do_mysql_query_rows(d, result, "SELECT dayplan_start, dayplan_command, dayplan_heat "
+				"FROM dayplan WHERE dayplan_start >= ? AND dayplan_start < ? ORDER BY "
+				"dayplan_start", param, plan_hist_row, &r)) {
+		json_decref(r.rows);
+		r.rows = json_array();
+	}
+	return r.rows;
+}
+
 static json_t *get_prices(data_t *d) {
 	time_t t = time(NULL), now = monotonic_s(), day_start = local_day_start(t);
 	long long from = day_start;
@@ -10572,6 +10630,8 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		json_object_set_new(p, "now", json_integer(time(NULL)));
 		json_object_set_new(p, "heat", heat_json(d));
 		json_object_set_new(p, "soc", soc_history(d,
+					json_integer_value(json_object_get(p, "day_start"))));
+		json_object_set_new(p, "plan_hist", plan_history(d,
 					json_integer_value(json_object_get(p, "day_start"))));
 		text = json_dumps(p, JSON_COMPACT);
 		json_decref(p);
