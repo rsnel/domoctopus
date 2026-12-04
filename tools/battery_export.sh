@@ -28,12 +28,15 @@
 # the current directory, with tab separated files (gzip):
 #   batstats       every row from <from> on (voltage, current, Ah, command)
 #   batconsts, batstate   the constants and the state of the SoC estimate
-#   aspects        what is in values.tsv: every aspect of the battery
-#                  inverters (the devices with a battery temperature):
-#                  battery voltage/current/power/temperature, Ah and kWh
-#                  counters, inverter and transformer temperature, ...
-#                  (no device uids)
-#   values         those values from <from> on (firstseen, lastseen in ms)
+#   aspects        what is in values.tsv: only the aspects of the battery
+#                  inverters (the devices with a battery temperature) that
+#                  are needed: battery temperature, battery power total
+#                  and the AC kWh counters (charge/discharge energy); the
+#                  DC side is in batstats (no device uids)
+#   values         those, thinned on the server: per aspect and minute the
+#                  first and last time and the min, average and max (the
+#                  values table can be huge; this reads only these aspects
+#                  from <from> on via the index on aspect_id and lastseen)
 #   netload        per quarter: grid, battery in/out, pv, stored, t_in
 #   dayplan        per quarter: the command, the planned kWh and SoC
 # Nothing else (no prices, no configuration, no passwords).
@@ -80,6 +83,7 @@ q() {	# name, query
 }
 
 T0="UNIX_TIMESTAMP('$FROM 00:00:00')"
+QS="'battery temperature', 'battery power total', 'charge energy', 'discharge energy'"
 SI="SELECT a.device_id FROM aspects a JOIN quantities q ON q.quantity_id = a.quantity_id
 	WHERE q.quantity = 'battery temperature'"
 
@@ -93,10 +97,20 @@ q aspects "SELECT a.aspect_id, a.device_id, d.device_name, s.source_uid, q.quant
 	JOIN sources s ON s.source_id = a.source_id
 	JOIN quantities q ON q.quantity_id = a.quantity_id
 	JOIN units u ON u.unit_id = q.unit_id
-	WHERE a.device_id IN ($SI) ORDER BY a.aspect_id"
-q values "SELECT v.aspect_id, v.value_firstseen_ms, v.value_lastseen_ms, v.value FROM \`values\` v
-	WHERE v.aspect_id IN (SELECT aspect_id FROM aspects WHERE device_id IN ($SI))
-	AND v.value_lastseen_ms >= $T0*1000 ORDER BY v.aspect_id, v.value_firstseen_ms"
+	WHERE a.device_id IN ($SI) AND q.quantity IN ($QS) ORDER BY a.aspect_id"
+# the aspect ids as a literal list, so the values query uses the index
+IDS=$(mariadb --defaults-extra-file="$TMP/my.cnf" --batch --skip-column-names "$DB" -e "
+	SELECT GROUP_CONCAT(a.aspect_id) FROM aspects a JOIN quantities q ON q.quantity_id = a.quantity_id
+	WHERE a.device_id IN ($SI) AND q.quantity IN ($QS)")
+case "$IDS" in
+	''|NULL) echo "no aspects of the battery inverters found" >&2; exit 1;;
+esac
+echo "  values of the aspects $IDS (per minute)" >&2
+q values "SELECT aspect_id, value_firstseen_ms DIV 60000 AS minute,
+	MIN(value_firstseen_ms) AS first_ms, MAX(value_lastseen_ms) AS last_ms,
+	MIN(value) AS vmin, AVG(value) AS vavg, MAX(value) AS vmax, COUNT(*) AS n
+	FROM \`values\` WHERE aspect_id IN ($IDS) AND value_lastseen_ms >= $T0*1000
+	GROUP BY aspect_id, minute ORDER BY aspect_id, minute"
 q netload "SELECT * FROM netload WHERE netload_start >= $T0 ORDER BY netload_start"
 q dayplan "SELECT * FROM dayplan WHERE dayplan_start >= $T0 ORDER BY dayplan_start"
 
