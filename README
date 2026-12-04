@@ -556,7 +556,7 @@ climate is off in HA doesn't count (its setpoint is ignored); an airco
 whose rooms are all off is off, whatever its mode. A room set to cool:
 its airco cools (in auto; a mode set by hand wins), to the setpoint of
 that room, but only while no room asks for heat (a room set to heat
-below its setpoint, whatever heats it: heating comes first, the same for
+more than 0.3 C below its setpoint, whatever heats it: heating comes first, the same for
 the cooling of auto); and
 then every auto airco that would heat is off (gas heats its rooms). The
 5MXM90N is one outdoor unit: it heats or cools, never both, so an airco

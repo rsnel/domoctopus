@@ -321,6 +321,7 @@ typedef struct obis_phase_s {
 /* an airco heats a room (airco_manage confirms it every 10 s): its gas
  * heating stays off this long without a new confirmation */
 #define AIRCO_HEATS_FRESH		120	/* s */
+#define AIRCO_HEAT_FIRST	0.3	/* C below its setpoint: a room asks for heat, no cooling */
 #define AIRCO_BEHIND			1.0	/* C below the setpoint ... */
 #define AIRCO_BEHIND_TIME		3600	/* s ... this long: gas should help */
 #define MANGRID_EMETER_OVERCURRENT_L1	0x02
@@ -6649,13 +6650,15 @@ static void airco_manage(data_t *d) {
 				a->rooms[r]->setpoint : NAN;
 		}
 	}
-	// heating requested somewhere (a room set to heat below its setpoint,
-	// whatever heats it): then nothing cools
+	// heating requested somewhere (a room set to heat more than
+	// AIRCO_HEAT_FIRST below its setpoint, whatever heats it): then
+	// nothing cools
 	heat_room = NULL;
 	for (int r = 0; r < c->no_rooms && !heat_room; r++) {
 		room_t *room = &c->rooms[r];
 		if (room->mode == MODE_HEAT && !room->cooling_only && !room->heat_off &&
-				room->temp_valid && room->setpoint_valid && room->setpoint > room->temp)
+				room->temp_valid && room->setpoint_valid &&
+				room->setpoint - room->temp > AIRCO_HEAT_FIRST)
 			heat_room = room->id;
 	}
 	pthread_mutex_unlock(&d->mutex);
