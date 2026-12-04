@@ -16,7 +16,7 @@
 // Not used yet (read in a later version): cool_for and cooling_only in
 // rooms, the cop curve of airco_defaults (cop.c is used), and of
 // heat_price everything except boiler_efficiency and outdoor_temperature
-// (heat pump or gas is decided by day_planner: heat_min_run, heat_margin).
+// (heat pump or gas is decided by day_planner: heat_min_run).
 {
 	"timezone": "Europe/Amsterdam",			// of the P1 meter
 
@@ -171,8 +171,8 @@
 	// the outdoor temperature, all those indoor units running) against the
 	// gas price of v_gas_price / (9.7694 kWh/m3 x boiler_efficiency of
 	// heat_price); the heat pump whenever it is cheaper (the other rooms
-	// always gas), but a choice stays at least heat_min_run s and the other
-	// must be heat_margin (10%) cheaper to switch, against flipping; for now only decided and shown (dry run); extend: hours
+	// always gas), but a choice stays at least heat_min_run s, against
+	// flipping; for now only decided and shown (dry run); extend: hours
 	// after the known prices with predicted prices (0: none): from the
 	// forecast of the share of wind and solar in the load of the
 	// Netherlands (NED, table ned, filled by ned_fetch.py), with an offset
@@ -182,7 +182,7 @@
 	// what counts
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
 		"standby": 100, "levels": 121, "days": 7, "heat_pump": true,
-		"extend": 24, "fit_days": 28, "heat_min_run": 3600, "heat_margin": 0.10,
+		"extend": 24, "fit_days": 28, "heat_min_run": 3600,
 		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
@@ -588,9 +588,6 @@
 		// median of the fresh readings
 		// the median of the fresh ones: the outdoor unit (the three aircos
 		// share one 5MXM90N, so one of them) and the three rtl_433 sensors
-		"outdoor_temperature": [ "outside_salon", "outside_dakterras", "outside_patio", "outside_voor" ],
-
-		"hysteresis": 0.10,				// switch only if 10% cheaper
-		"min_switch_interval": 1800			// seconds between switches
+		"outdoor_temperature": [ "outside_salon", "outside_dakterras", "outside_patio", "outside_voor" ]
 	}
 }

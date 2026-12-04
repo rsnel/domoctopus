@@ -5873,8 +5873,7 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 	}
 
 	// against flipping: from the choice in force (this quarter or the one
-	// before), a choice stays at least heat_min_run s, and the other must
-	// be heat_margin cheaper to switch to it
+	// before), a choice stays at least heat_min_run s
 	long long q = dayplan.plan_start, since = 0;
 	int cur = -1;
 	if (dayplan.cmd_start && dayplan.cmd_heat >= 0 && (dayplan.cmd_start == q ||
@@ -5885,8 +5884,6 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 	for (int k = 0; k < known; k++) {
 		long long s = q + (long long)k*DAYPLAN_QUARTER;
 		int raw = dayplan.heat[k];
-		double hp = dayplan.eprice[k]/dayplan.cop, gas = dayplan.gas_heat[k];
-
 		if (raw < 0) {
 			cur = -1;
 			continue;
@@ -5894,8 +5891,7 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 		if (cur < 0) {
 			cur = raw;
 			since = s;
-		} else if (raw != cur && s - since >= c->dayplan_heat_min_run &&
-				(raw ? hp < gas*(1 - c->dayplan_heat_margin) : gas < hp*(1 - c->dayplan_heat_margin))) {
+		} else if (raw != cur && s - since >= c->dayplan_heat_min_run) {
 			cur = raw;
 			since = s;
 		}
