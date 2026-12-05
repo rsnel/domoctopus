@@ -6409,7 +6409,8 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 #define HEATLOSS_REFRESH	3600	/* s */
 #define HEATLOSS_RETRY		86400	/* s, after the query failed (no netload_t_in) */
 #define HEATLOSS_SHOW		14	/* days on the status page */
-#define HEATLOSS_MAXQ		(60*96 + 96)
+#define HEATLOSS_DAYS		60
+#define HEATLOSS_MAXQ		(HEATLOSS_DAYS*96 + 96)
 
 static struct {
 	hl_fit_t fit;
@@ -6490,7 +6491,10 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 	config_t *c = &d->cfg;
 	static hl_quarter_t q[HEATLOSS_MAXQ];
 	heatloss_row_t r = { .q = q };
-	long long from = heatloss_day(t - c->dayplan_fit_days*86400LL);
+	// the heat loss changes with the season: the last 60 days at most
+	// (fit_days of the prices can be 400: the array would keep the oldest)
+	int days = c->dayplan_fit_days < HEATLOSS_DAYS ? c->dayplan_fit_days : HEATLOSS_DAYS;
+	long long from = heatloss_day(t - days*86400LL);
 	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
 	MYSQL_BIND result[6] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
