@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include "verbose.h"
 #include "config.h"
+#include "sky.h"
 #include "batplan.h"
 #include "dayplan.h"
 
@@ -959,11 +960,13 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_heat_min_run = 3600;
 	double heat_margin = -1;
 	json_t *loss = NULL, *plev = NULL;
+	const char *solar_map = NULL;
+	c->dayplan_lat = c->dayplan_lon = NAN;
 	int steps = 20;
 	c->dayplan_nlev = 0;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
@@ -971,7 +974,30 @@ static int parse_day_planner(config_t *c, json_t *j) {
 				"heat_pump", &c->dayplan_heat_pump, "extend", &c->dayplan_extend,
 				"fit_days", &c->dayplan_fit_days, "heat_min_run", &c->dayplan_heat_min_run,
 				"heat_margin", &heat_margin, "loss", &loss, "power_levels", &plev,
-				"power_steps", &steps, "fit_season", &c->dayplan_fit_season)) return -1;
+				"power_steps", &steps, "fit_season", &c->dayplan_fit_season,
+				"solar_map", &solar_map, "latitude", &c->dayplan_lat,
+				"longitude", &c->dayplan_lon)) return -1;
+	if (solar_map) {
+		json_error_t je;
+		json_t *m;
+		char err[160];
+		if (!(c->dayplan_lat >= -90 && c->dayplan_lat <= 90 && c->dayplan_lon >= -180 &&
+					c->dayplan_lon <= 180))
+			return fail("day_planner", "solar_map needs latitude and longitude (degrees)");
+		if (!(m = json_load_file(solar_map, 0, &je)))
+			return fail("day_planner", "solar_map %s: %s (line %d)", solar_map, je.text, je.line);
+		if (!(c->dayplan_sky = malloc(sizeof(sky_map_t)))) {
+			json_decref(m);
+			return fail("day_planner", "solar_map: out of memory");
+		}
+		if (sky_map_load(c->dayplan_sky, m, err, sizeof(err))) {
+			json_decref(m);
+			free(c->dayplan_sky);
+			c->dayplan_sky = NULL;
+			return fail("day_planner", "solar_map %s: %s", solar_map, err);
+		}
+		json_decref(m);
+	}
 	if (loss) {
 		json_t *ch = NULL, *dis = NULL;
 		if (unpack(loss, "day_planner.loss", "{s: o, s: o}", "charge", &ch, "discharge", &dis)) return -1;

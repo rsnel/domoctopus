@@ -371,6 +371,30 @@ pays within the quarter: sell < buy x eta^2 (never with saldering, sell =
 buy; from 2027 when the gap is larger than the loss). NODISC stays: the
 plan keeps that energy for later.
 
+Our solar panels in the forecast (day_planner.solar_map): the net load
+of a quarter comes from the same quarter of an earlier day, sun
+included; with a map of our panels and a forecast of the radiation at
+home the planner takes out the yield of that day (netload_solar_kwh) and
+puts in the forecast, so a sunny day after a grey one gets room in the
+battery (no selling at a low price or curtailing). The map:
+tools/solar_export.sh exports the yield per quarter of the inverters
+(and the prices: quarters with a negative price are left out),
+tools/solar_sky.py --lat --lon export.tar.gz --weather archive.json.gz
+--map solar_map.json fits per inverter and part of the sky (5 degrees
+azimuth, elevation 0-2-5-10 and then 5 degrees; the sun at the middle of
+the quarter, NOAA, sky.c) P = min(pmax, b DNI + d DHI) on the measured
+radiation of a year (the archive of Open-Meteo, ERA5, hourly: curl
+"https://archive-api.open-meteo.com/v1/archive?latitude=..&longitude=..
+&start_date=..&end_date=..&hourly=temperature_2m,shortwave_radiation,
+direct_normal_irradiance,diffuse_radiation,cloud_cover&timezone=GMT
+&timeformat=unixtime"); on our year per day R2 0.91 (SB40, southwest)
+and 0.96 (SB15, southeast). solar_fetch.py --lat --lon --sql | mariadb
+stroom (every hour from cron) stores the forecast at home per 15
+minutes (Open-Meteo: KNMI Harmonie / ICON-D2 first) in ned (211 GHI,
+212 DNI, 213 DHI, 214 temperature). In the configuration: "solar_map",
+"latitude", "longitude" in day_planner (the map is checked at startup).
+The status page shows the forecast of our panels per day.
+
 Losses that depend on the power (day_planner.loss): instead of one eta
 the loss per direction at P kW AC is c0 + c1 P + c2 P^2 W (charging: AC
 in - DC stored, discharging: DC taken - AC out), the inverters and the

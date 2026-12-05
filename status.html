@@ -732,7 +732,11 @@ function renderSolar() {
 						(dp.forecast_unknown_first ? ", from " + esc(dayTime(dp.forecast_unknown_first)) : "") + '">' +
 						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast", "warn") +
 						'</span>' : ""))],
-				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.price_fit ? [["prices after that (NED)",
+				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.solar ? [["our panels (map, radiation at home)",
+					dp.solar.quarters ? H(dp.solar.days.map(x => esc(new Date(x.start*1000).toLocaleDateString(undefined,
+						{ weekday: "short", day: "numeric", month: "short" })) + " <b>" + num(x.kwh, "kWh", 1) + "</b>" +
+						(x.quarters < 96 ? ' <span class="muted">(' + x.quarters + " quarters)</span>" : "")).join(", ")) :
+					H(pill("no radiation forecast", "warn") + " (solar_fetch.py)")]] : []).concat(dp.price_fit ? [["prices after that (NED)",
 					H(num(dp.price_fit.slope, "€/kWh", 3) + " per share of wind and solar in the load, rms " +
 					num(dp.price_fit.rms, "€/kWh", 3) + " (" + dp.price_fit.quarters + " quarters)" +
 					deModel(dp.price_fit.de))]] : []).concat("heat" in dp ? [["heating (airco rooms)",

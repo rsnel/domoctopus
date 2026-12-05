@@ -55,6 +55,7 @@
 #include "trafo.h"
 #include "dayplan.h"
 #include "heatloss.h"
+#include "sky.h"
 #include "aircomode.h"
 
 /* above this current (in A) on any phase, the emeter and P1 threads
@@ -4842,6 +4843,7 @@ static struct {
 	double hist_kwh[DAYPLAN_HIST];
 	double hist_hp[DAYPLAN_HIST];		/* of it the heat pump, < 0: unknown */
 	double hist_t_out[DAYPLAN_HIST];	/* C, NAN: unknown */
+	double hist_solar[DAYPLAN_HIST];	/* kWh of our panels in it, NAN: unknown */
 	int hist_loaded, hist_failed;
 	time_t hist_tried;		/* monotonic */
 	/* the quarter being measured */
@@ -4870,6 +4872,9 @@ static struct {
 					   the outdoor temperature forecast */
 	double t_fc[DAYPLAN_MAX];	/* C, the outdoor temperature forecast, NAN */
 	double pv_fc[DAYPLAN_MAX];	/* kW of our panels, from NED's forecast, NAN */
+	double pv_sky[DAYPLAN_MAX];	/* kWh of our panels, the map and the radiation at
+					   home (solar_map, solar_fetch.py), NAN: not known */
+	int sky_quarters;		/* of the plan with pv_sky */
 	long long plan_start;		/* unix time of quarter 0, 0: no plan */
 	long long plan_until;
 	/* the command of this quarter */
@@ -4921,17 +4926,26 @@ static struct {
 
 typedef struct dayplan_row_s {
 	long long start, buy, sell;
-	double kwh, hp, t_out;
-	my_bool buy_null, sell_null, hp_null, t_null;
+	double kwh, hp, t_out, solar;
+	my_bool buy_null, sell_null, hp_null, t_null, solar_null;
 } dayplan_row_t;
 
-static void dayplan_hist_put(long long start, double kwh, double hp, double t_out) {
+static void dayplan_hist_put(long long start, double kwh, double hp, double t_out, double solar) {
 	int k = (start/DAYPLAN_QUARTER)%DAYPLAN_HIST;
 
 	dayplan.hist_start[k] = start;
 	dayplan.hist_kwh[k] = kwh;
 	dayplan.hist_hp[k] = hp;
 	dayplan.hist_t_out[k] = t_out;
+	dayplan.hist_solar[k] = solar;
+}
+
+/* the yield of our panels in a quarter of the history, NAN: unknown */
+static double dayplan_hist_solar(long long start) {
+	int k = (start/DAYPLAN_QUARTER)%DAYPLAN_HIST;
+
+	if (start < 0 || dayplan.hist_start[k] != start) return NAN;
+	return dayplan.hist_solar[k];
 }
 
 /* the heat pump and the outdoor temperature of a quarter in the history */
@@ -4955,7 +4969,8 @@ static int dayplan_hist_get(long long start, double *kwh) {
 static void dayplan_hist_row(void *priv) {
 	dayplan_row_t *r = priv;
 
-	dayplan_hist_put(r->start, r->kwh, r->hp_null ? -1 : r->hp, r->t_null ? NAN : r->t_out);
+	dayplan_hist_put(r->start, r->kwh, r->hp_null ? -1 : r->hp, r->t_null ? NAN : r->t_out,
+			r->solar_null ? NAN : r->solar);
 }
 
 /* the net load of the last days from the table netload, once */
@@ -4963,18 +4978,19 @@ static void dayplan_hist_load(data_t *d, time_t now) {
 	long long from = time(NULL) - (d->cfg.dayplan_days + 1)*86400LL;
 	dayplan_row_t r;
 	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
-	MYSQL_BIND result[4] = {
+	MYSQL_BIND result[5] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.kwh },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.hp, .is_null = &r.hp_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t_out, .is_null = &r.t_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.solar, .is_null = &r.solar_null },
 	};
 
 	if (dayplan.hist_loaded || (dayplan.hist_tried && now - dayplan.hist_tried < DAYPLAN_HIST_RETRY))
 		return;
 	dayplan.hist_tried = now;
 	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_kwh, netload_hp_kwh, "
-				"netload_t_out FROM netload "
+				"netload_t_out, netload_solar_kwh FROM netload "
 				"WHERE netload_start >= ? ORDER BY netload_start", param,
 				dayplan_hist_row, &r)) {
 		if (!dayplan.warned_hist) WARNING("day planner: unable to read the table netload "
@@ -5135,7 +5151,7 @@ static void dayplan_measure(data_t *d, time_t t) {
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &solar },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &stored, .is_null = &stored_null },
 			};
-			dayplan_hist_put(start, kwh, null[DAYPLAN_HP] ? -1 : diff[DAYPLAN_HP], t_out);
+			dayplan_hist_put(start, kwh, null[DAYPLAN_HP] ? -1 : diff[DAYPLAN_HP], t_out, solar);
 			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
 						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out, "
 						"netload_t_in, netload_solar_kwh, netload_grid_in, netload_grid_out, "
@@ -6240,6 +6256,8 @@ static void dayplan_run_close(json_t *run, double sum, int n, double lo, double 
 	json_object_set_new(run, "buy_max", json_real(round(10000*hi)/10000));
 }
 
+static time_t local_day_start(time_t t);
+
 static char *dayplan_json(data_t *d, double e, double emax, double soc, int known) {
 	config_t *c = &d->cfg;
 	dp_params_t p;
@@ -6333,6 +6351,24 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"forecast_unknown", unknown,
 			"runs", runs);
 	json_object_set_new(j, "soc_plan", soc_plan);
+	// our panels from the map and the radiation at home, per local day
+	if (c->dayplan_sky) {
+		json_t *days = json_array();
+		long long ds = -1;
+		double sum = 0;
+		int nq = 0, np = dayplan.plan_start ? (int)((dayplan.plan_end - dayplan.plan_start)/DAYPLAN_QUARTER) : 0;
+		if (np > DAYPLAN_MAX) np = DAYPLAN_MAX;
+		for (int k = 0; k <= np; k++) {
+			long long s = dayplan.plan_start + (long long)k*DAYPLAN_QUARTER;
+			long long st = k < np ? local_day_start(s) : -2;
+			if (st != ds && ds >= 0 && nq) json_array_append_new(days, json_pack("{s: I, s: f, s: i}",
+						"start", (json_int_t)ds, "kwh", round(10*sum)/10, "quarters", nq));
+			if (st != ds) { ds = st; sum = 0; nq = 0; }
+			if (k < np && isfinite(dayplan.pv_sky[k])) { sum += dayplan.pv_sky[k]; nq++; }
+		}
+		json_object_set_new(j, "solar", json_pack("{s: i, s: o}", "quarters", dayplan.sky_quarters,
+					"days", days));
+	}
 	json_object_set_new(j, "power_max", json_real(round(c->dayplan_power/100)/10));
 	json_object_set_new(j, "power", isnan(dayplan.cmd_power) ? json_null() :
 			json_real(round(dayplan.cmd_power/100)/10));
@@ -6629,6 +6665,29 @@ static void dayplan_t_forecast(data_t *d, long long q, int n, double *out, int t
 	else failed = 0;
 }
 
+/* our panels per quarter from the map (solar_map) and the forecast of the
+ * radiation at home (solar_fetch.py: ned 212 DNI, 213 DHI); also the power
+ * for the heat loss (pv_fc, kW) where it is known */
+#define SKY_DNI		212
+#define SKY_DHI		213
+static void dayplan_sky_forecast(data_t *d, long long q, int n) {
+	config_t *c = &d->cfg;
+	static double dni[DAYPLAN_MAX], dhi[DAYPLAN_MAX];
+
+	dayplan.sky_quarters = 0;
+	for (int k = 0; k < n; k++) dayplan.pv_sky[k] = NAN;
+	if (!c->dayplan_sky) return;
+	dayplan_t_forecast(d, q, n, dni, SKY_DNI);
+	dayplan_t_forecast(d, q, n, dhi, SKY_DHI);
+	for (int k = 0; k < n; k++) {
+		if (!isfinite(dni[k]) || !isfinite(dhi[k])) continue;
+		dayplan.pv_sky[k] = sky_quarter(c->dayplan_sky, q + (long long)k*DAYPLAN_QUARTER,
+				c->dayplan_lat, c->dayplan_lon, dni[k], dhi[k]);
+		dayplan.pv_fc[k] = 4*dayplan.pv_sky[k];
+		dayplan.sky_quarters++;
+	}
+}
+
 /* how much the heat pump uses at t_fc compared with t_hist (the same
  * quarter of an earlier day): the heat the house needs (the heat loss
  * fit, else the degrees below the indoor temperature) divided by the COP;
@@ -6734,6 +6793,7 @@ static void dayplan_manage(data_t *d) {
 	dayplan.predicted = total - known;
 	dayplan_t_forecast(d, q, total, dayplan.t_fc, 203);
 	heatloss_pv_forecast(d, q, total, dayplan.pv_fc);
+	dayplan_sky_forecast(d, q, total);
 	for (int k = 0; k < total; k++) {
 		long long s = q + (long long)k*DAYPLAN_QUARTER;
 		double kwh = 0, hp, t_hist;
@@ -6751,6 +6811,12 @@ static void dayplan_manage(data_t *d) {
 						dayplan.t_fc[k], heatloss_pv_day(s - dayplan.fc_age[k]*86400LL),
 						dayplan_pv_day(q, total, s)) - 1);
 		dayplan.q[k].net = dayplan.fc_age[k] ? kwh + dayplan.fc_hp[k] : 0;
+		// our panels from the radiation forecast at home instead of the
+		// sun of that earlier day (it is in its net load)
+		if (dayplan.fc_age[k] && isfinite(dayplan.pv_sky[k])) {
+			double hs = dayplan_hist_solar(s - dayplan.fc_age[k]*86400LL);
+			if (isfinite(hs)) dayplan.q[k].net += hs - dayplan.pv_sky[k];
+		}
 		if (k >= known) continue;
 		dayplan.q[k].buy = dayplan.buy[k];
 		dayplan.q[k].sell = dayplan.sell[k];
