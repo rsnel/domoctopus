@@ -229,6 +229,34 @@ function duration(s) {
 	return (d ? d + " d " : "") + (d || h ? h + " h " : "") + m + " min";
 }
 
+// today and tomorrow: what the panels gave (solid) and the forecast
+// from the map and the radiation (dashed), kW per quarter
+function solarChart(so) {
+	const t0 = so.actual_from, t1 = t0 + 2*86400, W = 760, Hh = 150, ml = 34, mr = 8, mt = 8, mb = 20;
+	const pts = (arr, from) => arr.map((v, i) => [from + 900*i + 450, v]).filter(p => p[1] !== null && p[0] < t1);
+	const act = pts(so.actual || [], so.actual_from), fc = pts(so.forecast || [], so.forecast_from);
+	const vmax = Math.max(1, ...act.map(p => p[1]), ...fc.map(p => p[1]));
+	const top = Math.ceil(vmax);
+	const x = tt => ml + (tt - t0)/(t1 - t0)*(W - ml - mr), y = v => mt + (1 - v/top)*(Hh - mt - mb);
+	const path = p => p.length ? "M" + p.map(q => x(q[0]).toFixed(1) + "," + y(q[1]).toFixed(1)).join("L") : "";
+	let g = "";
+	for (let v = 0; v <= top; v += top > 6 ? 2 : 1)
+		g += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)" stroke-width="1"/>' +
+			'<text x="' + (ml - 4) + '" y="' + (y(v) + 3) + '" text-anchor="end" font-size="10" fill="var(--muted)">' + v + '</text>';
+	for (let tt = t0; tt <= t1; tt += 6*3600) {
+		const d = new Date(tt*1000);
+		g += '<text x="' + x(tt) + '" y="' + (Hh - 5) + '" text-anchor="middle" font-size="10" fill="var(--muted)">' +
+			(d.getHours() === 0 ? d.toLocaleDateString(undefined, { weekday: "short" }) : d.getHours() + ":00") + '</text>';
+	}
+	const nowX = x(Math.floor(Date.now()/1000));
+	return '<div class="legend" style="margin-top:6px"><span class="sw" style="background:var(--sell, #f47230)"></span>the panels (kW) ' +
+		'<span class="sw" style="background:var(--muted)"></span>forecast</div>' +
+		'<svg viewBox="0 0 ' + W + ' ' + Hh + '" style="width:100%;height:auto" role="img" aria-label="solar power today and tomorrow: measured and forecast">' + g +
+		'<line x1="' + nowX + '" x2="' + nowX + '" y1="' + mt + '" y2="' + (Hh - mb) + '" stroke="var(--fg)" stroke-dasharray="2 3"/>' +
+		'<path d="' + path(fc) + '" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="5 4"/>' +
+		'<path d="' + path(act) + '" fill="none" stroke="#f47230" stroke-width="2"/></svg>';
+}
+
 function pill(text, cls) { return '<span class="pill ' + (cls || "") + '">' + esc(text) + '</span>'; }
 
 function onoff(v, on, off, cls) {
@@ -756,6 +784,20 @@ function renderSolar() {
 				"dry run: stored in the table dayplan, battery_plan follows the table commands") + '</p>';
 		}
 		html += '</div>';
+	}
+	// our solar panels: the map of the sky and the radiation at home
+	const so = S.day_planner && S.day_planner.solar;
+	if (so) {
+		const nowS = Math.floor(Date.now()/1000), age = so.fetched ? nowS - so.fetched : null;
+		html += '<div class="card wide"><h3>Solar forecast ' + (so.quarters ? (age !== null && age < 3*3600 ?
+			pill("fresh", "on") : pill("radiation stale", "warn")) : pill("no radiation forecast", "bad")) + '</h3>' +
+			kv([["inverters (map)", H(so.inverters.map(i => esc(i.name) + " " + num(i.pmax/1000, "kW", 1)).join(", "))],
+				["radiation at home", so.fetched ? ago(age) + ", until " + dayTime(so.until + 900) : H(pill("never", "bad") +
+					" (solar_fetch.py)")],
+				["per day", so.days.length ? H(so.days.map(x => esc(new Date(x.start*1000).toLocaleDateString(undefined,
+					{ weekday: "short", day: "numeric", month: "short" })) + " <b>" + num(x.kwh, "kWh", 1) + "</b>" +
+					(x.quarters < 96 ? ' <span class="muted">(' + x.quarters + ' q)</span>' : "")).join(", ")) : "–"]]) +
+			solarChart(so) + '</div>';
 	}
 	// the heat loss of the house: from the heat that went in per day and
 	// the degrees between inside and outside

@@ -4876,6 +4876,7 @@ static struct {
 	double pv_sky[DAYPLAN_MAX];	/* kWh of our panels, the map and the radiation at
 					   home (solar_map, solar_fetch.py), NAN: not known */
 	int sky_quarters;		/* of the plan with pv_sky */
+	long long sky_fetched, sky_until;	/* the last forecast of the radiation: when, until */
 	long long plan_start;		/* unix time of quarter 0, 0: no plan */
 	long long plan_until;
 	/* the command of this quarter */
@@ -6374,8 +6375,22 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			if (st != ds) { ds = st; sum = 0; nq = 0; }
 			if (k < np && isfinite(dayplan.pv_sky[k])) { sum += dayplan.pv_sky[k]; nq++; }
 		}
-		json_object_set_new(j, "solar", json_pack("{s: i, s: o}", "quarters", dayplan.sky_quarters,
-					"days", days));
+		// per quarter: the forecast (kW) from the start of the plan, and
+		// what the panels gave today (the history)
+		json_t *fc = json_array(), *act = json_array(), *inv = json_array();
+		for (int k = 0; k < np; k++) json_array_append_new(fc, isfinite(dayplan.pv_sky[k]) ?
+				json_real(round(400*dayplan.pv_sky[k])/100) : json_null());
+		for (long long s = local_day_start(dayplan.plan_start); s < dayplan.plan_start; s += DAYPLAN_QUARTER) {
+			double hs = dayplan_hist_solar(s);
+			json_array_append_new(act, isfinite(hs) ? json_real(round(400*hs)/100) : json_null());
+		}
+		for (int i = 0; i < c->dayplan_sky->n; i++) json_array_append_new(inv, json_pack("{s: s, s: f}",
+					"name", c->dayplan_sky->name[i], "pmax", c->dayplan_sky->pmax[i]));
+		json_object_set_new(j, "solar", json_pack("{s: i, s: o, s: I, s: I, s: o, s: I, s: o, s: I, s: o}",
+					"quarters", dayplan.sky_quarters, "days", days,
+					"fetched", (json_int_t)dayplan.sky_fetched, "until", (json_int_t)dayplan.sky_until,
+					"forecast", fc, "forecast_from", (json_int_t)dayplan.plan_start, "actual", act,
+					"actual_from", (json_int_t)local_day_start(dayplan.plan_start), "inverters", inv));
 	}
 	json_object_set_new(j, "power_max", json_real(round(c->dayplan_power/100)/10));
 	json_object_set_new(j, "power", isnan(dayplan.cmd_power) ? json_null() :
@@ -6686,6 +6701,18 @@ static void dayplan_sky_forecast(data_t *d, long long q, int n) {
 	dayplan.sky_quarters = 0;
 	for (int k = 0; k < n; k++) dayplan.pv_sky[k] = NAN;
 	if (!c->dayplan_sky) return;
+	{
+		// when the radiation was fetched, until when (the status page)
+		long long typ = SKY_DNI;
+		MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &typ } };
+		MYSQL_BIND res[2] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &dayplan.sky_fetched },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &dayplan.sky_until },
+		};
+		if (do_mysql_query_rows(d, res, "SELECT COALESCE(MAX(ned_fetched), 0), COALESCE(MAX(ned_start), 0) "
+					"FROM ned WHERE ned_type = ? AND ned_classification = 1", param,
+					dayplan_nothing, NULL)) dayplan.sky_fetched = dayplan.sky_until = 0;
+	}
 	dayplan_t_forecast(d, q, n, dni, SKY_DNI);
 	dayplan_t_forecast(d, q, n, dhi, SKY_DHI);
 	for (int k = 0; k < n; k++) {
