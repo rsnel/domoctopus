@@ -1058,7 +1058,7 @@ function stepChart(o) {
 	};
 	const pct = v => v === null ? "–" : v.toFixed(1) + " %";
 
-	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(o.aria) + '">';
+	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="' + esc(o.aria) + '">';
 	// past part of the day, recessive
 	if (now > t0) svg += '<rect class="past" x="' + ml + '" y="' + mt + '" width="' + (Math.min(x(now), W - mr) - ml) + '" height="' + (H - mt - mb) + '"/>';
 	// horizontal grid + y labels
@@ -1170,7 +1170,10 @@ function stepChart(o) {
 
 	const hit = box.querySelector(".hit"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip"), svgEl = box.querySelector("svg");
 	hit.addEventListener("mousemove", e => {
-		const pt = svgEl.getBoundingClientRect(), sx = (e.clientX - pt.left)*W/pt.width;
+		/* the svg may be scaled or letterboxed (aspect ratio kept), so
+		 * map through the screen matrix, not the bounding box */
+		const pt = svgEl.getBoundingClientRect(), m = svgEl.getScreenCTM().inverse();
+		const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(m).x;
 		const t = t0 + (sx - ml)/(W - ml - mr)*(t1 - t0);
 		const r = o.rows.filter(r => r.start <= t).pop();
 		if (!r) { tip.style.display = cross.style.display = "none"; return; }
