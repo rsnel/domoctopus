@@ -43,7 +43,7 @@ static json_t *fake_map(double b, double d) {
 
 int main(void) {
 	double az, el;
-	sky_map_t m;
+	static sky_map_t m;
 	char err[128];
 	json_t *j;
 
@@ -75,6 +75,36 @@ int main(void) {
 	// a quarter: kWh
 	CHECK(fabs(sky_quarter(&m, 1766317260 - 450, 52.0, 5.0, 0, 100) - 2*100/4000.0) < 1e-12,
 			"a quarter of diffuse light: %.4f", sky_quarter(&m, 1766317260 - 450, 52.0, 5.0, 0, 100));
+	{	// learning: the panels of A in the south give 4 W per DNI, not 5
+		int a, e;
+		long long t = 1780000000;
+		CHECK(!sky_cell(&m, 190, 40, &a, &e) && a == 2 && e == 2, "cell of 190, 40: %d %d", a, e);
+		CHECK(sky_cell(&m, 190, -0.5, &a, &e), "no cell below the horizon");
+		sky_cell(&m, 190, 40, &a, &e);
+		CHECK(m.b0[0][a][e] == 5 && m.nl[0][a][e] == 0 && m.tl[0][a][e] == 0, "the prior");
+		// one clear quarter at the reference DNI: halfway to 4 after SKY_PRIOR
+		for (int k = 0; k < SKY_PRIOR; k++) sky_learn(&m, 0, a, e, SKY_DNI_REF, 100, 4*SKY_DNI_REF + 100, t + k*86400);
+		CHECK(fabs(m.b[0][a][e] - 4.5) < 1e-3, "after %d clear quarters: b %.4f", SKY_PRIOR, m.b[0][a][e]);
+		CHECK(m.nl[0][a][e] == SKY_PRIOR && m.tl[0][a][e] == t + (SKY_PRIOR - 1)*86400, "counted");
+		for (int k = 0; k < 200; k++) sky_learn(&m, 0, a, e, 700, 80, 4*700 + 80, t + (10 + k)*86400LL);
+		CHECK(fabs(m.b[0][a][e] - 4) < 0.02, "many clear quarters: b %.4f", m.b[0][a][e]);
+		CHECK(m.b[1][a][e] == 5 && m.b[0][a^1][e] == 2.5, "other inverters and cells stay");
+		// a year later the old sums count half: one quarter of 3 W per DNI
+		{
+			double sxx = m.sxx[0][a][e], sxr = m.sxr[0][a][e];
+			long long tn = m.tl[0][a][e] + (long long)SKY_HALFLIFE;
+			sky_learn(&m, 0, a, e, 500, 0, 1500, tn);
+			CHECK(fabs(m.sxx[0][a][e] - (sxx/2 + 250000)) < 1e-6*sxx && fabs(m.sxr[0][a][e] - (sxr/2 + 750000)) < 1e-6*sxx,
+					"the decay: %g %g", m.sxx[0][a][e], m.sxr[0][a][e]);
+		}
+		// the sums from the database: b again
+		m.sxx[0][a][e] = m.sxr[0][a][e] = 0;
+		sky_cell_b(&m, 0, a, e);
+		CHECK(m.b[0][a][e] == 5, "no sums: the prior");
+		m.sxx[0][a][e] = 1e12; m.sxr[0][a][e] = -1e12;
+		sky_cell_b(&m, 0, a, e);
+		CHECK(m.b[0][a][e] == 0, "never below 0");
+	}
 	json_decref(j);
 	// broken maps
 	j = fake_map(5, 1);
@@ -88,6 +118,27 @@ int main(void) {
 	CHECK(sky_map_load(&m, j, err, sizeof(err)) && strstr(err, "missing"), "a missing cell (%s)", err);
 	json_object_set_new(j, "version", json_integer(2));
 	CHECK(sky_map_load(&m, j, err, sizeof(err)) && strstr(err, "version"), "another version (%s)", err);
+	json_decref(j);
+	// learned cells, as from the database: b from the prior and the sums
+	j = fake_map(5, 1);
+	{
+		json_t *cell = json_array_get(json_object_get(json_object_get(json_object_get(j, "devices"), "B"),
+					"cells"), 10);	/* 180, 30 */
+		json_array_append_new(cell, json_real(1e6));
+		json_array_append_new(cell, json_real(3e6));
+		json_array_append_new(cell, json_integer(7));
+		json_array_append_new(cell, json_integer(1780000000));
+	}
+	CHECK(!sky_map_load(&m, j, err, sizeof(err)), "learned cells load (%s)", err);
+	CHECK(m.b0[1][2][2] == 5 && m.nl[1][2][2] == 7 && m.tl[1][2][2] == 1780000000 &&
+			fabs(m.b[1][2][2] - (5*SKY_PRIOR*250000.0 + 3e6)/(SKY_PRIOR*250000.0 + 1e6)) < 1e-5,
+			"b of a learned cell: %.4f", m.b[1][2][2]);
+	CHECK(m.b[1][2][1] == 5 && m.nl[1][2][1] == 0, "the others as fitted");
+	json_decref(j);
+	j = fake_map(5, 1);
+	json_array_append_new(json_array_get(json_object_get(json_object_get(json_object_get(j, "devices"), "B"),
+					"cells"), 10), json_real(0));
+	CHECK(sky_map_load(&m, j, err, sizeof(err)) && strstr(err, "bad cell"), "5 numbers: %s", err);
 	json_decref(j);
 
 	printf("test_sky: %d checks, %d failures\n", checks, fails);

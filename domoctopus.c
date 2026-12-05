@@ -4877,6 +4877,16 @@ static struct {
 					   home (solar_map, solar_fetch.py), NAN: not known */
 	int sky_quarters;		/* of the plan with pv_sky */
 	long long sky_fetched, sky_until;	/* the last forecast of the radiation: when, until */
+	/* the map in the database (solar_map_device, solar_map_cell): 0 not
+	 * read, 1 read (learning is stored), -1 no tables or no map */
+	int sky_db;
+	time_t sky_db_tried;		/* monotonic */
+	const char *sky_source;		/* where the map came from, the status page */
+	int sky_dev[SKY_DEVICES];	/* per solar inverter its device in the map, -1 */
+	/* per solar inverter per minute of the quarter: W s and s measured,
+	 * and whether solar control limited it (then not learned) */
+	double sky_ws[SKY_DEVICES][15], sky_s[SKY_DEVICES][15];
+	int sky_curt[SKY_DEVICES];
 	long long plan_start;		/* unix time of quarter 0, 0: no plan */
 	long long plan_until;
 	/* the command of this quarter */
@@ -5088,6 +5098,8 @@ static double dayplan_t_in(data_t *d) {
 	return n ? sum/n : NAN;
 }
 
+static void sky_learn_quarter(data_t *d, long long q);
+
 /* the net load of this quarter, on every round of mangrid; a finished
  * quarter goes to the table netload, with the counters (NULL if a
  * counter is not known at both ends) and the outdoor temperature */
@@ -5182,6 +5194,10 @@ static void dayplan_measure(data_t *d, time_t t) {
 					null[DAYPLAN_HEAT] ? NAN : diff[DAYPLAN_HEAT],
 					null[DAYPLAN_DHW] ? NAN : diff[DAYPLAN_DHW]);
 		}
+		sky_learn_quarter(d, dayplan.acc_start);
+		memset(dayplan.sky_ws, 0, sizeof(dayplan.sky_ws));
+		memset(dayplan.sky_s, 0, sizeof(dayplan.sky_s));
+		memset(dayplan.sky_curt, 0, sizeof(dayplan.sky_curt));
 		dayplan.acc_start = q;
 		dayplan.acc_kwh = dayplan.acc_s = dayplan.acc_pv = 0;
 		dayplan.acc_grid_in = dayplan.acc_grid_out = dayplan.acc_bat_in = dayplan.acc_bat_out = 0;
@@ -5228,6 +5244,14 @@ static void dayplan_measure(data_t *d, time_t t) {
 			dayplan.acc_solar += v->total_power*dt/3600000;
 		}
 		if (v->solar_written >= 0 && v->solar_written < 0.99) dayplan.acc_curtailed = 1;
+		// per minute, for the map of the panels (sky_learn_quarter)
+		if (i < SKY_DEVICES && v->data_when && now - v->data_when < DAYPLAN_BATTERY_FRESH) {
+			int mi = (t - q)/60;
+			if (mi > 14) mi = 14;
+			dayplan.sky_ws[i][mi] += fmax(0, v->total_power)*dt;
+			dayplan.sky_s[i][mi] += dt;
+			if (v->solar_written >= 0 && v->solar_written < 0.99) dayplan.sky_curt[i] = 1;
+		}
 		pthread_mutex_unlock(&v->mutex);
 	}
 }
@@ -6391,6 +6415,21 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 					"fetched", (json_int_t)dayplan.sky_fetched, "until", (json_int_t)dayplan.sky_until,
 					"forecast", fc, "forecast_from", (json_int_t)dayplan.plan_start, "actual", act,
 					"actual_from", (json_int_t)local_day_start(dayplan.plan_start), "inverters", inv));
+		{	// the map: where it is kept, what it learned on clear quarters
+			sky_map_t *m = c->dayplan_sky;
+			long long last = 0;
+			int nq = 0, nc = 0;
+			for (int k = 0; k < m->n; k++) for (int a = 0; a < 360/m->az_step; a++)
+				for (int e = 0; e < m->nel; e++) if (m->nl[k][a][e]) {
+					nq += m->nl[k][a][e];
+					nc++;
+					if (m->tl[k][a][e] > last) last = m->tl[k][a][e];
+				}
+			json_object_set_new(json_object_get(j, "solar"), "map", json_pack("{s: s, s: b, s: i, "
+						"s: i, s: I}", "source", dayplan.sky_source ? dayplan.sky_source : "file",
+						"learn", c->dayplan_sky_learn, "quarters", nq, "cells", nc,
+						"last", (json_int_t)last));
+		}
 	}
 	json_object_set_new(j, "power_max", json_real(round(c->dayplan_power/100)/10));
 	json_object_set_new(j, "power", isnan(dayplan.cmd_power) ? json_null() :
@@ -6694,6 +6733,334 @@ static void dayplan_t_forecast(data_t *d, long long q, int n, double *out, int t
 #define SKY_DNI		212
 #define SKY_DHI		213
 #define SKY_TEMP	214
+
+/* the map of our panels in the database (dayplan.sql: solar_map_device and
+ * solar_map_cell): the database has the map, solar_map (the file of
+ * tools/solar_sky.py) fills it when it is empty; on a clear quarter b of
+ * the cell of the sun is refined (sky_learn) and stored */
+#define SKY_DB_RETRY		3600	/* s, the tables again after a failure */
+#define SKY_LEARN_MIN_W		100	/* W of all panels, less: not learned */
+#define SKY_STEADY		0.05	/* the minutes go up and down at most this part of the mean */
+#define SKY_STEADY_W		20	/* ... + this (W) */
+#define SKY_CLEAR_BEAM		0.6	/* the sun beam of the light on a level surface, the forecast */
+#define SKY_CLEAR_DNI		150	/* W/m2 at least */
+#define SKY_CLIP		0.97	/* of pmax: clipped, not learned */
+#define SKY_OUTLIER		2	/* this factor from the map: not learned */
+#define SKY_OUTLIER_W		50	/* ... unless the map says less than this (W) */
+#define SKY_MINUTE_S		40	/* s of every minute measured */
+
+/* the name without spaces and in lower case: the map has "SB15 Left"
+ * (the database of the logger), the configuration sb15left */
+static void sky_norm(char *out, size_t len, const char *in) {
+	size_t n = 0;
+
+	for (; *in && n + 1 < len; in++)
+		if (isalnum((unsigned char)*in)) out[n++] = tolower((unsigned char)*in);
+	out[n] = '\0';
+}
+
+/* the solar inverters to the devices of the map */
+static void sky_match(data_t *d) {
+	sky_map_t *m = d->cfg.dayplan_sky;
+	char a[40], b[40];
+
+	for (int i = 0; i < SKY_DEVICES; i++) dayplan.sky_dev[i] = -1;
+	if (!m) return;
+	for (int i = 0; i < d->no_solar && i < SKY_DEVICES; i++) {
+		sky_norm(a, sizeof(a), d->solar[i]->name);
+		for (int k = 0; k < m->n; k++) {
+			sky_norm(b, sizeof(b), m->name[k]);
+			if (!strcmp(a, b)) dayplan.sky_dev[i] = k;
+		}
+		if (dayplan.sky_dev[i] < 0) VERBOSE("solar map: no device for the inverter %s: it "
+				"is not learned from", d->solar[i]->name);
+	}
+}
+
+typedef struct sky_row_s {
+	char name[33], edges[256], first[256];	/* first: the edges of the first device */
+	long long first_step;
+	unsigned long name_len, edges_len;
+	double pmax, el, b0, dd, sxx, sxr;
+	long long step, az, n, t;
+	my_bool t_null;
+	json_t *j;		/* the map as solar_sky.py makes it */
+	int bad;
+} sky_row_t;
+
+static void sky_dev_row(void *priv) {
+	sky_row_t *r = priv;
+	json_t *edges;
+	char *s, *e;
+
+	r->name[r->name_len < sizeof(r->name) ? r->name_len : sizeof(r->name) - 1] = '\0';
+	r->edges[r->edges_len < sizeof(r->edges) ? r->edges_len : sizeof(r->edges) - 1] = '\0';
+	// one grid for all devices
+	if (json_object_get(r->j, "elev_edges")) {
+		if (strcmp(r->edges, r->first) || r->step != r->first_step) r->bad = 1;
+	} else {
+		edges = json_array();
+		for (s = r->edges; *s; s = *e == ',' ? e + 1 : e) {
+			double x = strtod(s, &e);
+			if (e == s) { r->bad = 1; break; }
+			json_array_append_new(edges, json_real(x));
+		}
+		json_object_set_new(r->j, "elev_edges", edges);
+		json_object_set_new(r->j, "az_step", json_integer(r->step));
+		snprintf(r->first, sizeof(r->first), "%s", r->edges);
+		r->first_step = r->step;
+	}
+	json_object_set_new(json_object_get(r->j, "devices"), r->name,
+			json_pack("{s: f, s: []}", "pmax", r->pmax, "cells"));
+}
+
+static void sky_cell_row(void *priv) {
+	sky_row_t *r = priv;
+	json_t *dev;
+
+	r->name[r->name_len < sizeof(r->name) ? r->name_len : sizeof(r->name) - 1] = '\0';
+	if (!(dev = json_object_get(json_object_get(r->j, "devices"), r->name))) return;
+	json_array_append_new(json_object_get(dev, "cells"), json_pack("[I, f, f, f, f, f, I, I]",
+				(json_int_t)r->az, r->el, r->b0, r->dd, r->sxx, r->sxr, (json_int_t)r->n,
+				(json_int_t)(r->t_null ? 0 : r->t)));
+}
+
+/* the file's map into the empty tables; 0 on success */
+static int sky_db_seed(data_t *d, sky_map_t *m) {
+	for (int k = 0; k < m->n; k++) {
+		char edges[256];
+		size_t el = 0;
+		long long step = m->az_step;
+		unsigned long nlen = strlen(m->name[k]), elen;
+		for (int x = 0; x <= m->nel && el < sizeof(edges); x++)
+			el += snprintf(edges + el, sizeof(edges) - el, "%s%g", x ? "," : "", m->edges[x]);
+		elen = strlen(edges);
+		MYSQL_BIND dp[4] = {
+			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = m->name[k], .buffer_length = nlen, .length = &nlen },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &m->pmax[k] },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &step },
+			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = edges, .buffer_length = elen, .length = &elen },
+		};
+		if (do_mysql_query(d, NULL, "INSERT INTO solar_map_device ( smd_device, smd_pmax, "
+					"smd_az_step, smd_edges ) VALUES ( ?, ?, ?, ? )", dp) < 0) return -1;
+		for (int a = 0; a < 360/m->az_step; a++) for (int e = 0; e < m->nel; e++) {
+			long long az = a*m->az_step;
+			double b = m->b0[k][a][e], dd = m->d[k][a][e];
+			MYSQL_BIND cp[6] = {
+				{ .buffer_type = MYSQL_TYPE_STRING, .buffer = m->name[k], .buffer_length = nlen,
+					.length = &nlen },
+				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &az },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &m->edges[e] },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &b },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &b },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &dd },
+			};
+			if (do_mysql_query(d, NULL, "INSERT INTO solar_map_cell ( smc_device, smc_az, smc_el, "
+						"smc_b, smc_b0, smc_d ) VALUES ( ?, ?, ?, ?, ?, ? )", cp) < 0) return -1;
+		}
+	}
+	return 0;
+}
+
+/* the map from the database, or the file's into an empty database; until
+ * that works the map of the file (if any) is used and learned from in
+ * memory only */
+static void sky_db_check(data_t *d, time_t now) {
+	config_t *c = &d->cfg;
+	static sky_row_t r;
+	static int warned;
+	MYSQL_BIND dres[4] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.name, .buffer_length = sizeof(r.name) - 1,
+			.length = &r.name_len },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.pmax },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.step },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.edges, .buffer_length = sizeof(r.edges) - 1,
+			.length = &r.edges_len },
+	};
+	MYSQL_BIND cres[9] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.name, .buffer_length = sizeof(r.name) - 1,
+			.length = &r.name_len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.az },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.el },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.b0 },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.dd },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.sxx },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.sxr },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.n },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.t, .is_null = &r.t_null },
+	};
+	sky_map_t *m;
+	char err[160];
+
+	if (dayplan.sky_db == 1 || isnan(c->dayplan_lat)) return;
+	if (dayplan.sky_db_tried && now - dayplan.sky_db_tried < SKY_DB_RETRY) return;
+	if (!dayplan.sky_db_tried) {
+		dayplan.sky_source = c->dayplan_sky ? "file" : NULL;
+		sky_match(d);
+	}
+	dayplan.sky_db_tried = now;
+	dayplan.sky_db = -1;
+	memset(&r, 0, sizeof(r));
+	r.j = json_pack("{s: i, s: {}}", "version", 1, "devices");
+	if (do_mysql_query_rows(d, dres, "SELECT smd_device, smd_pmax, smd_az_step, smd_edges "
+				"FROM solar_map_device ORDER BY smd_device", NULL, sky_dev_row, &r)) {
+		if (!warned) WARNING("solar map: no table solar_map_device (dayplan.sql): %s",
+				c->dayplan_sky ? "the map of solar_map is used, what is learned is lost "
+				"at a restart" : "no map");
+		warned = 1;
+		json_decref(r.j);
+		return;
+	}
+	warned = 0;
+	if (!json_object_size(json_object_get(r.j, "devices"))) {
+		json_decref(r.j);
+		if (!c->dayplan_sky) {
+			VERBOSE("solar map: none in the database and no solar_map to fill it with");
+			return;
+		}
+		if (sky_db_seed(d, c->dayplan_sky)) {
+			WARNING("solar map: unable to store the map of solar_map in solar_map_device and "
+					"solar_map_cell (dayplan.sql); trying again in an hour");
+			do_mysql_query(d, NULL, "DELETE FROM solar_map_cell", NULL);
+			do_mysql_query(d, NULL, "DELETE FROM solar_map_device", NULL);
+			return;
+		}
+		VERBOSE("solar map: the map of solar_map is now in the database, it learns from "
+				"clear quarters there");
+		dayplan.sky_source = "database";
+		dayplan.sky_db = 1;
+		return;
+	}
+	if (r.bad || do_mysql_query_rows(d, cres, "SELECT smc_device, smc_az, smc_el, smc_b0, smc_d, "
+				"smc_sxx, smc_sxr, smc_n, smc_updated FROM solar_map_cell", NULL,
+				sky_cell_row, &r)) {
+		WARNING("solar map: unable to read it from the database%s", r.bad ?
+				" (the devices of solar_map_device differ in az_step or smd_edges)" : "");
+		json_decref(r.j);
+		return;
+	}
+	if (!(m = malloc(sizeof(*m)))) {
+		json_decref(r.j);
+		return;
+	}
+	if (sky_map_load(m, r.j, err, sizeof(err))) {
+		WARNING("solar map: the one in the database is broken: %s; empty solar_map_device and "
+				"solar_map_cell to fill them again from solar_map", err);
+		free(m);
+		json_decref(r.j);
+		return;
+	}
+	json_decref(r.j);
+	free(c->dayplan_sky);	/* all of the map is used in this thread */
+	c->dayplan_sky = m;
+	sky_match(d);
+	{
+		int n = 0;
+		for (int k = 0; k < m->n; k++) for (int a = 0; a < 360/m->az_step; a++)
+			for (int e = 0; e < m->nel; e++) n += m->nl[k][a][e];
+		VERBOSE("solar map: from the database, %d inverters, learned from %d clear "
+				"quarters%s", m->n, n, c->dayplan_sky_learn ? "" : " (solar_learn is off)");
+	}
+	dayplan.sky_source = "database";
+	dayplan.sky_db = 1;
+}
+
+/* store what was learned of a cell */
+static void sky_db_cell(data_t *d, int k, int a, int e) {
+	sky_map_t *m = d->cfg.dayplan_sky;
+	unsigned long nlen = strlen(m->name[k]);
+	long long az = a*m->az_step, n = m->nl[k][a][e], t = m->tl[k][a][e];
+	double b = m->b[k][a][e];
+	MYSQL_BIND p[8] = {
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &b },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &m->sxx[k][a][e] },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &m->sxr[k][a][e] },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &n },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &t },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = m->name[k], .buffer_length = nlen, .length = &nlen },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &az },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &m->edges[e] },
+	};
+
+	if (dayplan.sky_db != 1) return;
+	if (do_mysql_query(d, NULL, "UPDATE solar_map_cell SET smc_b = ?, smc_sxx = ?, smc_sxr = ?, "
+				"smc_n = ?, smc_updated = ? WHERE smc_device = ? AND smc_az = ? AND smc_el = ?", p) < 0)
+		WARNING("solar map: unable to store what was learned of %s at %lld/%g degrees",
+				m->name[k], az, m->edges[e]);
+}
+
+/* a finished quarter (q): when the panels gave a steady power (the
+ * minutes without ups and downs) while the forecast had a clear sky,
+ * every inverter that did not clip and was not limited refines b of the
+ * cell of the sun */
+static void sky_learn_quarter(data_t *d, long long q) {
+	config_t *c = &d->cfg;
+	sky_map_t *m = c->dayplan_sky;
+	double mm[SKY_DEVICES][15], tot[15] = { 0 }, mean = 0, tv = 0, excess, az, el, dni, dhi, beam;
+	int ni = d->no_solar < SKY_DEVICES ? d->no_solar : SKY_DEVICES, used = 0, learned = 0, a, e;
+	char msg[512];
+	size_t ml = 0;
+
+	if (!m || !c->dayplan_sky_learn || !q || isnan(c->dayplan_lat)) return;
+	for (int i = 0; i < ni; i++) {
+		if (dayplan.sky_dev[i] < 0) continue;
+		for (int k = 0; k < 15; k++) {
+			if (dayplan.sky_s[i][k] < SKY_MINUTE_S) return;	/* not measured all along */
+			mm[i][k] = dayplan.sky_ws[i][k]/dayplan.sky_s[i][k];
+			tot[k] += mm[i][k];
+		}
+		used++;
+	}
+	if (!used) return;
+	for (int k = 0; k < 15; k++) {
+		mean += tot[k]/15;
+		if (k) tv += fabs(tot[k] - tot[k - 1]);
+	}
+	if (mean < SKY_LEARN_MIN_W) return;
+	// on a clear sky the power goes one way through a quarter
+	excess = tv - fabs(tot[14] - tot[0]);
+	if (excess > SKY_STEADY*mean + SKY_STEADY_W) {
+		SUBVERBOSE(LOG_BATTERY, "solar map: the quarter of %lld is not steady (%.0f W up and "
+				"down, mean %.0f W): not learned", q, excess, mean);
+		return;
+	}
+	sky_sun(q + DAYPLAN_QUARTER/2, c->dayplan_lat, c->dayplan_lon, &az, &el);
+	if (sky_cell(m, az, el, &a, &e)) return;
+	// steady under an even grey sky too: the forecast must say clear
+	dayplan_t_forecast(d, q, 1, &dni, SKY_DNI);
+	dayplan_t_forecast(d, q, 1, &dhi, SKY_DHI);
+	if (!isfinite(dni) || !isfinite(dhi)) return;
+	beam = dni*sin(el*M_PI/180);
+	if (dni < SKY_CLEAR_DNI || beam < SKY_CLEAR_BEAM*(beam + dhi)) {
+		SUBVERBOSE(LOG_BATTERY, "solar map: the quarter of %lld is steady, but not clear in "
+				"the forecast (DNI %.0f, DHI %.0f W/m2): not learned", q, dni, dhi);
+		return;
+	}
+	for (int i = 0; i < ni; i++) {
+		int k = dayplan.sky_dev[i];
+		double p = 0, top = 0, pred, b;
+		if (k < 0) continue;
+		for (int x = 0; x < 15; x++) {
+			p += mm[i][x]/15;
+			if (mm[i][x] > top) top = mm[i][x];
+		}
+		if (dayplan.sky_curt[i] || top >= SKY_CLIP*m->pmax[k]) continue;
+		pred = fmin(m->pmax[k], m->b[k][a][e]*dni + m->d[k][a][e]*dhi);
+		if (pred >= SKY_OUTLIER_W && (p*SKY_OUTLIER < pred || p > SKY_OUTLIER*pred)) {
+			SUBVERBOSE(LOG_BATTERY, "solar map: %s gave %.0f W in the quarter of %lld, the map "
+					"says %.0f W: too far off, not learned", m->name[k], p, q, pred);
+			continue;
+		}
+		b = m->b[k][a][e];
+		sky_learn(m, k, a, e, dni, dhi, p, q);
+		sky_db_cell(d, k, a, e);
+		if (ml < sizeof(msg)) ml += snprintf(msg + ml, sizeof(msg) - ml, "%s%s %.0f W (map %.0f W, "
+				"b %.2f -> %.2f)", learned ? ", " : "", m->name[k], p, pred, b, m->b[k][a][e]);
+		learned++;
+	}
+	if (learned) VERBOSE("solar map: a clear quarter (%lld, the sun at %.1f/%.1f degrees, DNI %.0f, "
+			"DHI %.0f W/m2): %s", q, az, el, dni, dhi, msg);
+}
 static void dayplan_sky_forecast(data_t *d, long long q, int n) {
 	config_t *c = &d->cfg;
 	static double dni[DAYPLAN_MAX], dhi[DAYPLAN_MAX];
@@ -6781,6 +7148,7 @@ static void dayplan_manage(data_t *d) {
 	int newq = q != dayplan.cmd_start, changed, known = 0;
 	dp_params_t p;
 
+	sky_db_check(d, now);
 	dayplan_measure(d, t);
 	dayplan_hist_load(d, now);
 	heatloss_update(d, t, now);

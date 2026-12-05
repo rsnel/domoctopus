@@ -96,3 +96,27 @@ SELECT netload_start AS start,
 FROM netload
 LEFT JOIN v_electricity_price ON epex_start = netload_start
 WHERE netload_grid_in IS NOT NULL;
+
+-- the map of our solar panels (day_planner solar_map, tools/solar_sky.py
+-- --map): domoctopus fills these from the file when they are empty and
+-- then refines b on clear quarters; for a new fit: empty both and restart
+CREATE TABLE IF NOT EXISTS solar_map_device (
+	smd_device VARCHAR(32) NOT NULL PRIMARY KEY,	-- as in the map: SB40, SB15 Left
+	smd_pmax DOUBLE NOT NULL,			-- W, where the inverter clips
+	smd_az_step INT NOT NULL,			-- degrees of azimuth per cell
+	smd_edges VARCHAR(255) NOT NULL			-- the edges of elevation: 0,2,5,10,...,90
+);
+
+CREATE TABLE IF NOT EXISTS solar_map_cell (
+	smc_device VARCHAR(32) NOT NULL,
+	smc_az SMALLINT NOT NULL,			-- degrees, where the cell starts
+	smc_el DOUBLE NOT NULL,				-- degrees, its lower edge
+	smc_b DOUBLE NOT NULL,				-- W per W/m2 DNI, now (learned)
+	smc_b0 DOUBLE NOT NULL,				-- ... of the year fit
+	smc_d DOUBLE NOT NULL,				-- W per W/m2 DHI
+	smc_sxx DOUBLE NOT NULL DEFAULT 0,		-- clear quarters: the sum of DNI^2,
+	smc_sxr DOUBLE NOT NULL DEFAULT 0,		-- of DNI (P - d DHI), halved every year
+	smc_n INT NOT NULL DEFAULT 0,			-- clear quarters learned from
+	smc_updated BIGINT NULL,			-- unix time of the last
+	PRIMARY KEY (smc_device, smc_az, smc_el)
+);

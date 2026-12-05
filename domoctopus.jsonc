@@ -198,8 +198,11 @@
 		"power_steps": 20,
 		// our panels from a map of the sky and the radiation at home:
 		// tools/solar_export.sh, tools/solar_sky.py --map, solar_fetch.py
-		// (README); the place for the position of the sun
+		// (README); the place for the position of the sun; the map goes
+		// into the database (dayplan.sql), solar_map fills it when it is
+		// empty; solar_learn: refine it on clear quarters (default true)
 		// "solar_map": "/etc/domoctopus/solar_map.json", "latitude": 52.0, "longitude": 5.0,
+		// "solar_learn": true,
 		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },

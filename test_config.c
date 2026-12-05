@@ -116,7 +116,7 @@ static void test_good(const char *path) {
 	CHECK(c.dayplan_mode == PLAN_MODE_DRY_RUN && c.dayplan_margin == 0.05 &&
 			c.dayplan_power == 9000 && c.dayplan_eta == 0.926 && c.dayplan_standby == 100 &&
 			c.dayplan_levels == 121 && c.dayplan_days == 7 && c.dayplan_modes == 0x3f &&
-			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 400 && c.dayplan_fit_season == 30 &&
+			c.dayplan_heat_pump == 1 && c.dayplan_extend == 24 && c.dayplan_fit_days == 400 && c.dayplan_fit_season == 30 && c.dayplan_sky_learn == 1 &&
 			c.airco_remote == 1 && c.airco_control_interval == 60 && c.airco_band == 0.5 &&
 			c.airco_send == 0 && c.plan_derate_from == 82 && c.plan_derate_to == 90 &&
 			c.plan_derate_min == 4000 && c.plan_bumpy_power == 4000 && c.plan_bumpy_hold == 1800 && c.dayplan_heat_min_run == 3600 &&
@@ -268,7 +268,9 @@ static void test_broken(void) {
 	broken("dayplan power_levels", "\"power_steps\": 20", "\"power_levels\": [ 0.5, 1 ]",
 			"day_planner: power_levels: 1 first");
 	broken("dayplan solar_map without place", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_map\": \"/nonexistent.json\"",
-			"day_planner: solar_map needs latitude and longitude");
+			"day_planner: the solar map needs latitude and longitude");
+	broken("dayplan latitude without longitude", "\"power_steps\": 20", "\"power_steps\": 20, \"latitude\": 52.0",
+			"day_planner: the solar map needs latitude and longitude");
 	broken("dayplan solar_map missing", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_map\": \"/nonexistent.json\", "
 			"\"latitude\": 52.0, \"longitude\": 5.0", "day_planner: solar_map /nonexistent.json:");
 	broken("dayplan fit_season", "\"fit_season\": 30", "\"fit_season\": 200",

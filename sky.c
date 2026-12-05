@@ -110,12 +110,21 @@ int sky_map_load(sky_map_t *m, const json_t *j, char *err, int errlen) {
 			int az = json_integer_value(json_array_get(cl, 0)), e = -1;
 			double el = json_number_value(json_array_get(cl, 1));
 			for (int x = 0; x < m->nel; x++) if (m->edges[x] == el) e = x;
-			if (json_array_size(cl) != 4 || az < 0 || az >= 360 || az%m->az_step || e < 0) {
+			if ((json_array_size(cl) != 4 && json_array_size(cl) != 8) || az < 0 || az >= 360 || az%m->az_step || e < 0) {
 				snprintf(err, errlen, "%s: a bad cell (%zu)", name, k);
 				return -1;
 			}
-			m->b[m->n][az/m->az_step][e] = json_number_value(json_array_get(cl, 2));
+			m->b[m->n][az/m->az_step][e] = m->b0[m->n][az/m->az_step][e] =
+				json_number_value(json_array_get(cl, 2));
 			m->d[m->n][az/m->az_step][e] = json_number_value(json_array_get(cl, 3));
+			if (json_array_size(cl) == 8) {	/* learned (the database) */
+				int a = az/m->az_step;
+				m->sxx[m->n][a][e] = json_number_value(json_array_get(cl, 4));
+				m->sxr[m->n][a][e] = json_number_value(json_array_get(cl, 5));
+				m->nl[m->n][a][e] = json_integer_value(json_array_get(cl, 6));
+				m->tl[m->n][a][e] = json_integer_value(json_array_get(cl, 7));
+				sky_cell_b(m, m->n, a, e);
+			}
 		}
 		for (int a = 0; a < 360/m->az_step; a++) for (int e = 0; e < m->nel; e++)
 			if (isnan(m->b[m->n][a][e])) {
@@ -127,15 +136,41 @@ int sky_map_load(sky_map_t *m, const json_t *j, char *err, int errlen) {
 	return 0;
 }
 
+int sky_cell(const sky_map_t *m, double az, double el, int *a, int *e) {
+	if (!(el >= m->edges[0]) || !isfinite(az)) return -1;
+	*e = -1;
+	for (int x = 0; x < m->nel; x++) if (el >= m->edges[x]) *e = x;
+	if (*e < 0 || el >= m->edges[m->nel]) *e = m->nel - 1;
+	*a = ((int)floor(az/m->az_step))%(360/m->az_step);
+	if (*a < 0) *a += 360/m->az_step;
+	return 0;
+}
+
+void sky_cell_b(sky_map_t *m, int i, int a, int e) {
+	double k = SKY_PRIOR*(double)SKY_DNI_REF*SKY_DNI_REF;
+	double b = (k*m->b0[i][a][e] + m->sxr[i][a][e])/(k + m->sxx[i][a][e]);
+
+	m->b[i][a][e] = b > 0 ? b : 0;
+}
+
+void sky_learn(sky_map_t *m, int i, int a, int e, double dni, double dhi, double p, long long t) {
+	if (m->tl[i][a][e] && t > m->tl[i][a][e]) {
+		double f = exp2(-(t - m->tl[i][a][e])/SKY_HALFLIFE);
+		m->sxx[i][a][e] *= f;
+		m->sxr[i][a][e] *= f;
+	}
+	m->sxx[i][a][e] += dni*dni;
+	m->sxr[i][a][e] += dni*(p - m->d[i][a][e]*dhi);
+	m->nl[i][a][e]++;
+	if (t > m->tl[i][a][e]) m->tl[i][a][e] = t;
+	sky_cell_b(m, i, a, e);
+}
+
 double sky_power(const sky_map_t *m, double az, double el, double dni, double dhi) {
-	int a, e = -1;
+	int a, e;
 	double p = 0;
 
-	if (!(el >= m->edges[0]) || !(dni >= 0) || !(dhi >= 0)) return 0;
-	for (int x = 0; x < m->nel; x++) if (el >= m->edges[x]) e = x;
-	if (e < 0 || el >= m->edges[m->nel]) e = m->nel - 1;
-	a = ((int)floor(az/m->az_step))%(360/m->az_step);
-	if (a < 0) a += 360/m->az_step;
+	if (!(dni >= 0) || !(dhi >= 0) || sky_cell(m, az, el, &a, &e)) return 0;
 	for (int i = 0; i < m->n; i++) p += fmin(m->pmax[i], m->b[i][a][e]*dni + m->d[i][a][e]*dhi);
 	return p;
 }

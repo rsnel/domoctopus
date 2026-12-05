@@ -962,11 +962,12 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	json_t *loss = NULL, *plev = NULL;
 	const char *solar_map = NULL;
 	c->dayplan_lat = c->dayplan_lon = NAN;
+	c->dayplan_sky_learn = 1;
 	int steps = 20;
 	c->dayplan_nlev = 0;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
@@ -976,14 +977,15 @@ static int parse_day_planner(config_t *c, json_t *j) {
 				"heat_margin", &heat_margin, "loss", &loss, "power_levels", &plev,
 				"power_steps", &steps, "fit_season", &c->dayplan_fit_season,
 				"solar_map", &solar_map, "latitude", &c->dayplan_lat,
-				"longitude", &c->dayplan_lon)) return -1;
+				"longitude", &c->dayplan_lon, "solar_learn", &c->dayplan_sky_learn)) return -1;
+	if ((solar_map || !isnan(c->dayplan_lat) || !isnan(c->dayplan_lon)) &&
+			!(c->dayplan_lat >= -90 && c->dayplan_lat <= 90 && c->dayplan_lon >= -180 &&
+				c->dayplan_lon <= 180))
+		return fail("day_planner", "the solar map needs latitude and longitude (degrees)");
 	if (solar_map) {
 		json_error_t je;
 		json_t *m;
 		char err[160];
-		if (!(c->dayplan_lat >= -90 && c->dayplan_lat <= 90 && c->dayplan_lon >= -180 &&
-					c->dayplan_lon <= 180))
-			return fail("day_planner", "solar_map needs latitude and longitude (degrees)");
 		if (!(m = json_load_file(solar_map, 0, &je)))
 			return fail("day_planner", "solar_map %s: %s (line %d)", solar_map, je.text, je.line);
 		if (!(c->dayplan_sky = malloc(sizeof(sky_map_t)))) {

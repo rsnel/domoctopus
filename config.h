@@ -409,6 +409,7 @@ typedef struct config_s {
 	int dayplan_extend;		/* h of predicted prices after the known ones (NED), 0: none */
 	struct sky_map_s *dayplan_sky;	/* the map of our panels (solar_map), NULL: none */
 	double dayplan_lat, dayplan_lon;	/* degrees, for the position of the sun */
+	int dayplan_sky_learn;		/* refine the map on clear quarters (solar_learn) */
 	int dayplan_fit_days;		/* days of prices and NED data to fit on */
 	int dayplan_fit_season;		/* days: the weight of a day of an earlier
 					   year, by its distance in the year; 0: all 1 */

@@ -795,6 +795,12 @@ function renderSolar() {
 		html += '<div class="card wide"><h3>Solar forecast ' + (so.quarters ? (age !== null && age < 3*3600 ?
 			pill("fresh", "on") : pill("radiation stale", "warn")) : pill("no radiation forecast", "bad")) + '</h3>' +
 			kv([["inverters (map)", H(so.inverters.map(i => esc(i.name) + " " + num(i.pmax/1000, "kW", 1)).join(", "))],
+				["map", so.map ? H((so.map.source === "database" ? "in the database" :
+					pill("only in memory", "warn") + ' <span class="muted">(dayplan.sql: solar_map_*)</span>') + ", " +
+					(!so.map.learn ? "not learning (solar_learn)" : so.map.quarters ?
+					"learned from " + so.map.quarters + " clear quarter" + (so.map.quarters === 1 ? "" : "s") +
+					" in " + so.map.cells + " cell" + (so.map.cells === 1 ? "" : "s") + ", last " + dayTime(so.map.last) :
+					"learns on clear quarters, none yet")) : "–"],
 				["radiation at home", so.fetched ? ago(age) + ", until " + dayTime(so.until + 900) : H(pill("never", "bad") +
 					" (solar_fetch.py)")],
 				["per day", so.days.length ? H(so.days.map(x => esc(new Date(x.start*1000).toLocaleDateString(undefined,
