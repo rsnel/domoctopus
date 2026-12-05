@@ -4872,6 +4872,7 @@ static struct {
 					   the outdoor temperature forecast */
 	double t_fc[DAYPLAN_MAX];	/* C, the outdoor temperature forecast, NAN */
 	double pv_fc[DAYPLAN_MAX];	/* kW of our panels, from NED's forecast, NAN */
+	double cop_q[DAYPLAN_MAX];	/* the COP per quarter at the forecast temperature */
 	double pv_sky[DAYPLAN_MAX];	/* kWh of our panels, the map and the radiation at
 					   home (solar_map, solar_fetch.py), NAN: not known */
 	int sky_quarters;		/* of the plan with pv_sky */
@@ -6130,6 +6131,13 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 
 	dayplan.t_out = dayplan_t_out(d);
 	dayplan.cop = dayplan_cop(d, dayplan.t_out);
+	// the COP per quarter at the forecast of the outdoor temperature (now:
+	// the measured one; no forecast: the measured one)
+	for (int k = 0; k < known; k++) {
+		double t = k == 0 && isfinite(dayplan.t_out) ? dayplan.t_out :
+			isfinite(dayplan.t_fc[k]) ? dayplan.t_fc[k] : dayplan.t_out;
+		dayplan.cop_q[k] = dayplan_cop(d, t);
+	}
 	dayplan_params(d, emax, &p);
 	for (int k = 0; k < known; k++) {
 		double g, gas = dayplan_gas_price(dayplan.plan_start + (long long)k*DAYPLAN_QUARTER);
@@ -6138,8 +6146,8 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 		dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e,
 				DAYPLAN_HP_KWH)/DAYPLAN_HP_KWH;
 		dayplan.gas_heat[k] = gas/(DAYPLAN_KWH_PER_M3*c->boiler_efficiency);
-		dayplan.heat[k] = isnan(dayplan.cop) || isnan(gas) || isnan(dayplan.eprice[k]) ? -1 :
-			dayplan.eprice[k]/dayplan.cop < dayplan.gas_heat[k];
+		dayplan.heat[k] = isnan(dayplan.cop_q[k]) || isnan(gas) || isnan(dayplan.eprice[k]) ? -1 :
+			dayplan.eprice[k]/dayplan.cop_q[k] < dayplan.gas_heat[k];
 		e = e2 < 0 ? 0 : e2 > emax ? emax : e2;
 	}
 
@@ -6166,7 +6174,7 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 		double hp[DAYPLAN_MAX], gas[DAYPLAN_MAX];
 		signed char out[DAYPLAN_MAX];
 		while (m < known && dayplan.heat[m] >= 0) {
-			hp[m - k] = dayplan.eprice[m]/dayplan.cop;
+			hp[m - k] = dayplan.eprice[m]/dayplan.cop_q[m];
 			gas[m - k] = dayplan.gas_heat[m];
 			m++;
 		}
@@ -6400,8 +6408,8 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	if (c->dayplan_heat_pump && isfinite(dayplan.cop)) {
 		json_t *hp = json_array();
 		for (int k = k0; k < dayplan.plan.n; k++)
-			json_array_append_new(hp, isfinite(dayplan.eprice[k]) ?
-					json_real(round(100000*dayplan.eprice[k]/dayplan.cop)/100000) : json_null());
+			json_array_append_new(hp, isfinite(dayplan.eprice[k]) && isfinite(dayplan.cop_q[k]) ?
+					json_real(round(100000*dayplan.eprice[k]/dayplan.cop_q[k])/100000) : json_null());
 		json_object_set_new(j, "hp_heat_from", json_integer(dayplan.plan_start + (long long)k0*DAYPLAN_QUARTER));
 		json_object_set_new(j, "hp_heat", hp);
 	}
@@ -6670,6 +6678,7 @@ static void dayplan_t_forecast(data_t *d, long long q, int n, double *out, int t
  * for the heat loss (pv_fc, kW) where it is known */
 #define SKY_DNI		212
 #define SKY_DHI		213
+#define SKY_TEMP	214
 static void dayplan_sky_forecast(data_t *d, long long q, int n) {
 	config_t *c = &d->cfg;
 	static double dni[DAYPLAN_MAX], dhi[DAYPLAN_MAX];
@@ -6792,6 +6801,12 @@ static void dayplan_manage(data_t *d) {
 	}
 	dayplan.predicted = total - known;
 	dayplan_t_forecast(d, q, total, dayplan.t_fc, 203);
+	{
+		// the temperature at home (solar_fetch.py, 214) is better than De Bilt
+		static double th[DAYPLAN_MAX];
+		dayplan_t_forecast(d, q, total, th, SKY_TEMP);
+		for (int k = 0; k < total; k++) if (isfinite(th[k])) dayplan.t_fc[k] = th[k];
+	}
 	heatloss_pv_forecast(d, q, total, dayplan.pv_fc);
 	dayplan_sky_forecast(d, q, total);
 	for (int k = 0; k < total; k++) {

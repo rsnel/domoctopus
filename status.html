@@ -1228,7 +1228,8 @@ function renderPrices() {
 			(a !== null && b !== null ? ' · cheaper now: <b>' + (a < b ? "airco" : "boiler") + '</b>' : '') +
 			' · boiler ' + (100*h.gas_efficiency).toFixed(0) + '% (upper calorific value), airco COP ' + h.cop.toFixed(2) +
 			' (' + (units ? units + ' unit' + (units > 1 ? 's' : '') + ' (heating, or set to heat)' : 'one unit') + ' at ' + (100*h.load).toFixed(0) +
-			'%, outside ' + h.t_out.toFixed(1) + ' °C now, for the whole chart)' });
+			'%, outside ' + h.t_out.toFixed(1) + ' °C now' + (hpFrom === null ? ', for the whole chart)' :
+			'; as planned: the COP per quarter at the forecast temperature)') });
 }
 
 /* the plan of the day planner as strips: the battery command and the
