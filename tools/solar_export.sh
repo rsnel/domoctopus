@@ -120,6 +120,10 @@ case "$P" in
 		GROUP BY aspect_id, quarter ORDER BY aspect_id, quarter";;
 esac
 
+q prices "SELECT epex_start, buy, sell FROM v_electricity_price
+	WHERE epex_start >= UNIX_TIMESTAMP('$FROM 00:00:00') - 86400
+	AND epex_start < UNIX_TIMESTAMP('$TO 00:00:00') + 86400 ORDER BY epex_start"
+
 tar -C "$TMP" -czf "$OUT.tar.gz" "$OUT"
 ls -l "$OUT.tar.gz" >&2
 for f in "$TMP/$OUT"/*.tsv.gz; do
