@@ -5,7 +5,7 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h status_html.c
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c
 
 # the status page, compiled in
 status_html.c: status.html
@@ -53,6 +53,9 @@ test_dayplan: test_dayplan.c dayplan.c dayplan.h batplan.h test_dayplan.ref
 test_heatloss: test_heatloss.c heatloss.c heatloss.h
 	$(CC) $(CFLAGS) -o $@ test_heatloss.c heatloss.c -lm
 
+test_sky: test_sky.c sky.c sky.h
+	$(CC) $(CFLAGS) -o $@ test_sky.c sky.c $(LDFLAGS) -ljansson -lm
+
 test_aircomode: test_aircomode.c aircomode.c aircomode.h
 	$(CC) $(CFLAGS) -o $@ test_aircomode.c aircomode.c -lm
 
@@ -71,7 +74,7 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 test_config: test_config.c config.c config.h verbose.c verbose.h batplan.c batplan.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c batplan.c -ljansson -lpthread -lm
 
-check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss
+check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky
 	./test_cop
 	./test_codec
 	./test_mbcmd
@@ -85,6 +88,7 @@ check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_so
 	./test_dayplan
 	./test_aircomode
 	./test_heatloss
+	./test_sky
 
 # check the installed configuration file
 checkconfig: domoctopus
@@ -98,7 +102,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss fuse_sim status_html.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky fuse_sim status_html.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep
