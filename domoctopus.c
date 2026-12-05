@@ -6493,8 +6493,8 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 	heatloss_row_t r = { .q = q };
 	// the heat loss changes with the season: the last 60 days at most
 	// (fit_days of the prices can be 400: the array would keep the oldest)
-	int days = c->dayplan_fit_days < HEATLOSS_DAYS ? c->dayplan_fit_days : HEATLOSS_DAYS;
-	long long from = heatloss_day(t - days*86400LL);
+	int hdays = c->dayplan_fit_days < HEATLOSS_DAYS ? c->dayplan_fit_days : HEATLOSS_DAYS;
+	long long from = heatloss_day(t - hdays*86400LL);
 	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
 	MYSQL_BIND result[6] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
