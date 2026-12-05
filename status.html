@@ -1509,7 +1509,8 @@ function renderTrafo() {
 		pill("only in memory", "warn") + ' the database has no transformer_minute or transformer_jump (transformer.sql), ' +
 		'the history starts when domoctopus starts') +
 		(T.since > T.from ? '; the first reading ' + esc(dayTime(T.since)) : "") +
-		'; a jump: more than 3 K between readings less than a minute apart</p>';
+		'; a jump: more than ' + (T.jump || 3) + ' K between readings at most ' + (T.jump_seconds || 60) +
+		' s apart (transformer in the configuration)</p>';
 	box.innerHTML = html;
 	for (const c of box.querySelectorAll(".chart")) {
 		const u = units[+c.dataset.u], svgEl = c.querySelector("svg"), cross = c.querySelector(".cross"), tip = c.querySelector(".tip");

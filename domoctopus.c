@@ -10220,9 +10220,10 @@ static json_t *trafo_hist_json(data_t *d) {
 					"raw_min", jmin, "raw_max", jmax, "value", jval, "suspect", jsus));
 	}
 	pthread_mutex_unlock(&mutex);
-	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: b, s: o, s: o}", "inverter", b->name,
+	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: b, s: o, s: o, s: f, s: f}", "inverter", b->name,
 			"now", (json_int_t)now, "from", (json_int_t)first, "step", TRAFO_HIST_STEP,
-			"since", (json_int_t)since, "stored", min_ok && jump_ok, "units", units, "jumps", jumps);
+			"since", (json_int_t)since, "stored", min_ok && jump_ok, "units", units, "jumps", jumps,
+			"jump", d->cfg.trafo.jump, "jump_seconds", d->cfg.trafo.jump_dt);
 	return j;
 }
 
