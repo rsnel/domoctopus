@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+# solar_sky.py - the yield of the solar inverters per part of the sky,
+# from the export of tools/solar_export.sh
+#
+# Copyright (C) 2026  Rik Snel
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# Usage:
+#   tools/solar_sky.py --lat 52.0 --lon 5.0 solar_export_<..>.tar.gz [--out map.tsv]
+#   tools/solar_sky.py --selftest
+#
+# The position of the sun: the NOAA solar position algorithm (the
+# equations of the NOAA solar calculator, after Meeus; about 0.01 degree,
+# with refraction), at the middle of every quarter, in UTC (so no trouble
+# with summer time). The yield per quarter: the counters (Wh) of every
+# inverter, the last reading of a quarter minus that of the quarter
+# before (both there); the old and new aspect of a device are one series
+# ("SB15 Left (old)" is SB15 Left); where SB15 Left has nothing, SB15
+# Right fills in (marked). Out: quarters with a negative sell price (the
+# inverters were curtailed or off).
+#
+# The sky in cells of 5 degrees azimuth, elevation 0-2, 2-5, 5-10 and then
+# 5 degrees (the sun moves about 4 degrees in a quarter: smaller cells add
+# nothing; near the horizon finer for shading). Per cell and inverter: the
+# number of quarters, the median and a high percentile (--pct, 95) of the
+# yield in W (average over the quarter): the high percentile is what it
+# gives with a clear sky there, the map of the system (orientation, tilt,
+# shading).
+
+import argparse, gzip, io, math, os, sys, tarfile
+
+ELEV_EDGES = [0, 2, 5, 10] + list(range(15, 95, 5))
+AZ_STEP = 5
+
+
+# ---------------------------------------------------------------- the sun
+
+def sun_position(t, lat, lon):
+	"""azimuth (degrees from north, clockwise) and elevation (degrees,
+	with refraction) of the sun at unix time t (UTC), NOAA"""
+	jd = t/86400.0 + 2440587.5
+	jc = (jd - 2451545.0)/36525.0
+	l0 = (280.46646 + jc*(36000.76983 + jc*0.0003032)) % 360
+	m = 357.52911 + jc*(35999.05029 - 0.0001537*jc)
+	e = 0.016708634 - jc*(0.000042037 + 0.0000001267*jc)
+	mr = math.radians(m)
+	c = (math.sin(mr)*(1.914602 - jc*(0.004817 + 0.000014*jc)) +
+		math.sin(2*mr)*(0.019993 - 0.000101*jc) + math.sin(3*mr)*0.000289)
+	true_long = l0 + c
+	omega = 125.04 - 1934.136*jc
+	app_long = true_long - 0.00569 - 0.00478*math.sin(math.radians(omega))
+	mean_obl = 23 + (26 + (21.448 - jc*(46.815 + jc*(0.00059 - jc*0.001813)))/60)/60
+	obl = mean_obl + 0.00256*math.cos(math.radians(omega))
+	decl = math.degrees(math.asin(math.sin(math.radians(obl))*math.sin(math.radians(app_long))))
+	y = math.tan(math.radians(obl/2))**2
+	l0r = math.radians(l0)
+	eqt = 4*math.degrees(y*math.sin(2*l0r) - 2*e*math.sin(mr) + 4*e*y*math.sin(mr)*math.cos(2*l0r) -
+		0.5*y*y*math.sin(4*l0r) - 1.25*e*e*math.sin(2*mr))		# minutes
+	minutes = (t % 86400)/60.0
+	tst = (minutes + eqt + 4*lon) % 1440
+	ha = tst/4 - 180 if tst/4 >= 0 else tst/4 + 180
+	latr, declr, har = math.radians(lat), math.radians(decl), math.radians(ha)
+	cosz = math.sin(latr)*math.sin(declr) + math.cos(latr)*math.cos(declr)*math.cos(har)
+	zen = math.degrees(math.acos(max(-1, min(1, cosz))))
+	el = 90 - zen
+	# refraction (NOAA)
+	if el > 85: r = 0
+	elif el > 5:
+		te = math.tan(math.radians(el))
+		r = 58.1/te - 0.07/te**3 + 0.000086/te**5
+	elif el > -0.575: r = 1735 + el*(-518.2 + el*(103.4 + el*(-12.79 + el*0.711)))
+	else: r = -20.772/math.tan(math.radians(el))
+	el += r/3600
+	zr = math.radians(zen)
+	den = math.cos(latr)*math.sin(zr)
+	if abs(den) < 1e-9: az = 180.0 if lat > decl else 0.0
+	else:
+		ca = (math.sin(latr)*math.cos(zr) - math.sin(declr))/den
+		a = math.degrees(math.acos(max(-1, min(1, ca))))
+		az = (a + 180) % 360 if ha > 0 else (540 - a) % 360
+	return az, el
+
+
+def cell(az, el):
+	"""the cell of the sky: (azimuth from, elevation from), None below 0"""
+	if el < 0: return None
+	i = 0
+	while i + 1 < len(ELEV_EDGES) and el >= ELEV_EDGES[i + 1]: i += 1
+	return (int(az // AZ_STEP)*AZ_STEP, ELEV_EDGES[i])
+
+
+# ---------------------------------------------------------------- the data
+
+def read_tsv(f):
+	lines = f.read().decode().splitlines()
+	head = lines[0].split('\t')
+	return [dict(zip(head, l.split('\t'))) for l in lines[1:] if l]
+
+
+def load(path):
+	out = {}
+	if os.path.isdir(path):
+		for n in os.listdir(path):
+			if n.endswith('.tsv.gz'):
+				with gzip.open(os.path.join(path, n)) as f: out[n[:-7]] = read_tsv(f)
+		return out
+	with tarfile.open(path) as t:
+		for m in t.getmembers():
+			n = os.path.basename(m.name)
+			if m.isfile() and n.endswith('.tsv.gz'):
+				out[n[:-7]] = read_tsv(gzip.GzipFile(fileobj=io.BytesIO(t.extractfile(m).read())))
+	return out
+
+
+def device(name):
+	"""one series per device: "SB15 Left (old)" is SB15 Left"""
+	return name.split(' (')[0].strip()
+
+
+def yields(data):
+	"""{device: {quarter: Wh}} from the counters (Wh: domoctopus always
+	stored 1000 x kWh, whatever the exponent says)"""
+	dev = {a['aspect_id']: device(a['device_name']) for a in data['aspects'] if a['quantity'] == 'solar energy'}
+	last = {}		# device: {quarter: the highest reading in it}
+	for r in data['energy']:
+		d = dev.get(r['aspect_id'])
+		if d is None: continue
+		q, v = int(r['quarter']), int(r['vmax'])
+		last.setdefault(d, {})
+		last[d][q] = max(last[d].get(q, v), v)
+	out = {}
+	for d, rd in last.items():
+		y = {}
+		for q, v in rd.items():
+			p = rd.get(q - 1)
+			if p is not None and 0 <= v - p < 2000:	# at most 8 kW for a quarter
+				y[q] = v - p
+		out[d] = y
+	return out
+
+
+def negative_quarters(data):
+	"""quarters with a negative sell price (the hours before 1 Oct 2025:
+	every quarter of it)"""
+	neg = set()
+	rows = sorted((int(r['epex_start']), r['sell']) for r in data.get('prices', []))
+	for i, (s, sell) in enumerate(rows):
+		if sell == 'NULL' or int(sell) >= 0: continue
+		e = rows[i + 1][0] if i + 1 < len(rows) else s + 900
+		for q in range(s//900, max(s//900 + 1, min(e, s + 3600)//900)): neg.add(q)
+	return neg
+
+
+def pct(v, p):
+	if not v: return float('nan')
+	v = sorted(v)
+	k = (len(v) - 1)*p/100
+	i = int(k)
+	return v[i] if i + 1 >= len(v) else v[i] + (v[i + 1] - v[i])*(k - i)
+
+
+def sky_map(y, lat, lon, neg, p=95):
+	"""{device: {cell: (n, median W, pct W)}} and the quarters used"""
+	pos = {}
+	out = {}
+	for d, yd in y.items():
+		cells = {}
+		for q, wh in yd.items():
+			if q in neg: continue
+			if q not in pos: pos[q] = sun_position(q*900 + 450, lat, lon)
+			c = cell(*pos[q])
+			if c is None: continue
+			cells.setdefault(c, []).append(wh*4)	# W average over the quarter
+		out[d] = {c: (len(v), pct(v, 50), pct(v, p)) for c, v in cells.items()}
+	return out
+
+
+def fill_left(y):
+	"""SB15 Left where it has nothing: SB15 Right (marked)"""
+	l, r = y.get('SB15 Left', {}), y.get('SB15 Right', {})
+	filled = set(q for q in r if q not in l)
+	l2 = dict(l)
+	for q in filled: l2[q] = r[q]
+	y['SB15 Left'] = l2
+	return filled
+
+
+# ---------------------------------------------------------------- selftest
+
+def selftest():
+	import datetime as dt
+	U = dt.timezone.utc
+	ok = True
+	# NOAA calculator, Greenwich 21 Jun 2020 12:00 UTC: elevation 62.0
+	# (90 - 51.48 + 23.44 + refraction), azimuth about 180
+	az, el = sun_position(dt.datetime(2020, 6, 21, 12, 0, tzinfo=U).timestamp(), 51.4769, 0)
+	ok &= abs(el - 62.0) < 0.1 and abs(az - 180) < 1.5
+	print("Greenwich solstice noon: az %.2f el %.2f" % (az, el))
+	# equator, equinox, solar noon: about overhead
+	az, el = sun_position(dt.datetime(2021, 3, 20, 12, 7, tzinfo=U).timestamp(), 0, 0)
+	ok &= el > 89
+	print("equator equinox: el %.2f" % el)
+	# 52N 5E, 21 Dec noon (11:40 UTC): elevation about 90 - 52 - 23.44 = 14.6
+	az, el = sun_position(dt.datetime(2025, 12, 21, 11, 41, tzinfo=U).timestamp(), 52.0, 5.0)
+	ok &= abs(el - 14.6) < 0.3 and abs(az - 180) < 1.5
+	print("52N 5E winter solstice noon: az %.2f el %.2f" % (az, el))
+	# sunrise in the morning in the east, sunset in the west
+	az, el = sun_position(dt.datetime(2026, 6, 21, 4, 0, tzinfo=U).timestamp(), 52.0, 5.0)
+	ok &= 40 < az < 70 and el > 0
+	az2, el2 = sun_position(dt.datetime(2026, 6, 21, 19, 30, tzinfo=U).timestamp(), 52.0, 5.0)
+	ok &= 290 < az2 < 320 and el2 > 0
+	print("summer 04:00 UTC az %.1f el %.1f, 19:30 UTC az %.1f el %.1f" % (az, el, az2, el2))
+	ok &= cell(123.4, 1.0) == (120, 0) and cell(123.4, 7) == (120, 5) and cell(10, 61) == (10, 60) and cell(0, -1) is None
+	# yields: two aspects of one device, a negative quarter left out
+	data = {'aspects': [{'aspect_id': '5', 'device_name': 'SB15 Left (old)', 'quantity': 'solar energy'},
+			{'aspect_id': '68', 'device_name': 'SB15 Left', 'quantity': 'solar energy'}],
+		'energy': [{'aspect_id': '5', 'quarter': '100', 'vmax': '1000'}, {'aspect_id': '5', 'quarter': '101', 'vmax': '1250'},
+			{'aspect_id': '68', 'quarter': '200', 'vmax': '5000'}, {'aspect_id': '68', 'quarter': '201', 'vmax': '5100'}],
+		'prices': [{'epex_start': str(201*900), 'sell': '-100'}, {'epex_start': str(202*900), 'sell': '5'}]}
+	y = yields(data)
+	ok &= y == {'SB15 Left': {101: 250, 201: 100}}
+	ok &= negative_quarters(data) == {201}
+	print("SELFTEST", "OK" if ok else "FAILED")
+	return 0 if ok else 1
+
+
+def main():
+	ap = argparse.ArgumentParser(description="the yield per part of the sky")
+	ap.add_argument('export', nargs='?')
+	ap.add_argument('--lat', type=float)
+	ap.add_argument('--lon', type=float)
+	ap.add_argument('--pct', type=float, default=95)
+	ap.add_argument('--out', help="the map as TSV (device, azimuth, elevation, n, median W, pct W)")
+	ap.add_argument('--selftest', action='store_true')
+	a = ap.parse_args()
+	if a.selftest: sys.exit(selftest())
+	if not a.export or a.lat is None or a.lon is None: ap.error("the export, --lat and --lon are needed")
+	data = load(a.export)
+	y = yields(data)
+	filled = fill_left(y)
+	neg = negative_quarters(data)
+	m = sky_map(y, a.lat, a.lon, neg, a.pct)
+	for d in sorted(y):
+		print("%-11s %6d quarters, %8.0f kWh%s" % (d, len(y[d]), sum(y[d].values())/1000,
+			" (%d quarters from SB15 Right)" % len(filled) if d == 'SB15 Left' else ""))
+	print("negative sell price: %d quarters left out" % len(neg))
+	if a.out:
+		with open(a.out, 'w') as f:
+			f.write("device\taz\tel\tn\tmedian_w\tp%g_w\n" % a.pct)
+			for d in sorted(m):
+				for (az, el), (n, med, hi) in sorted(m[d].items()):
+					f.write("%s\t%d\t%d\t%d\t%.0f\t%.0f\n" % (d, az, el, n, med, hi))
+
+
+if __name__ == '__main__':
+	main()
