@@ -197,6 +197,110 @@ def fill_left(y):
 	return filled
 
 
+# ---------------------------------------------------------------- the map
+
+def weather(path):
+	"""the archive of Open-Meteo (hourly, the radiation the average of the
+	preceding hour): {end of the hour: (GHI, DNI, DHI, T)}"""
+	import json
+	with (gzip.open(path) if path.endswith('.gz') else open(path, 'rb')) as f:
+		h = json.load(f)['hourly']
+	return {t: (g, dn, df, T) for t, g, dn, df, T in zip(h['time'], h['shortwave_radiation'],
+		h['direct_normal_irradiance'], h['diffuse_radiation'], h['temperature_2m'])
+		if None not in (g, dn, df)}
+
+
+def all_cells():
+	return [(az, el) for az in range(0, 360, AZ_STEP) for el in ELEV_EDGES[:-1]]
+
+
+def fit_map(y, w, lat, lon, neg, min_n=8):
+	"""per device: the inverter maximum (W) and per cell of the sky b and
+	d: P = min(pmax, b DNI + d DHI) (W, the irradiance in W/m2), least
+	squares per cell on the quarters that are not at the maximum (clipped)
+	or with a negative price; a cell with too few quarters gets the
+	coefficients of the nearest cell that has them. Returns ({device:
+	{'pmax', 'cells': {cell: (b, d)}, 'n': {cell: n}}}, rows for the
+	check)"""
+	pos = {}
+	out, rows = {}, {}
+	for dev, yd in y.items():
+		ws = sorted(wh*4 for wh in yd.values())
+		pmax = round(ws[int(0.9995*(len(ws) - 1))]/50)*50 if ws else 0
+		per = {}
+		rows[dev] = []
+		for q, wh in yd.items():
+			if q in neg: continue
+			s = q*900
+			hw = w.get((s//3600 + 1)*3600)
+			if hw is None: continue
+			if q not in pos: pos[q] = sun_position(s + 450, lat, lon)
+			c = cell(*pos[q])
+			if c is None: continue
+			rows[dev].append((q, c, wh*4, hw))
+			if wh*4 < 0.97*pmax: per.setdefault(c, []).append((hw[1], hw[2], wh*4))
+		cells, ns = {}, {}
+		for c, v in per.items():
+			if len(v) < min_n: continue
+			# 2x2 normal equations, coefficients at least 0
+			sxx = sum(a*a for a, b_, p in v); syy = sum(b_*b_ for a, b_, p in v); sxy = sum(a*b_ for a, b_, p in v)
+			sxp = sum(a*p for a, b_, p in v); syp = sum(b_*p for a, b_, p in v)
+			det = sxx*syy - sxy*sxy
+			if det > 1e-9*max(sxx*syy, 1):
+				b = (sxp*syy - syp*sxy)/det
+				d = (syp*sxx - sxp*sxy)/det
+			else:
+				b, d = 0.0, 0.0
+			if b < 0: b, d = 0.0, (syp/syy if syy else 0.0)
+			if d < 0: d, b = 0.0, (sxp/sxx if sxx else 0.0)
+			cells[c] = (max(b, 0.0), max(d, 0.0))
+			ns[c] = len(v)
+		# the other cells: the nearest one that has them
+		have = list(cells)
+		def dist(a, b):
+			daz = min(abs(a[0] - b[0]), 360 - abs(a[0] - b[0]))
+			return (daz*math.cos(math.radians(a[1])))**2 + (a[1] - b[1])**2
+		full = {}
+		for c in all_cells():
+			full[c] = cells[c] if c in cells else (cells[min(have, key=lambda h: dist(c, h))] if have else (0.0, 0.0))
+		out[dev] = {'pmax': pmax, 'cells': full, 'n': ns}
+	return out, rows
+
+
+def predict(m, c, dni, dhi):
+	b, d = m['cells'][c]
+	return min(m['pmax'], b*dni + d*dhi)
+
+
+def check(m, rows):
+	"""the error per quarter and per day (kWh) of the map"""
+	out = {}
+	for dev, rr in rows.items():
+		e2, day_a, day_p = 0.0, {}, {}
+		for q, c, p_act, hw in rr:
+			p = predict(m[dev], c, hw[1], hw[2])
+			e2 += (p - p_act)**2
+			d = q*900//86400
+			day_a[d] = day_a.get(d, 0) + p_act/4000
+			day_p[d] = day_p.get(d, 0) + p/4000
+		days = list(day_a)
+		da = [day_a[d] for d in days]; dp = [day_p[d] for d in days]
+		mean = sum(da)/len(da)
+		err = [p - a for p, a in zip(dp, da)]
+		r2 = 1 - sum(x*x for x in err)/sum((a - mean)**2 for a in da)
+		out[dev] = (math.sqrt(e2/len(rr)), mean, math.sqrt(sum(x*x for x in err)/len(err)), r2, len(days))
+	return out
+
+
+def write_map(path, m):
+	import json
+	j = {'version': 1, 'az_step': AZ_STEP, 'elev_edges': ELEV_EDGES,
+		'model': 'P = min(pmax, b DNI + d DHI), W, irradiance W/m2, per cell [azimuth from, elevation from]',
+		'devices': {dev: {'pmax': v['pmax'], 'cells': [[c[0], c[1], round(b, 4), round(d, 4)]
+			for c, (b, d) in sorted(v['cells'].items())]} for dev, v in m.items()}}
+	with open(path, 'w') as f: json.dump(j, f)
+
+
 # ---------------------------------------------------------------- selftest
 
 def selftest():
@@ -232,6 +336,25 @@ def selftest():
 	y = yields(data)
 	ok &= y == {'SB15 Left': {101: 250, 201: 100}}
 	ok &= negative_quarters(data) == {201}
+	# the map: a device with b 3 and d 1.5 everywhere, clipped at 2000
+	t0 = int(dt.datetime(2026, 4, 1, tzinfo=U).timestamp())
+	w, yd = {}, {}
+	for k in range(30*96):
+		q = t0//900 + k
+		s = q*900
+		h = s//3600	# the archive is per hour
+		dni = 600*abs(math.sin(h*0.37)); dhi = 100 + 80*abs(math.cos(h*0.11))
+		w[(h + 1)*3600] = (0, dni, dhi, 10)
+		hw = w[(s//3600 + 1)*3600]
+		yd[q] = min(2000, 3*hw[1] + 1.5*hw[2])/4
+	m, rows = fit_map({'X': yd}, w, 52.0, 5.0, set())
+	cs = [c for c in m['X']['n']]
+	ok &= m['X']['pmax'] == 2000 and cs and all(abs(m['X']['cells'][c][0] - 3) < 1e-6 and
+		abs(m['X']['cells'][c][1] - 1.5) < 1e-6 for c in cs)
+	ok &= len(m['X']['cells']) == len(all_cells())
+	ch = check(m, rows)['X']
+	ok &= ch[0] < 1e-6 and ch[3] > 0.999999
+	print("map: %d cells fitted, pmax %d, rms %.2g W" % (len(cs), m['X']['pmax'], ch[0]))
 	print("SELFTEST", "OK" if ok else "FAILED")
 	return 0 if ok else 1
 
@@ -243,6 +366,9 @@ def main():
 	ap.add_argument('--lon', type=float)
 	ap.add_argument('--pct', type=float, default=95)
 	ap.add_argument('--out', help="the map as TSV (device, azimuth, elevation, n, median W, pct W)")
+	ap.add_argument('--weather', help="the archive of Open-Meteo at the place (hourly, json[.gz]) for --map")
+	ap.add_argument('--map', help="the map for domoctopus (json): per device and cell b and d of "
+		"P = min(pmax, b DNI + d DHI)")
 	ap.add_argument('--selftest', action='store_true')
 	a = ap.parse_args()
 	if a.selftest: sys.exit(selftest())
@@ -256,6 +382,13 @@ def main():
 		print("%-11s %6d quarters, %8.0f kWh%s" % (d, len(y[d]), sum(y[d].values())/1000,
 			" (%d quarters from SB15 Right)" % len(filled) if d == 'SB15 Left' else ""))
 	print("negative sell price: %d quarters left out" % len(neg))
+	if a.map:
+		if not a.weather: ap.error("--map needs --weather")
+		mp, rows = fit_map(y, weather(a.weather), a.lat, a.lon, neg)
+		for dev, (qr, mean, dr, r2, nd) in sorted(check(mp, rows).items()):
+			print("%-11s pmax %4d W, %3d cells fitted: per quarter rms %.0f W; per day (%d days, mean "
+				"%.1f kWh) rms %.2f kWh, R2 %.3f" % (dev, mp[dev]['pmax'], len(mp[dev]['n']), qr, nd, mean, dr, r2))
+		write_map(a.map, mp)
 	if a.out:
 		with open(a.out, 'w') as f:
 			f.write("device\taz\tel\tn\tmedian_w\tp%g_w\n" % a.pct)
