@@ -7431,16 +7431,22 @@ static void plan_manage(data_t *d) {
 	}
 	p.max_power = bp_derate(c->plan_max_power, trafo_temp, c->plan_derate_from,
 			c->plan_derate_to, c->plan_derate_min);
+	// what limits the power (the status page): the last one that lowered it
+	const char *limit = p.max_power < c->plan_max_power ? "transformer temperature" : NULL;
 	// a bumpy reading: the Sunny Island acts on the raw one, a false high
 	// jump at full power stops the cluster; less power until it is calm
-	if (bumpy && c->plan_derate_to && p.max_power > c->plan_bumpy_power)
+	if (bumpy && c->plan_derate_to && p.max_power > c->plan_bumpy_power) {
 		p.max_power = c->plan_bumpy_power;
-	else bumpy = NULL;
+		limit = "bumpy transformer reading";
+	} else bumpy = NULL;
 	// the day planner: CHARGE or DISCHARGE at a lower power (more efficient)
 	double dp_power = NAN;
 	if (c->dayplan_mode == PLAN_MODE_ON && dayplan_command() >= 0) {
 		dp_power = dayplan_command_power();
-		if (dp_power < p.max_power) p.max_power = dp_power;
+		if (dp_power < p.max_power) {
+			p.max_power = dp_power;
+			limit = "the day planner (a lower power is more efficient)";
+		}
 	}
 
 	pthread_mutex_lock(&bat->mutex);
@@ -7480,7 +7486,8 @@ static void plan_manage(data_t *d) {
 	}
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: o, s: f, s: f}",
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: o, s: o, s: f, "
+			"s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
 			"command_valid", in.command >= 0 ? json_true() : json_false(),
@@ -7503,6 +7510,8 @@ static void plan_manage(data_t *d) {
 			"max_power", p.max_power,
 			"trafo_temp", isnan(trafo_temp) ? json_null() : json_real(round(10*trafo_temp)/10),
 			"trafo_bumpy", bumpy ? json_string(bumpy) : json_null(),
+			"max_power_by", limit ? json_string(limit) : json_null(),
+			"max_power_full", c->plan_max_power,
 			"soc", in.soc,
 			"vbat", in.vbat);
 	if (c->dayplan_mode != PLAN_MODE_OFF) {

@@ -711,7 +711,8 @@ function renderSolar() {
 		const planCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn" };
 		html += '<div class="card"><h3>Battery plan ' + pill(bp.mode, bp.mode === "active" ? "on" : "warn") +
 			(bp.plan ? " " + pill(bp.label, planCls[bp.plan] || "") : "") +
-			(bp.fuse ? " " + pill(bp.conflict ? "fuse overload" : "fuse limited", "bad") : "") + '</h3>';
+			(bp.fuse ? " " + pill(bp.conflict ? "fuse overload" : "fuse limited", "bad") : "") +
+			(bp.max_power_by ? " " + pill("power limited", "warn") : "") + '</h3>';
 		if (!bp.plan) html += '<p class="muted">no decision yet (waiting for the energy meter)</p>';
 		else {
 			const rng = bp.lo === null ? "– (no meter)" : num(bp.lo, "W", 0) + " … " + num(bp.hi, "W", 0);
@@ -729,7 +730,9 @@ function renderSolar() {
 					(bp.at_reserve ? " " + pill("at the reserve", "warn") : "")) +
 					", BMS " + (bp.battery_valid ? num(bp.soc, "%", 0) + ", " + num(bp.vbat, "V", 2) : pill("no data", "bad")))],
 				["why", bp.reason]];
-			if ("max_power" in bp) rows.push(["max power", H(num(bp.max_power, "W", 0) + (bp.trafo_temp === null ? "" :
+			if ("max_power" in bp) rows.push(["max power", H(num(bp.max_power, "W", 0) +
+				(bp.max_power_by ? " " + pill("limited by " + bp.max_power_by, "warn") +
+					' <span class="muted">(of ' + num(bp.max_power_full, "W", 0) + ')</span>' : "") + (bp.trafo_temp === null ? "" :
 				' <span class="muted">(hottest transformer ' + num(bp.trafo_temp, "°C", 1) + ')</span>') +
 				(bp.trafo_bumpy ? " " + pill("bumpy reading: " + bp.trafo_bumpy, "warn") : ""))]);
 			html += kv(rows) + '<p class="muted" style="font-size:12px">' + (bp.mode === "active" ?
