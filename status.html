@@ -1308,12 +1308,23 @@ const actFill = (cls, power, max) => {
 	return { pale: f < 0.4,
 		fill: "color-mix(in srgb, var(--" + (cls === "charge" ? "chg" : "dis") + ") " + Math.round(40 + 60*f) + "%, var(--card))" };
 };
+// the quarters of the plan as seen in S, until prices.json (once a minute)
+// has them from the table dayplan: else a quarter just past is white
+const seenPlan = new Map();
 function planStrips() {
 	const dp = (S && S.day_planner) || {};
 	const live = dp.runs || [];
-	// what the planner decided in the past quarters (the table dayplan)
 	const first = live.length ? live[0].start : Infinity;
-	const past = ((P && P.plan_hist) || []).filter(h => h[0] < first).map(h => ({ start: h[0], end: h[0] + 900,
+	if (live.length) {
+		const q = live[0].start - live[0].start%900;
+		seenPlan.set(q, [q, live[0].command, live[0].heat === undefined ? null : live[0].heat, live[0].power || null]);
+		for (const k of seenPlan.keys()) if (k < q - 2*86400) seenPlan.delete(k);
+	}
+	// what the planner decided in the past quarters (the table dayplan),
+	// the quarters it doesn't have yet from what was seen
+	const hist = new Map(((P && P.plan_hist) || []).map(h => [h[0], h]));
+	for (const [k, h] of seenPlan) if (!hist.has(k) && k < first) hist.set(k, h);
+	const past = [...hist.values()].sort((a, b) => a[0] - b[0]).filter(h => h[0] < first).map(h => ({ start: h[0], end: h[0] + 900,
 		command: h[1], heat: h[2], power: h[3], predicted: false, past: true }));
 	if (!live.length && !past.length) return { battery: null, heat: null };
 	const end = dp.predicted_until || dp.until;
