@@ -206,9 +206,12 @@
 		"modes": [ "ZERO", "NODISC", "NOCHRG", "IDLE", "CHARGE", "DISCHARGE" ] },
 
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
-	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>
+	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>;
+	// notes: what the channels that domoctopus doesn't use are for (the
+	// status page shows it)
 	"relay_boards": {
-		"dingtian01": { "topic": "/dingtian/relay1234" },
+		"dingtian01": { "topic": "/dingtian/relay1234",
+			"notes": { "6": "garden lights (switched by hand)", "7": "spare, wired to the attic" } },
 		"dingtian02": { "topic": "/dingtian/relay5678" }	// TODO leading / like relay1234?
 	},
 

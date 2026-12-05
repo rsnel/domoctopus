@@ -519,9 +519,11 @@ function renderBoards() {
 	$("boards_g").innerHTML = S.boards.map(b => {
 		const values = new Map(b.values.map(v => [v.sub, v]));
 		const uses = new Map(b.relays.map(u => [u.channel, u]));
+		const notes = new Map((b.notes || []).map(x => [x.channel, x.text]));
 		let n = 0;
 		for (const k of values.keys()) { const m = /^r(\d+)$/.exec(k); if (m) n = Math.max(n, +m[1]); }
 		for (const c of uses.keys()) n = Math.max(n, c);
+		for (const c of notes.keys()) n = Math.max(n, c);
 		const relays = {};
 		for (const p of S.pumps) {
 			relays[p.relay.board + p.relay.channel] = p.relay;
@@ -533,13 +535,15 @@ function renderBoards() {
 			const v = values.get("r" + i), u = uses.get(i), r = relays[b.id + i];
 			const on = v && /^(on|1|true)$/i.test(v.value);
 			const mismatch = r && r.sent !== null && v && r.sent.toLowerCase() !== v.value.toLowerCase();
-			let use = '<span class="muted">unused</span>';
+			const note = notes.get(i);
+			let use = note ? esc(note) + '<br><span class="muted">not by domoctopus</span>' :
+				'<span class="muted">unused</span>';
 			if (u) {
 				const meaning = r && r.reported_active !== null ? (r.reported_active ?
 					{ pump: "running", zone: "open", radiator: "open" }[u.kind] :
 					{ pump: "off", zone: "closed", radiator: "closed" }[u.kind]) : "";
 				use = esc(u.kind) + ' ' + esc(u.label || u.id) + '<br><span class="muted">' + esc(meaning) +
-					(mismatch ? ', sent ' + esc(r.sent) : "") + '</span>';
+					(mismatch ? ', sent ' + esc(r.sent) : "") + (note ? '<br>' + esc(note) : "") + '</span>';
 			}
 			ch += '<div class="ch' + (on ? " on" : "") + (mismatch ? " mismatch" : "") + '" title="' +
 				(v ? "reported " + esc(v.value) + ", " + ago(v.age) : "no report") + '">' +

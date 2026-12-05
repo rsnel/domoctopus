@@ -10748,10 +10748,16 @@ static json_t *status_json(data_t *d) {
 			if (!strcmp(json_string_value(json_object_get(u, "board")), b->id))
 				json_array_append(buses, u);
 
-		json_array_append_new(a, json_pack("{s: s, s: s, s: o, s: o, s: o}",
-					"id", b->id, "topic", b->topic,
-					"age", age_json(now, b->heard), "values", values,
-					"relays", buses));
+		{	// what the channels domoctopus doesn't use are for (notes)
+			json_t *notes = json_array();
+			for (int n = 0; n < b->no_notes; n++)
+				json_array_append_new(notes, json_pack("{s: i, s: s}", "channel",
+							b->notes[n].channel, "text", b->notes[n].text));
+			json_array_append_new(a, json_pack("{s: s, s: s, s: o, s: o, s: o, s: o}",
+						"id", b->id, "topic", b->topic,
+						"age", age_json(now, b->heard), "values", values,
+						"relays", buses, "notes", notes));
+		}
 	}
 	json_object_set_new(s, "boards", a);
 	json_decref(uses);

@@ -47,6 +47,13 @@ typedef struct board_s {
 	const char *id;
 	const char *topic;		/* /dingtian/relay1234 */
 	char *out_topic;		/* <topic>/out/#, subscribed */
+	/* notes: what a channel that domoctopus does not use is for (the
+	 * status page) */
+	struct board_note_s {
+		int channel;
+		const char *text;
+	} *notes;
+	int no_notes;
 
 	/* state */
 	board_value_t *values;

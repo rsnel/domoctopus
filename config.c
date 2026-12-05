@@ -198,7 +198,7 @@ static int parse_relay(json_t *j, const char *where, json_t *boards,
 		const char *active_key, const char *inactive_key, relay_t *r) {
 	const char *board;
 	int channel;
-	json_t *b;
+	json_t *b, *notes;
 	const char *btopic;
 
 	if (unpack(j, where, "{s: s, s: i, s: s, s: s}", "board", &board,
@@ -208,7 +208,7 @@ static int parse_relay(json_t *j, const char *where, json_t *boards,
 	if (!(b = json_object_get(boards, board)))
 		return fail(where, "unknown relay board \"%s\"", board);
 
-	if (unpack(b, "relay_boards", "{s: s}", "topic", &btopic)) return -1;
+	if (unpack(b, "relay_boards", "{s: s, s?: o}", "topic", &btopic, "notes", &notes)) return -1;
 
 	if (channel < 1) return fail(where, "channel must be 1 or more");
 
@@ -235,10 +235,27 @@ static int parse_boards(config_t *c, json_t *j) {
 		board_t *board = &c->boards[i++];
 		char where[128];
 
+		json_t *notes = NULL, *v;
+		const char *ch;
+
 		snprintf(where, sizeof(where), "relay_boards.%s", id);
-		if (unpack(b, where, "{s: s}", "topic", &board->topic)) return -1;
+		if (unpack(b, where, "{s: s, s?: o}", "topic", &board->topic, "notes", &notes)) return -1;
 		board->id = id;
 		board->out_topic = xasprintf("%s/out/#", board->topic);
+		if (!notes) continue;
+		snprintf(where, sizeof(where), "relay_boards.%s.notes", id);
+		if (!json_is_object(notes)) return fail(where, "must be an object: { \"<channel>\": \"what it is for\" }");
+		board->notes = xcalloc(json_object_size(notes), sizeof(*board->notes));
+		json_object_foreach(notes, ch, v) {
+			char *end;
+			long n = strtol(ch, &end, 10);
+			if (!*ch || *end || ch[0] == '0' || n < 1 || n > 1000)
+				return fail(where, "\"%s\" is not a channel (1, 2, ...)", ch);
+			if (!json_is_string(v) || !*json_string_value(v))
+				return fail(where, "channel %ld: a text, what it is for", n);
+			board->notes[board->no_notes].channel = n;
+			board->notes[board->no_notes++].text = json_string_value(v);
+		}
 	}
 
 	return 0;

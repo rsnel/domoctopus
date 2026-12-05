@@ -181,6 +181,9 @@ static void test_good(const char *path) {
 	// status page
 	CHECK(c.http_port == 8088 && !c.http_listen, "http: port %d", c.http_port);
 	CHECK(c.no_boards == 2 && !strcmp(c.boards[1].out_topic, "/dingtian/relay5678/out/#"), "boards");
+	CHECK(c.boards[0].no_notes == 2 && c.boards[0].notes[0].channel == 6 &&
+			!strcmp(c.boards[0].notes[1].text, "spare, wired to the attic") && c.boards[1].no_notes == 0,
+			"notes on the channels of a board");
 	CHECK(c.pumps[0].relay.board == &c.boards[0] && c.pumps[0].relay.channel == 5, "relay board/channel");
 	CHECK(c.no_aircos == 5 && !strcmp(c.aircos[1].state_topic, "state/salon.daikin.iot") &&
 			!strcmp(c.aircos[1].host, "salon.daikin.iot.example.org"), "aircos");
@@ -214,6 +217,15 @@ static void test_broken(void) {
 			"zone zone_logeerkamer is already in room logeerkamer");
 	broken("radiator in no room", "\"radiators\": [ \"radiator_keuken\" ]", "\"zones\": []",
 			"radiator radiator_keuken is in no room");
+	broken("board notes channel", "\"6\": \"garden", "\"r6\": \"garden",
+			"relay_boards.dingtian01.notes: \"r6\" is not a channel (1, 2, ...)");
+	broken("board notes zero", "\"6\": \"garden", "\"0\": \"garden",
+			"relay_boards.dingtian01.notes: \"0\" is not a channel (1, 2, ...)");
+	broken("board notes text", "\"7\": \"spare, wired to the attic\"", "\"7\": 7",
+			"relay_boards.dingtian01.notes: channel 7: a text, what it is for");
+	broken("board notes object", "\"notes\": { \"6\": \"garden lights (switched by hand)\", \"7\": \"spare, wired to the attic\" }",
+			"\"notes\": [ \"garden lights\" ]",
+			"relay_boards.dingtian01.notes: must be an object");
 	broken("unknown relay board", "\"board\": \"dingtian01\", \"channel\": 5", "\"board\": \"dingtian03\", \"channel\": 5",
 			"pumps.vloerverwarming: unknown relay board \"dingtian03\"");
 	broken("bad id", "\"opslaghok\":      {", "\"opslag-hok\":      {",
