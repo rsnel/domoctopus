@@ -22,9 +22,9 @@
 #
 # from, to: dates (local midnight; default 2025-10-01 and 2026-10-01),
 # database: default stroom. The credentials as in battery_export.sh (in a
-# temporary option file, not on the command line). The devices: SB40,
-# SB15 Right and SB15 Left (every aspect of them, also the old ones of
-# before a re-creation). The result: solar_export_<date>_<random>.tar.gz
+# temporary option file, not on the command line). The devices: SB40*
+# and SB15* (SB15 Right, SB15 Left and the old "SB15 Left (old)" of
+# before a re-creation), every aspect of them. The result: solar_export_<date>_<random>.tar.gz
 # in the current directory, gzipped tab separated:
 #   aspects   the aspects: id, device, quantity, unit, exponent, expiry
 #             (no device uids)
@@ -86,10 +86,11 @@ ids() {	# the aspect ids of a quantity as a literal list
 		SELECT GROUP_CONCAT(a.aspect_id) FROM aspects a
 		JOIN devices d ON d.device_id = a.device_id
 		JOIN quantities q ON q.quantity_id = a.quantity_id
-		WHERE d.device_name IN ($DEV) AND q.quantity = '$1'"
+		WHERE ($DEV) AND q.quantity = '$1'"
 }
 
-DEV="'SB40', 'SB15 Right', 'SB15 Left'"
+# also the old devices of before a re-creation (e.g. "SB15 Left (old)")
+DEV="d.device_name LIKE 'SB40%' OR d.device_name LIKE 'SB15%'"
 # a day before and after: the readings at the edges
 T0="(UNIX_TIMESTAMP('$FROM 00:00:00') - 86400)*1000"
 T1="(UNIX_TIMESTAMP('$TO 00:00:00') + 86400)*1000"
@@ -99,12 +100,12 @@ q aspects "SELECT a.aspect_id, d.device_name, q.quantity, u.unit, a.aspect_expon
 	FROM aspects a JOIN devices d ON d.device_id = a.device_id
 	JOIN quantities q ON q.quantity_id = a.quantity_id
 	JOIN units u ON u.unit_id = q.unit_id
-	WHERE d.device_name IN ($DEV) AND q.quantity IN ('solar energy', 'solar power total')
+	WHERE ($DEV) AND q.quantity IN ('solar energy', 'solar power total')
 	ORDER BY d.device_name, a.aspect_id"
 
 E=$(ids 'solar energy')
 P=$(ids 'solar power total')
-case "$E" in ''|NULL) echo "no solar energy counters of $DEV found" >&2; exit 1;; esac
+case "$E" in ''|NULL) echo "no solar energy counters of SB40/SB15 found" >&2; exit 1;; esac
 echo "  counters: aspects $E, power: aspects ${P:-none}" >&2
 
 q energy "SELECT aspect_id, value_firstseen_ms DIV 900000 AS quarter, MAX(value) AS vmax,
