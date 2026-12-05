@@ -22,6 +22,7 @@
 #include <time.h>
 #include <jansson.h>
 #include "modbus_regs.h"
+#include "trafo.h"
 
 #define CONFIG_DEFAULT_PATH	"/etc/domoctopus/domoctopus.jsonc"
 
@@ -366,6 +367,7 @@ typedef struct config_s {
 	 * of battery_control writes the plan */
 	plan_mode_t plan_mode;
 	double plan_max_power;		/* W, CHARGE and DISCHARGE */
+	trafo_param_t trafo;		/* the jump detector (transformer) */
 	double plan_derate_from;	/* C, the hottest plausible transformer: */
 	double plan_derate_to;		/* from max_power down to min_power at to */
 	double plan_derate_min;		/* W */

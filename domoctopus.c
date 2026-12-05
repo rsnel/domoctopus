@@ -2855,11 +2855,11 @@ static void setup_inverters(data_t *d) {
 			FATAL("out of memory");
 		pthread_mutex_init(&inv->mutex, NULL);
 		pthread_mutex_init(&inv->trafo_mutex, NULL);
-		trafo_init(&inv->trafo);
+		trafo_init(&inv->trafo, &d->cfg.trafo);
 		if (inv->target == SIXH13 && asprintf(&inv->trafo_topic, "domoctopus/%s/transformer",
 					ic->name) == -1) FATAL("out of memory");
 		for (int k = 0; k < CLUSTER_SLAVES; k++) {
-			trafo_init(&inv->trafo_slave[k]);
+			trafo_init(&inv->trafo_slave[k], &d->cfg.trafo);
 			if (inv->target == SIXH13 && ic->canbus && asprintf(&inv->trafo_slave_topic[k],
 						"domoctopus/%s/transformer_slave%d", ic->name, k + 1) == -1)
 				FATAL("out of memory");
@@ -10264,7 +10264,7 @@ static void trafo_check(data_t *d, inverter_t *i) {
 	}
 	// a suspect high reading with the cluster doing nothing: the Sunny
 	// Island (which uses the raw reading) has probably stopped on it
-	stop = i->trafo.suspect && raw >= TRAFO_STOP && fabs(power) < TRAFO_STOPPED_W;
+	stop = i->trafo.suspect && raw >= i->trafo.p.stop && fabs(power) < TRAFO_STOPPED_W;
 	changed = r || stop != i->trafo_false_stop;
 	i->trafo_false_stop = stop;
 	f = i->trafo;
@@ -10317,7 +10317,7 @@ static void trafo_check(data_t *d, inverter_t *i) {
 			sr = trafo_update(&i->trafo_slave[k], now, sraw, ref);
 			if (i == d->battery) trafo_hist_add(1 + k, wall_d(), sraw, prev, pj, &i->trafo_slave[k]);
 		}
-		sstop = i->trafo_slave[k].suspect && sraw >= TRAFO_STOP && fabs(power) < TRAFO_STOPPED_W;
+		sstop = i->trafo_slave[k].suspect && sraw >= i->trafo_slave[k].p.stop && fabs(power) < TRAFO_STOPPED_W;
 		schanged = sr || sstop != i->trafo_slave_false_stop[k];
 		i->trafo_slave_false_stop[k] = sstop;
 		sf = i->trafo_slave[k];

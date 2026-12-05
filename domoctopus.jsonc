@@ -117,6 +117,17 @@
 		"bias": 20, "margin": 0.8, "horizon": 300, "refresh": 30,
 		"derate": { "from": 82, "to": 90, "min_power": 4000, "bumpy_power": 4000, "bumpy_hold": 1800 } },
 
+	// the transformer temperatures of the Sunny Island (trafo.c; optional,
+	// these are the defaults): a jump is more than jump K between readings
+	// at most jump_seconds s apart; suspect at a jump or slave_diff K from
+	// the slaves (+ the learned offset), good again within back K of the
+	// slaves, or without slaves after quiet s without a jump and within
+	// margin K + rate K/min of the last good reading; without slaves the
+	// reading is followed again after resync s; a suspect reading of at
+	// least stop degrees C with the cluster doing nothing: a false stop
+	"transformer": { "jump": 3, "jump_seconds": 60, "slave_diff": 15, "back": 5,
+		"quiet": 600, "rate": 1, "margin": 3, "resync": 21600, "stop": 80 },
+
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
 	// the same tables batstate and batconsts, so the PHP can take over
 	// again at any moment): every interval s the new rows of batstats

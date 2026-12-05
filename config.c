@@ -1099,6 +1099,46 @@ static int parse_day_planner(config_t *c, json_t *j) {
 /* the state of charge estimator (batsoc.c, a port of batsoc.php and
  * batstat_program.php): "follow" reads the rows others add to batstats,
  * "log" adds them itself (as command_from_db did) */
+/* the jump detector of the transformer temperatures (trafo.c) */
+static int parse_transformer(config_t *c, json_t *j) {
+	trafo_param_t *p = &c->trafo;
+
+	p->jump = TRAFO_JUMP;
+	p->jump_dt = TRAFO_JUMP_DT;
+	p->slave_diff = TRAFO_SLAVE_DIFF;
+	p->back = TRAFO_BACK;
+	p->quiet = TRAFO_QUIET;
+	p->rate = TRAFO_RATE;
+	p->margin = TRAFO_MARGIN;
+	p->resync = TRAFO_RESYNC;
+	p->stop = TRAFO_STOP;
+	if (!j) return 0;
+	if (unpack(j, "transformer", "{s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F}",
+				"jump", &p->jump, "jump_seconds", &p->jump_dt,
+				"slave_diff", &p->slave_diff, "back", &p->back,
+				"quiet", &p->quiet, "rate", &p->rate, "margin", &p->margin,
+				"resync", &p->resync, "stop", &p->stop)) return -1;
+	if (!(p->jump > 0 && p->jump <= 50))
+		return fail("transformer", "jump must be above 0 and at most 50 (K)");
+	if (!(p->jump_dt >= 1 && p->jump_dt <= 3600))
+		return fail("transformer", "jump_seconds must be between 1 and 3600 (s)");
+	if (!(p->slave_diff > 0 && p->slave_diff <= 100))
+		return fail("transformer", "slave_diff must be above 0 and at most 100 (K)");
+	if (!(p->back > 0 && p->back < p->slave_diff))
+		return fail("transformer", "back must be above 0 and below slave_diff (K)");
+	if (!(p->quiet >= 0 && p->quiet <= 86400))
+		return fail("transformer", "quiet must be between 0 and 86400 (s)");
+	if (!(p->rate >= 0 && p->rate <= 10))
+		return fail("transformer", "rate must be between 0 and 10 (K/min)");
+	if (!(p->margin >= 0 && p->margin <= 50))
+		return fail("transformer", "margin must be between 0 and 50 (K)");
+	if (!(p->resync >= p->quiet && p->resync <= 7*86400))
+		return fail("transformer", "resync must be at least quiet and at most 604800 (s)");
+	if (!(p->stop >= 40 && p->stop <= 200))
+		return fail("transformer", "stop must be between 40 and 200 (C)");
+	return 0;
+}
+
 static int parse_battery_soc(config_t *c, json_t *j) {
 	const char *mode = "off";
 	int bat = 0;
@@ -1256,7 +1296,7 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL, *soc = NULL, *dayplan = NULL;
+	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1304,7 +1344,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1317,7 +1357,7 @@ int config_load(config_t *c, const char *path) {
 				"http", &http, "floor_maintenance", &maint,
 				"fuses", &fuses, "solar_control", &solar,
 				"battery_control", &battery, "battery_plan", &plan,
-				"battery_soc", &soc, "day_planner", &dayplan)) return -1;
+				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo)) return -1;
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
@@ -1403,6 +1443,7 @@ int config_load(config_t *c, const char *path) {
 			return fail("airco_defaults", "auto_cool_margin must be between 0.5 and 10 (C)");
 	}
 
+	if (parse_transformer(c, trafo)) return -1;
 	if (parse_fuses(c, fuses) || parse_solar_control(c, solar) ||
 			parse_battery_control(c, battery) || parse_battery_plan(c, plan) ||
 			parse_battery_soc(c, soc) || parse_day_planner(c, dayplan)) return -1;

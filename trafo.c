@@ -21,8 +21,15 @@
 #include <math.h>
 #include "trafo.h"
 
-void trafo_init(trafo_t *f) {
+const trafo_param_t trafo_defaults = {
+	.jump = TRAFO_JUMP, .jump_dt = TRAFO_JUMP_DT, .slave_diff = TRAFO_SLAVE_DIFF,
+	.back = TRAFO_BACK, .quiet = TRAFO_QUIET, .rate = TRAFO_RATE, .margin = TRAFO_MARGIN,
+	.resync = TRAFO_RESYNC, .stop = TRAFO_STOP,
+};
+
+void trafo_init(trafo_t *f, const trafo_param_t *p) {
 	memset(f, 0, sizeof(*f));
+	f->p = p ? *p : trafo_defaults;
 	f->last_jump_t = -1;
 }
 
@@ -55,7 +62,7 @@ int trafo_update(trafo_t *f, double t, double raw, double slaves) {
 		f->init = 1;
 		f->raw = raw;
 		f->raw_t = t;
-		if (!isnan(slaves) && fabs(raw - slaves) > TRAFO_SLAVE_DIFF) {
+		if (!isnan(slaves) && fabs(raw - slaves) > f->p.slave_diff) {
 			// no offset known yet, but this is far off
 			f->suspect = 1;
 			f->suspect_since = t;
@@ -69,7 +76,7 @@ int trafo_update(trafo_t *f, double t, double raw, double slaves) {
 		return 0;
 	}
 
-	jump = t - f->raw_t <= TRAFO_JUMP_DT && fabs(raw - f->raw) > TRAFO_JUMP;
+	jump = t - f->raw_t <= f->p.jump_dt && fabs(raw - f->raw) > f->p.jump;
 	if (jump) {
 		f->jumps++;
 		f->last_jump_t = t;
@@ -79,7 +86,7 @@ int trafo_update(trafo_t *f, double t, double raw, double slaves) {
 	if (!f->suspect) {
 		if (jump) snprintf(f->reason, sizeof(f->reason), "a jump of %+.1f K in %.0f s",
 				raw - f->raw, t - f->raw_t);
-		else if (!isnan(est) && fabs(raw - est) > TRAFO_SLAVE_DIFF)
+		else if (!isnan(est) && fabs(raw - est) > f->p.slave_diff)
 			snprintf(f->reason, sizeof(f->reason), "%+.1f K from the slaves", raw - est);
 		else {
 			trust(f, t, raw, slaves);
@@ -93,16 +100,16 @@ int trafo_update(trafo_t *f, double t, double raw, double slaves) {
 	}
 
 	// suspect: good again?
-	if (!jump && !isnan(est) && fabs(raw - est) <= TRAFO_BACK) {
+	if (!jump && !isnan(est) && fabs(raw - est) <= f->p.back) {
 		f->suspect = 0;
 		trust(f, t, raw, slaves);
 		ret = -1;
-	} else if (!jump && isnan(est) && t - f->last_jump_t >= TRAFO_QUIET &&
-			fabs(raw - f->good) <= TRAFO_MARGIN + TRAFO_RATE*(t - f->good_t)/60) {
+	} else if (!jump && isnan(est) && t - f->last_jump_t >= f->p.quiet &&
+			fabs(raw - f->good) <= f->p.margin + f->p.rate*(t - f->good_t)/60) {
 		f->suspect = 0;
 		trust(f, t, raw, slaves);
 		ret = -1;
-	} else if (isnan(est) && t - f->suspect_since >= TRAFO_RESYNC) {
+	} else if (isnan(est) && t - f->suspect_since >= f->p.resync) {
 		f->suspect = 0;
 		trust(f, t, raw, slaves);
 		ret = -1;

@@ -50,7 +50,23 @@
 #define TRAFO_OFFSET_GATE 2.0	/* K, and only from readings this close to it */
 #define TRAFO_STOP	80.0	/* degrees C: a suspect reading above this may stop the cluster */
 
+/* the jump detector and when a reading is plausible again (the
+ * configuration: "transformer"); the defaults are the macros above */
+typedef struct trafo_param_s {
+	double jump, jump_dt;		/* K within s: a jump */
+	double slave_diff, back;	/* K from the slaves: suspect, good again */
+	double quiet, rate, margin;	/* without slaves: s without a jump, and the
+					 * reading within margin + rate (K/min) of
+					 * the last trusted one: good again */
+	double resync;			/* s, without slaves: follow the reading again */
+	double stop;			/* degrees C: a suspect reading above this
+					 * may stop the cluster */
+} trafo_param_t;
+
+extern const trafo_param_t trafo_defaults;
+
 typedef struct trafo_s {
+	trafo_param_t p;
 	int init;
 	double raw, raw_t;		/* the last reading and its time (s) */
 	double good, good_t;		/* the last trusted reading */
@@ -64,7 +80,7 @@ typedef struct trafo_s {
 	char reason[80];		/* why suspect */
 } trafo_t;
 
-void trafo_init(trafo_t *f);
+void trafo_init(trafo_t *f, const trafo_param_t *p);	/* p NULL: trafo_defaults */
 
 /* a reading raw (degrees C) at t (s, monotonic); slaves: the mean of the
  * transformer temperatures of the slaves, NAN if not known; returns 1

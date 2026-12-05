@@ -906,6 +906,12 @@ again. A reading of exactly 0.0 is a dropout. On the readings of 5 Oct -
 1 Dec 2026 (without slaves): 37 suspect stretches, 9 of 1380 hours, the
 highest plausible value 82.9 degrees C against 146.8 read.
 
+All these numbers are the defaults of "transformer" in the configuration
+(for the master and the slaves): jump (K) and jump_seconds, slave_diff
+and back (K), quiet (s), margin (K) and rate (K/min), resync (s) and
+stop (degrees C, see below). A higher jump catches fewer jumps (noise of
+a few K is then no jump), a shorter jump_seconds only counts quick ones.
+
 On domoctopus/<name>/transformer (on a change and once a minute):
 
   {"raw": 128.0, "value": 41.0, "suspect": true, "reason": "a jump of

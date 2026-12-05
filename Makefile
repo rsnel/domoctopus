@@ -71,7 +71,7 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 	$(CC) $(CFLAGS) -o $@ test_cop.c cop.c -lm
 
 # loads domoctopus.jsonc (and broken variants of it) with config.c
-test_config: test_config.c config.c config.h verbose.c verbose.h batplan.c batplan.h sky.c sky.h domoctopus.jsonc
+test_config: test_config.c config.c config.h verbose.c verbose.h batplan.c batplan.h sky.c sky.h trafo.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c batplan.c sky.c -ljansson -lpthread -lm
 
 check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky

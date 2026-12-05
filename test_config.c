@@ -181,6 +181,9 @@ static void test_good(const char *path) {
 	// status page
 	CHECK(c.http_port == 8088 && !c.http_listen, "http: port %d", c.http_port);
 	CHECK(c.no_boards == 2 && !strcmp(c.boards[1].out_topic, "/dingtian/relay5678/out/#"), "boards");
+	CHECK(c.trafo.jump == 3 && c.trafo.jump_dt == 60 && c.trafo.slave_diff == 15 && c.trafo.back == 5 &&
+			c.trafo.quiet == 600 && c.trafo.rate == 1 && c.trafo.margin == 3 && c.trafo.resync == 21600 &&
+			c.trafo.stop == 80, "transformer: the jump detector");
 	CHECK(c.boards[0].no_notes == 2 && c.boards[0].notes[0].channel == 6 &&
 			!strcmp(c.boards[0].notes[1].text, "spare, wired to the attic") && c.boards[1].no_notes == 0,
 			"notes on the channels of a board");
@@ -217,6 +220,13 @@ static void test_broken(void) {
 			"zone zone_logeerkamer is already in room logeerkamer");
 	broken("radiator in no room", "\"radiators\": [ \"radiator_keuken\" ]", "\"zones\": []",
 			"radiator radiator_keuken is in no room");
+	broken("transformer jump", "\"jump\": 3,", "\"jump\": 0,",
+			"transformer: jump must be above 0 and at most 50 (K)");
+	broken("transformer back", "\"back\": 5,", "\"back\": 15,",
+			"transformer: back must be above 0 and below slave_diff (K)");
+	broken("transformer resync", "\"resync\": 21600,", "\"resync\": 60,",
+			"transformer: resync must be at least quiet and at most 604800 (s)");
+	broken("transformer key", "\"jump\": 3,", "\"jmp\": 3,", "transformer: ");
 	broken("board notes channel", "\"6\": \"garden", "\"r6\": \"garden",
 			"relay_boards.dingtian01.notes: \"r6\" is not a channel (1, 2, ...)");
 	broken("board notes zero", "\"6\": \"garden", "\"0\": \"garden",
