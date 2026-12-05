@@ -214,7 +214,15 @@ def all_cells():
 	return [(az, el) for az in range(0, 360, AZ_STEP) for el in ELEV_EDGES[:-1]]
 
 
-def fit_map(y, w, lat, lon, neg, min_n=8):
+def rated(name):
+	"""the AC maximum (W) of an SMA Sunny Boy from its name: SB40 / SB4.0
+	4000, SB15 / SB1.5 1500; None: not known"""
+	import re
+	m = re.match(r'SB\s*(\d)\.?(\d)', name)
+	return (int(m.group(1))*1000 + int(m.group(2))*100) if m else None
+
+
+def fit_map(y, w, lat, lon, neg, min_n=8, ratings=None):
 	"""per device: the inverter maximum (W) and per cell of the sky b and
 	d: P = min(pmax, b DNI + d DHI) (W, the irradiance in W/m2), least
 	squares per cell on the quarters that are not at the maximum (clipped)
@@ -225,8 +233,11 @@ def fit_map(y, w, lat, lon, neg, min_n=8):
 	pos = {}
 	out, rows = {}, {}
 	for dev, yd in y.items():
+		# the maximum: of the inverter (it clips there: a quarter fully
+		# clipped averages it), else the highest quarters seen
 		ws = sorted(wh*4 for wh in yd.values())
-		pmax = round(ws[int(0.9995*(len(ws) - 1))]/50)*50 if ws else 0
+		pmax = (ratings or {}).get(dev) or rated(dev) or \
+			(round(ws[int(0.9995*(len(ws) - 1))]/50)*50 if ws else 0)
 		per = {}
 		rows[dev] = []
 		for q, wh in yd.items():
@@ -347,6 +358,7 @@ def selftest():
 		w[(h + 1)*3600] = (0, dni, dhi, 10)
 		hw = w[(s//3600 + 1)*3600]
 		yd[q] = min(2000, 3*hw[1] + 1.5*hw[2])/4
+	ok &= rated('SB15 Left') == 1500 and rated('SB4.0') == 4000 and rated('SB40') == 4000 and rated('Grid') is None
 	m, rows = fit_map({'X': yd}, w, 52.0, 5.0, set())
 	cs = [c for c in m['X']['n']]
 	ok &= m['X']['pmax'] == 2000 and cs and all(abs(m['X']['cells'][c][0] - 3) < 1e-6 and
@@ -367,6 +379,8 @@ def main():
 	ap.add_argument('--pct', type=float, default=95)
 	ap.add_argument('--out', help="the map as TSV (device, azimuth, elevation, n, median W, pct W)")
 	ap.add_argument('--weather', help="the archive of Open-Meteo at the place (hourly, json[.gz]) for --map")
+	ap.add_argument('--rated', action='append', default=[], metavar='DEVICE=W',
+		help="the AC maximum of an inverter (default from its name: SB15 1500, SB40 4000)")
 	ap.add_argument('--map', help="the map for domoctopus (json): per device and cell b and d of "
 		"P = min(pmax, b DNI + d DHI)")
 	ap.add_argument('--selftest', action='store_true')
@@ -384,7 +398,8 @@ def main():
 	print("negative sell price: %d quarters left out" % len(neg))
 	if a.map:
 		if not a.weather: ap.error("--map needs --weather")
-		mp, rows = fit_map(y, weather(a.weather), a.lat, a.lon, neg)
+		ratings = {k: float(v) for k, v in (r.split('=', 1) for r in a.rated)}
+		mp, rows = fit_map(y, weather(a.weather), a.lat, a.lon, neg, ratings=ratings)
 		for dev, (qr, mean, dr, r2, nd) in sorted(check(mp, rows).items()):
 			print("%-11s pmax %4d W, %3d cells fitted: per quarter rms %.0f W; per day (%d days, mean "
 				"%.1f kWh) rms %.2f kWh, R2 %.3f" % (dev, mp[dev]['pmax'], len(mp[dev]['n']), qr, nd, mean, dr, r2))
