@@ -138,6 +138,11 @@ a.ext { color: var(--accent); }
 .chart .act.a-gas { fill: var(--gas); }
 .chart .act.predicted { opacity: .45; }
 .legend .sw.grad { width: 22px; height: 6px; }
+.chart .raw { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linecap: square; }
+.chart .plaus { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.chart .susp { fill: var(--warn-bg); }
+.chart .jump { stroke: var(--bad); stroke-width: 1.5; }
+.chart .jumpdot { fill: var(--bad); stroke: var(--card); stroke-width: 2; }
 .legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; align-items: center; flex-wrap: wrap; }
 .legend .sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 .tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line);
@@ -153,7 +158,7 @@ a.ext { color: var(--accent); }
 	<nav>
 		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
-		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#solar">solar control</a><a href="status.json">json</a>
+		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">transformers</a><a href="#solar">solar control</a><a href="status.json">json</a>
 	</nav>
 </header>
 <main>
@@ -185,6 +190,8 @@ a.ext { color: var(--accent); }
 	<div class="card tablecard" id="mangrid_c" style="margin-top:12px"></div>
 	<h2 id="cluster">Battery inverter cluster (CAN bus)</h2>
 	<div class="grid" id="cluster_g" style="grid-template-columns: 1fr;"></div>
+	<h2 id="transformer">Transformer temperatures</h2>
+	<div class="card" id="trafo_c"><p class="muted">loading…</p></div>
 	<h2 id="solar">Solar and battery control</h2>
 	<div class="grid" id="solar_g"></div>
 </main>
@@ -1415,6 +1422,118 @@ async function refreshPrices() {
 refreshPrices();
 setInterval(refreshPrices, 60000);
 window.addEventListener("resize", renderPrices);
+
+// the transformer temperatures of the last day, per unit (transformer.json):
+// the plausible value, the readings (lowest to highest per minute), the
+// jumps and when the reading was suspect
+let T = null;
+
+function renderTrafo() {
+	const box = $("trafo_c");
+	if (!T) return;
+	if (T.error) { box.innerHTML = '<p class="muted">' + esc(T.error) + '</p>'; return; }
+	const units = T.units || [], n = units.length ? units[0].value.length : 0, st = T.step;
+	const t0 = T.from, t1 = T.from + n*st;
+	let lo = Infinity, hi = -Infinity;
+	// the scale of the plausible values and the plausible readings: a
+	// false 128 degrees would flatten the rest; what is outside is drawn
+	// at the edge, a jump there gets its value
+	for (const u of units) for (let i = 0; i < n; i++)
+		for (const v of u.suspect[i] ? [u.value[i]] : [u.raw_min[i], u.raw_max[i], u.value[i]])
+			if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+	if (!isFinite(lo)) { box.innerHTML = '<p class="muted">no readings yet (kept in memory since domoctopus started)</p>'; return; }
+	const span = hi - lo, ys = span > 80 ? 20 : span > 30 ? 10 : 5;
+	lo = Math.floor((lo - 2)/ys)*ys; hi = Math.ceil((hi + 2)/ys)*ys;
+	const W = Math.max(box.clientWidth - 28, 320), H = 150, ml = 44, mr = 12, mt = 8, mb = 22;
+	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
+	const y = v => mt + (hi - Math.max(lo, Math.min(hi, v)))/(hi - lo)*(H - mt - mb);
+	const sw = c => '<span class="sw" style="background:' + c + '"></span>';
+	let html = '<div class="legend"><span>' + sw("var(--accent)") + 'plausible (what domoctopus uses)</span>' +
+		'<span>' + sw("var(--muted)") + 'reading, lowest to highest per minute</span>' +
+		'<span><svg width="12" height="12" style="vertical-align:middle;margin-right:6px"><circle cx="6" cy="6" r="4" ' +
+		'fill="var(--bad)"/></svg>jump (reading before → after)</span>' +
+		'<span><span class="sw" style="background:var(--warn-bg);height:10px"></span>reading not plausible</span></div>';
+	units.forEach((u, ui) => {
+		const jumps = (T.jumps || []).filter(j => j.unit === u.name);
+		let g = "", last = null;
+		for (let i = n - 1; i >= 0 && last === null; i--) if (u.value[i] !== null) last = i;
+		// suspect: shaded, per run of minutes
+		for (let i = 0; i < n; i++) if (u.suspect[i]) {
+			let k = i;
+			while (k + 1 < n && u.suspect[k + 1]) k++;
+			g += '<rect class="susp" x="' + x(t0 + i*st).toFixed(1) + '" y="' + mt + '" width="' +
+				Math.max(1, x(t0 + (k + 1)*st) - x(t0 + i*st)).toFixed(1) + '" height="' + (H - mt - mb) + '"/>';
+			i = k;
+		}
+		for (let v = lo; v <= hi; v += ys)
+			g += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/>' +
+				'<text x="' + (ml - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="11" fill="var(--muted)">' + v + '°</text>';
+		for (let t = Math.ceil(t0/10800)*10800; t <= t1; t += 10800)
+			g += '<text x="' + x(t).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="11" fill="var(--muted)">' +
+				(new Date(t*1000).getHours() === 0 ? esc(dayName(t)) : hhmm(t)) + '</text>';
+		// the readings: a stroke per minute from lowest to highest
+		let raw = "", pl = "", pen = false;
+		for (let i = 0; i < n; i++) {
+			const xm = x(t0 + i*st + st/2).toFixed(1);
+			if (u.raw_min[i] !== null) raw += "M" + xm + "," + y(u.raw_max[i]).toFixed(1) + "V" + y(u.raw_min[i]).toFixed(1);
+			if (u.value[i] === null) { pen = false; continue; }
+			pl += (pen ? "L" : "M") + xm + "," + y(u.value[i]).toFixed(1);
+			pen = true;
+		}
+		g += '<path class="raw" d="' + raw + '"/><path class="plaus" d="' + pl + '"/>';
+		for (const j of jumps)
+			g += '<line class="jump" x1="' + x(j.t).toFixed(1) + '" x2="' + x(j.t).toFixed(1) + '" y1="' + y(j.from).toFixed(1) +
+				'" y2="' + y(j.to).toFixed(1) + '"/><circle class="jumpdot" cx="' + x(j.t).toFixed(1) + '" cy="' + y(j.to).toFixed(1) + '" r="4"/>' +
+				(j.to > hi || j.to < lo ? '<text x="' + (x(j.t) + 7).toFixed(1) + '" y="' + (y(j.to) + (j.to > hi ? 9 : -3)).toFixed(1) +
+					'" font-size="11" fill="var(--bad)">' + j.to.toFixed(0) + '°</text>' : "");
+		g += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
+			'<rect class="hit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/>';
+		html += '<h4 style="margin:14px 0 2px">' + esc(u.name) + ' <span class="muted" style="font-weight:normal;font-size:13px">' +
+			(last !== null ? num(u.value[last], "°C", 1) + ', reading ' + num(u.raw_max[last], "°C", 1) + ' · ' : "") +
+			jumps.length + ' jump' + (jumps.length === 1 ? "" : "s") + ' in the last day</span></h4>' +
+			'<div class="chart" data-u="' + ui + '"><svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" ' +
+			'aria-label="transformer temperature of the ' + esc(u.name) + ', the last day">' + g + '</svg><div class="tip"></div></div>';
+	});
+	html += '<p class="muted" style="font-size:12px">kept in memory: the last day' +
+		(T.since > T.from ? ', since domoctopus started (' + esc(dayTime(T.since)) + ')' : "") +
+		'; a jump: more than 3 K between readings less than a minute apart</p>';
+	box.innerHTML = html;
+	for (const c of box.querySelectorAll(".chart")) {
+		const u = units[+c.dataset.u], svgEl = c.querySelector("svg"), cross = c.querySelector(".cross"), tip = c.querySelector(".tip");
+		c.querySelector(".hit").addEventListener("mousemove", e => {
+			const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse()).x;
+			const i = Math.floor(((sx - ml)/(W - ml - mr))*n);
+			if (i < 0 || i >= n) return;
+			const m = t0 + i*st, js = (T.jumps || []).filter(j => j.unit === u.name && j.t >= m - st && j.t < m + 2*st);
+			cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
+			tip.innerHTML = '<b>' + hhmm(m) + '</b>' + (u.value[i] === null ? '<br><span class="muted">no reading</span>' :
+				'<br>' + sw("var(--accent)") + 'plausible ' + num(u.value[i], "°C", 1) +
+				'<br>' + sw("var(--muted)") + 'reading ' + (u.raw_min[i] === u.raw_max[i] ? num(u.raw_min[i], "°C", 1) :
+					num(u.raw_min[i], "", 1) + "–" + num(u.raw_max[i], "°C", 1)) +
+				(u.suspect[i] ? '<br><span class="muted">not plausible</span>' : "")) +
+				js.map(j => '<br>' + sw("var(--bad)") + 'jump ' + hhmmss(j.t) + ': ' + num(j.from, "", 1) + ' → ' + num(j.to, "°C", 1)).join("");
+			tip.style.display = "block";
+			const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;
+			tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
+			tip.style.top = "10px";
+		});
+		c.querySelector(".hit").addEventListener("mouseleave", () => { tip.style.display = cross.style.display = "none"; });
+	}
+}
+
+async function refreshTrafo() {
+	try {
+		const r = await fetch("transformer.json", { cache: "no-store" });
+		T = r.ok ? await r.json() : { error: "HTTP " + r.status };
+	} catch (e) {
+		T = { error: "no connection with domoctopus: " + e.message };
+	}
+	renderTrafo();
+}
+
+refreshTrafo();
+setInterval(refreshTrafo, 60000);
+window.addEventListener("resize", renderTrafo);
 
 refresh();
 setInterval(refresh, REFRESH);

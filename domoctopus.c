@@ -9923,6 +9923,118 @@ static void trafo_publish(data_t *d, const char *topic, const trafo_t *f, double
 	if (j) mq_publishj(d->m, topic, "o", j);
 }
 
+/* the last day of the transformer temperatures for the status page
+ * (transformer.json): per unit (0 the master, 1.. the slaves) per minute
+ * the lowest and highest reading, the plausible value at its end and
+ * whether the reading was suspect; and the jumps; under trafo_mutex of
+ * the battery inverter */
+#define TRAFO_HIST_STEP		60	/* s */
+#define TRAFO_HIST_N		1440	/* a day */
+#define TRAFO_JUMPS_MAX		512
+
+static struct {
+	long long t[1 + CLUSTER_SLAVES][TRAFO_HIST_N];	/* unix time of the minute, 0: empty */
+	float rmin[1 + CLUSTER_SLAVES][TRAFO_HIST_N], rmax[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
+	float value[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
+	char suspect[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
+	struct {
+		double t;	/* unix time */
+		int unit;
+		float from, to;
+	} jumps[TRAFO_JUMPS_MAX];
+	int jn, jnext;		/* jumps kept, the next one to overwrite */
+	long long since;	/* unix time of the first reading */
+} trafo_hist;
+
+/* unix time with fractions */
+static double wall_d(void) {
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return tv.tv_sec + tv.tv_usec/1e6;
+}
+
+/* a reading raw of unit u at wall time now (a filter f after it, the
+ * reading before it prev, jumps before it) */
+static void trafo_hist_add(int u, double now, double raw, double prev, long prev_jumps, const trafo_t *f) {
+	long long m = (long long)now - (long long)now%TRAFO_HIST_STEP;
+	int k = (m/TRAFO_HIST_STEP)%TRAFO_HIST_N;
+
+	if (raw == 0) return;	/* a dropout, ignored by the filter too */
+	if (!trafo_hist.since) trafo_hist.since = m;
+	if (trafo_hist.t[u][k] != m) {
+		trafo_hist.t[u][k] = m;
+		trafo_hist.rmin[u][k] = trafo_hist.rmax[u][k] = raw;
+		trafo_hist.suspect[u][k] = 0;
+	}
+	if (raw < trafo_hist.rmin[u][k]) trafo_hist.rmin[u][k] = raw;
+	if (raw > trafo_hist.rmax[u][k]) trafo_hist.rmax[u][k] = raw;
+	trafo_hist.value[u][k] = f->value;
+	trafo_hist.suspect[u][k] |= f->suspect;
+	if (f->jumps > prev_jumps) {
+		trafo_hist.jumps[trafo_hist.jnext].t = now;
+		trafo_hist.jumps[trafo_hist.jnext].unit = u;
+		trafo_hist.jumps[trafo_hist.jnext].from = prev;
+		trafo_hist.jumps[trafo_hist.jnext].to = raw;
+		trafo_hist.jnext = (trafo_hist.jnext + 1)%TRAFO_JUMPS_MAX;
+		if (trafo_hist.jn < TRAFO_JUMPS_MAX) trafo_hist.jn++;
+	}
+}
+
+/* transformer.json: the last day per minute, oldest first */
+static json_t *trafo_hist_json(data_t *d) {
+	inverter_t *b = d->battery;
+	long long now = time(NULL), last = now - now%TRAFO_HIST_STEP;
+	long long first = last - (TRAFO_HIST_N - 1)*(long long)TRAFO_HIST_STEP;
+	json_t *units = json_array(), *jumps = json_array(), *j;
+
+	if (!b || !b->trafo_topic) return json_pack("{s: s}", "error", "no transformer temperatures "
+			"(a Sunny Island 6.0H/8.0H as the battery inverter)");
+	pthread_mutex_lock(&b->trafo_mutex);
+	for (int u = 0; u <= CLUSTER_SLAVES; u++) {
+		json_t *rmin = json_array(), *rmax = json_array(), *val = json_array(), *sus = json_array();
+		int any = 0;
+		if (u && !b->trafo_slave_topic[u - 1]) continue;
+		for (long long m = first; m <= last; m += TRAFO_HIST_STEP) {
+			int k = (m/TRAFO_HIST_STEP)%TRAFO_HIST_N;
+			if (trafo_hist.t[u][k] != m) {
+				json_array_append_new(rmin, json_null());
+				json_array_append_new(rmax, json_null());
+				json_array_append_new(val, json_null());
+				json_array_append_new(sus, json_integer(0));
+				continue;
+			}
+			any = 1;
+			json_array_append_new(rmin, json_real(round(10*trafo_hist.rmin[u][k])/10));
+			json_array_append_new(rmax, json_real(round(10*trafo_hist.rmax[u][k])/10));
+			json_array_append_new(val, json_real(round(10*trafo_hist.value[u][k])/10));
+			json_array_append_new(sus, json_integer(trafo_hist.suspect[u][k]));
+		}
+		if (!any && u) {
+			json_decref(rmin); json_decref(rmax); json_decref(val); json_decref(sus);
+			continue;
+		}
+		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o}",
+					"name", u ? (u == 1 ? "slave 1" : "slave 2") : "master",
+					"raw_min", rmin, "raw_max", rmax, "value", val, "suspect", sus));
+	}
+	for (int n = 0; n < trafo_hist.jn; n++) {
+		int k = (trafo_hist.jnext - trafo_hist.jn + n + TRAFO_JUMPS_MAX)%TRAFO_JUMPS_MAX;
+		if (trafo_hist.jumps[k].t < first) continue;
+		json_array_append_new(jumps, json_pack("{s: f, s: s, s: f, s: f}",
+					"t", round(trafo_hist.jumps[k].t),
+					"unit", trafo_hist.jumps[k].unit ? (trafo_hist.jumps[k].unit == 1 ? "slave 1" :
+						"slave 2") : "master",
+					"from", round(10*trafo_hist.jumps[k].from)/10,
+					"to", round(10*trafo_hist.jumps[k].to)/10));
+	}
+	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: o, s: o}", "inverter", b->name,
+			"now", (json_int_t)now, "from", (json_int_t)first, "step", TRAFO_HIST_STEP,
+			"since", (json_int_t)trafo_hist.since, "units", units, "jumps", jumps);
+	pthread_mutex_unlock(&b->trafo_mutex);
+	return j;
+}
+
 /* a reading of a slave is usable as a reference: fresh and plausible */
 static int trafo_slave_ref(inverter_t *i, int k, double now, double *v) {
 	if (!i->slave_tr_when[k] || now - i->slave_tr_when[k] >= TRAFO_SLAVES_FRESH) return 0;
@@ -9953,7 +10065,12 @@ static void trafo_check(data_t *d, inverter_t *i) {
 			n++;
 		}
 	slaves = n ? sum/n : NAN;
-	r = trafo_update(&i->trafo, now, raw, slaves);
+	{
+		double prev = i->trafo.raw;
+		long pj = i->trafo.jumps;
+		r = trafo_update(&i->trafo, now, raw, slaves);
+		if (i == d->battery) trafo_hist_add(0, wall_d(), raw, prev, pj, &i->trafo);
+	}
 	// a suspect high reading with the cluster doing nothing: the Sunny
 	// Island (which uses the raw reading) has probably stopped on it
 	stop = i->trafo.suspect && raw >= TRAFO_STOP && fabs(power) < TRAFO_STOPPED_W;
@@ -10003,7 +10120,12 @@ static void trafo_check(data_t *d, inverter_t *i) {
 			n++;
 		}
 		ref = n ? sum/n : NAN;
-		sr = trafo_update(&i->trafo_slave[k], now, sraw, ref);
+		{
+			double prev = i->trafo_slave[k].raw;
+			long pj = i->trafo_slave[k].jumps;
+			sr = trafo_update(&i->trafo_slave[k], now, sraw, ref);
+			if (i == d->battery) trafo_hist_add(1 + k, wall_d(), sraw, prev, pj, &i->trafo_slave[k]);
+		}
 		sstop = i->trafo_slave[k].suspect && sraw >= TRAFO_STOP && fabs(power) < TRAFO_STOPPED_W;
 		schanged = sr || sstop != i->trafo_slave_false_stop[k];
 		i->trafo_slave_false_stop[k] = sstop;
@@ -11134,6 +11256,20 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		if (!text) {
 			r->status = 500;
 			r->body = "unable to make prices.json\n";
+			return;
+		}
+		r->status = 200;
+		r->type = "application/json";
+		r->body = r->to_free = text;
+		r->len = strlen(text);
+	} else if (!strcmp(path, "/transformer.json")) {
+		json_t *t = trafo_hist_json(d);
+		char *text = json_dumps(t, JSON_COMPACT);
+
+		json_decref(t);
+		if (!text) {
+			r->status = 500;
+			r->body = "unable to make transformer.json\n";
 			return;
 		}
 		r->status = 200;
