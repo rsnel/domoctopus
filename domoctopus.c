@@ -9944,6 +9944,21 @@ static struct {
 	} jumps[TRAFO_JUMPS_MAX];
 	int jn, jnext;		/* jumps kept, the next one to overwrite */
 	long long since;	/* unix time of the first reading */
+	/* for the database (transformer.sql): the minute in progress per
+	 * unit; finished minutes and jumps waiting to be stored */
+	long long cur[1 + CLUSTER_SLAVES];
+	struct {
+		long long m;
+		int unit, suspect;
+		float rmin, rmax, value;
+	} qmin[2*(1 + CLUSTER_SLAVES)];
+	int nqmin;
+	struct {
+		double t;
+		int unit;
+		float from, to;
+	} qjump[16];
+	int nqjump;
 } trafo_hist;
 
 /* unix time with fractions */
@@ -9962,6 +9977,21 @@ static void trafo_hist_add(int u, double now, double raw, double prev, long prev
 
 	if (raw == 0) return;	/* a dropout, ignored by the filter too */
 	if (!trafo_hist.since) trafo_hist.since = m;
+	// a new minute: the last one is finished, for the database
+	if (trafo_hist.cur[u] && trafo_hist.cur[u] != m) {
+		int pk = (trafo_hist.cur[u]/TRAFO_HIST_STEP)%TRAFO_HIST_N;
+		if (trafo_hist.t[u][pk] == trafo_hist.cur[u] && trafo_hist.nqmin < (int)(sizeof(trafo_hist.qmin)/
+					sizeof(trafo_hist.qmin[0]))) {
+			int q = trafo_hist.nqmin++;
+			trafo_hist.qmin[q].m = trafo_hist.cur[u];
+			trafo_hist.qmin[q].unit = u;
+			trafo_hist.qmin[q].rmin = trafo_hist.rmin[u][pk];
+			trafo_hist.qmin[q].rmax = trafo_hist.rmax[u][pk];
+			trafo_hist.qmin[q].value = trafo_hist.value[u][pk];
+			trafo_hist.qmin[q].suspect = trafo_hist.suspect[u][pk];
+		}
+	}
+	trafo_hist.cur[u] = m;
 	if (trafo_hist.t[u][k] != m) {
 		trafo_hist.t[u][k] = m;
 		trafo_hist.rmin[u][k] = trafo_hist.rmax[u][k] = raw;
@@ -9978,60 +10008,221 @@ static void trafo_hist_add(int u, double now, double raw, double prev, long prev
 		trafo_hist.jumps[trafo_hist.jnext].to = raw;
 		trafo_hist.jnext = (trafo_hist.jnext + 1)%TRAFO_JUMPS_MAX;
 		if (trafo_hist.jn < TRAFO_JUMPS_MAX) trafo_hist.jn++;
+		if (trafo_hist.nqjump < (int)(sizeof(trafo_hist.qjump)/sizeof(trafo_hist.qjump[0]))) {
+			int q = trafo_hist.nqjump++;
+			trafo_hist.qjump[q].t = now;
+			trafo_hist.qjump[q].unit = u;
+			trafo_hist.qjump[q].from = prev;
+			trafo_hist.qjump[q].to = raw;
+		}
 	}
 }
 
-/* transformer.json: the last day per minute, oldest first */
+/* the finished minutes and the jumps into the database (transformer.sql);
+ * not under trafo_mutex; a minute twice (a restart): lowest of the lowest,
+ * highest of the highest */
+static void trafo_hist_store(data_t *d, inverter_t *b) {
+	static int failed;
+	typeof(trafo_hist.qmin) qmin;
+	typeof(trafo_hist.qjump) qjump;
+	int nqmin, nqjump, bad = 0;
+
+	pthread_mutex_lock(&b->trafo_mutex);
+	nqmin = trafo_hist.nqmin;
+	nqjump = trafo_hist.nqjump;
+	memcpy(qmin, trafo_hist.qmin, sizeof(qmin));
+	memcpy(qjump, trafo_hist.qjump, sizeof(qjump));
+	trafo_hist.nqmin = trafo_hist.nqjump = 0;
+	pthread_mutex_unlock(&b->trafo_mutex);
+	if (!nqmin && !nqjump) return;
+
+	for (int q = 0; q < nqmin; q++) {
+		long long unit = qmin[q].unit, sus = qmin[q].suspect;
+		double lo = qmin[q].rmin, hi = qmin[q].rmax, val = qmin[q].value;
+		MYSQL_BIND p[6] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &qmin[q].m },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &unit },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &lo },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &hi },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &val },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &sus },
+		};
+		if (do_mysql_query(d, NULL, "INSERT INTO transformer_minute ( tm_minute, tm_unit, "
+					"tm_raw_min, tm_raw_max, tm_value, tm_suspect ) VALUES ( ?, ?, ?, ?, ?, ? ) "
+					"ON DUPLICATE KEY UPDATE tm_raw_min = LEAST(tm_raw_min, VALUES(tm_raw_min)), "
+					"tm_raw_max = GREATEST(tm_raw_max, VALUES(tm_raw_max)), "
+					"tm_value = VALUES(tm_value), tm_suspect = GREATEST(tm_suspect, "
+					"VALUES(tm_suspect))", p) < 0) bad = 1;
+	}
+	for (int q = 0; q < nqjump; q++) {
+		long long unit = qjump[q].unit;
+		double from = qjump[q].from, to = qjump[q].to;
+		MYSQL_BIND p[4] = {
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &qjump[q].t },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &unit },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &from },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &to },
+		};
+		if (do_mysql_query(d, NULL, "INSERT IGNORE INTO transformer_jump ( tj_time, tj_unit, "
+					"tj_from, tj_to ) VALUES ( ?, ?, ?, ? )", p) < 0) bad = 1;
+	}
+	if (bad && !failed) WARNING("transformer: unable to store the temperatures per minute "
+			"(transformer.sql): the history of the status page starts at a restart");
+	else if (!bad && failed) VERBOSE("transformer: the temperatures per minute are stored again");
+	failed = bad;
+}
+
+/* the history from the database, for the minutes not in memory (before a
+ * restart) */
+typedef struct trafo_row_s {
+	long long m, unit, suspect;
+	double t, rmin, rmax, value, from, to;
+	json_t *rows;
+} trafo_row_t;
+
+static void trafo_min_row(void *priv) {
+	trafo_row_t *r = priv;
+
+	json_array_append_new(r->rows, json_pack("[I, I, f, f, f, I]", (json_int_t)r->m,
+				(json_int_t)r->unit, r->rmin, r->rmax, r->value, (json_int_t)r->suspect));
+}
+
+static void trafo_jump_row(void *priv) {
+	trafo_row_t *r = priv;
+
+	json_array_append_new(r->rows, json_pack("[f, I, f, f]", r->t, (json_int_t)r->unit,
+				r->from, r->to));
+}
+
+/* transformer.json: the last day per minute, oldest first: from the
+ * database (transformer.sql), what is in memory goes before it (the
+ * minute in progress, or no database) */
+#define TRAFO_UNITS	(1 + CLUSTER_SLAVES)
+static const char *trafo_unit_name(int u) {
+	return u ? (u == 1 ? "slave 1" : "slave 2") : "master";
+}
+
 static json_t *trafo_hist_json(data_t *d) {
 	inverter_t *b = d->battery;
 	long long now = time(NULL), last = now - now%TRAFO_HIST_STEP;
-	long long first = last - (TRAFO_HIST_N - 1)*(long long)TRAFO_HIST_STEP;
-	json_t *units = json_array(), *jumps = json_array(), *j;
+	long long first = last - (TRAFO_HIST_N - 1)*(long long)TRAFO_HIST_STEP, since = 0;
+	json_t *units = json_array(), *jumps = json_array(), *j, *row;
+	static double rmin[TRAFO_UNITS][TRAFO_HIST_N], rmax[TRAFO_UNITS][TRAFO_HIST_N], val[TRAFO_UNITS][TRAFO_HIST_N];
+	static int sus[TRAFO_UNITS][TRAFO_HIST_N];
+	static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;	/* the arrays above */
+	trafo_row_t r = { 0 };
+	MYSQL_BIND pfirst[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &first } };
+	MYSQL_BIND mres[6] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.m },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.unit },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.rmin },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.rmax },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.value },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.suspect },
+	};
+	MYSQL_BIND jres[4] = {
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.unit },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.from },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.to },
+	};
+	json_t *dbmin = json_array(), *dbjump = json_array();
+	int min_ok, jump_ok;
+	double db_last_jump = 0;
+	size_t x;
 
-	if (!b || !b->trafo_topic) return json_pack("{s: s}", "error", "no transformer temperatures "
-			"(a Sunny Island 6.0H/8.0H as the battery inverter)");
+	if (!b || !b->trafo_topic) {
+		json_decref(units); json_decref(jumps); json_decref(dbmin); json_decref(dbjump);
+		return json_pack("{s: s}", "error", "no transformer temperatures "
+				"(a Sunny Island 6.0H/8.0H as the battery inverter)");
+	}
+	r.rows = dbmin;
+	min_ok = !do_mysql_query_rows(d, mres, "SELECT tm_minute, tm_unit, tm_raw_min, tm_raw_max, "
+			"tm_value, tm_suspect FROM transformer_minute WHERE tm_minute >= ?", pfirst,
+			trafo_min_row, &r);
+	r.rows = dbjump;
+	jump_ok = !do_mysql_query_rows(d, jres, "SELECT tj_time, tj_unit, tj_from, tj_to FROM "
+			"transformer_jump WHERE tj_time >= ? ORDER BY tj_time", pfirst, trafo_jump_row, &r);
+
+	pthread_mutex_lock(&mutex);
+	for (int u = 0; u < TRAFO_UNITS; u++) for (int k = 0; k < TRAFO_HIST_N; k++) {
+		rmin[u][k] = rmax[u][k] = val[u][k] = NAN;
+		sus[u][k] = 0;
+	}
+	if (min_ok) json_array_foreach(dbmin, x, row) {
+		long long m = json_integer_value(json_array_get(row, 0)), u = json_integer_value(json_array_get(row, 1));
+		long long k = (m - first)/TRAFO_HIST_STEP;
+		if (u < 0 || u >= TRAFO_UNITS || k < 0 || k >= TRAFO_HIST_N) continue;
+		rmin[u][k] = json_number_value(json_array_get(row, 2));
+		rmax[u][k] = json_number_value(json_array_get(row, 3));
+		val[u][k] = json_number_value(json_array_get(row, 4));
+		sus[u][k] = json_integer_value(json_array_get(row, 5));
+	}
 	pthread_mutex_lock(&b->trafo_mutex);
-	for (int u = 0; u <= CLUSTER_SLAVES; u++) {
-		json_t *rmin = json_array(), *rmax = json_array(), *val = json_array(), *sus = json_array();
-		int any = 0;
-		if (u && !b->trafo_slave_topic[u - 1]) continue;
-		for (long long m = first; m <= last; m += TRAFO_HIST_STEP) {
-			int k = (m/TRAFO_HIST_STEP)%TRAFO_HIST_N;
-			if (trafo_hist.t[u][k] != m) {
-				json_array_append_new(rmin, json_null());
-				json_array_append_new(rmax, json_null());
-				json_array_append_new(val, json_null());
-				json_array_append_new(sus, json_integer(0));
-				continue;
-			}
-			any = 1;
-			json_array_append_new(rmin, json_real(round(10*trafo_hist.rmin[u][k])/10));
-			json_array_append_new(rmax, json_real(round(10*trafo_hist.rmax[u][k])/10));
-			json_array_append_new(val, json_real(round(10*trafo_hist.value[u][k])/10));
-			json_array_append_new(sus, json_integer(trafo_hist.suspect[u][k]));
-		}
-		if (!any && u) {
-			json_decref(rmin); json_decref(rmax); json_decref(val); json_decref(sus);
-			continue;
-		}
-		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o}",
-					"name", u ? (u == 1 ? "slave 1" : "slave 2") : "master",
-					"raw_min", rmin, "raw_max", rmax, "value", val, "suspect", sus));
+	for (int u = 0; u < TRAFO_UNITS; u++) for (long long m = first; m <= last; m += TRAFO_HIST_STEP) {
+		int k = (m/TRAFO_HIST_STEP)%TRAFO_HIST_N, i = (m - first)/TRAFO_HIST_STEP;
+		if (trafo_hist.t[u][k] != m) continue;
+		rmin[u][i] = trafo_hist.rmin[u][k];
+		rmax[u][i] = trafo_hist.rmax[u][k];
+		val[u][i] = trafo_hist.value[u][k];
+		sus[u][i] = trafo_hist.suspect[u][k];
+	}
+	// the jumps: the database's, then those in memory after its last one
+	if (jump_ok) json_array_foreach(dbjump, x, row) {
+		double t = json_number_value(json_array_get(row, 0));
+		long long u = json_integer_value(json_array_get(row, 1));
+		if (u < 0 || u >= TRAFO_UNITS) continue;
+		if (t > db_last_jump) db_last_jump = t;
+		json_array_append_new(jumps, json_pack("{s: f, s: s, s: f, s: f}", "t", round(t),
+					"unit", trafo_unit_name(u),
+					"from", round(10*json_number_value(json_array_get(row, 2)))/10,
+					"to", round(10*json_number_value(json_array_get(row, 3)))/10));
 	}
 	for (int n = 0; n < trafo_hist.jn; n++) {
 		int k = (trafo_hist.jnext - trafo_hist.jn + n + TRAFO_JUMPS_MAX)%TRAFO_JUMPS_MAX;
-		if (trafo_hist.jumps[k].t < first) continue;
+		if (trafo_hist.jumps[k].t < first || (jump_ok && trafo_hist.jumps[k].t <= db_last_jump + 1e-3))
+			continue;
 		json_array_append_new(jumps, json_pack("{s: f, s: s, s: f, s: f}",
 					"t", round(trafo_hist.jumps[k].t),
-					"unit", trafo_hist.jumps[k].unit ? (trafo_hist.jumps[k].unit == 1 ? "slave 1" :
-						"slave 2") : "master",
+					"unit", trafo_unit_name(trafo_hist.jumps[k].unit),
 					"from", round(10*trafo_hist.jumps[k].from)/10,
 					"to", round(10*trafo_hist.jumps[k].to)/10));
 	}
-	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: o, s: o}", "inverter", b->name,
-			"now", (json_int_t)now, "from", (json_int_t)first, "step", TRAFO_HIST_STEP,
-			"since", (json_int_t)trafo_hist.since, "units", units, "jumps", jumps);
 	pthread_mutex_unlock(&b->trafo_mutex);
+	json_decref(dbmin);
+	json_decref(dbjump);
+
+	for (int u = 0; u < TRAFO_UNITS; u++) {
+		json_t *jmin = json_array(), *jmax = json_array(), *jval = json_array(), *jsus = json_array();
+		int any = 0;
+		if (u && !b->trafo_slave_topic[u - 1]) continue;
+		for (int i = 0; i < TRAFO_HIST_N; i++) {
+			if (isnan(val[u][i])) {
+				json_array_append_new(jmin, json_null());
+				json_array_append_new(jmax, json_null());
+				json_array_append_new(jval, json_null());
+				json_array_append_new(jsus, json_integer(0));
+				continue;
+			}
+			if (!since || first + i*TRAFO_HIST_STEP < since) since = first + i*TRAFO_HIST_STEP;
+			any = 1;
+			json_array_append_new(jmin, json_real(round(10*rmin[u][i])/10));
+			json_array_append_new(jmax, json_real(round(10*rmax[u][i])/10));
+			json_array_append_new(jval, json_real(round(10*val[u][i])/10));
+			json_array_append_new(jsus, json_integer(sus[u][i]));
+		}
+		if (!any && u) {
+			json_decref(jmin); json_decref(jmax); json_decref(jval); json_decref(jsus);
+			continue;
+		}
+		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o}",
+					"name", trafo_unit_name(u),
+					"raw_min", jmin, "raw_max", jmax, "value", jval, "suspect", jsus));
+	}
+	pthread_mutex_unlock(&mutex);
+	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: b, s: o, s: o}", "inverter", b->name,
+			"now", (json_int_t)now, "from", (json_int_t)first, "step", TRAFO_HIST_STEP,
+			"since", (json_int_t)since, "stored", min_ok && jump_ok, "units", units, "jumps", jumps);
 	return j;
 }
 
@@ -10145,6 +10336,7 @@ static void trafo_check(data_t *d, inverter_t *i) {
 			trafo_publish(d, i->trafo_slave_topic[k], &sf, sraw, ref, sstop);
 		}
 	}
+	if (i == d->battery) trafo_hist_store(d, i);
 }
 
 /* any of the units stopped on a false reading (the master or a slave);

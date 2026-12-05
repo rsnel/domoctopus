@@ -1441,7 +1441,7 @@ function renderTrafo() {
 	for (const u of units) for (let i = 0; i < n; i++)
 		for (const v of u.suspect[i] ? [u.value[i]] : [u.raw_min[i], u.raw_max[i], u.value[i]])
 			if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-	if (!isFinite(lo)) { box.innerHTML = '<p class="muted">no readings yet (kept in memory since domoctopus started)</p>'; return; }
+	if (!isFinite(lo)) { box.innerHTML = '<p class="muted">no readings yet</p>'; return; }
 	const span = hi - lo, ys = span > 80 ? 20 : span > 30 ? 10 : 5;
 	lo = Math.floor((lo - 2)/ys)*ys; hi = Math.ceil((hi + 2)/ys)*ys;
 	const W = Math.max(box.clientWidth - 28, 320), H = 150, ml = 44, mr = 12, mt = 8, mb = 22;
@@ -1494,8 +1494,10 @@ function renderTrafo() {
 			'<div class="chart" data-u="' + ui + '"><svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" ' +
 			'aria-label="transformer temperature of the ' + esc(u.name) + ', the last day">' + g + '</svg><div class="tip"></div></div>';
 	});
-	html += '<p class="muted" style="font-size:12px">kept in memory: the last day' +
-		(T.since > T.from ? ', since domoctopus started (' + esc(dayTime(T.since)) + ')' : "") +
+	html += '<p class="muted" style="font-size:12px">' + (T.stored ? 'the last day, from the database' :
+		pill("only in memory", "warn") + ' the database has no transformer_minute or transformer_jump (transformer.sql), ' +
+		'the history starts when domoctopus starts') +
+		(T.since > T.from ? '; the first reading ' + esc(dayTime(T.since)) : "") +
 		'; a jump: more than 3 K between readings less than a minute apart</p>';
 	box.innerHTML = html;
 	for (const c of box.querySelectorAll(".chart")) {
