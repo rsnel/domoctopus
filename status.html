@@ -100,6 +100,8 @@ details .kv { margin-top: 6px; }
 .err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
 a.ext { color: var(--accent); }
 /* price chart: categorical slots 1 and 2, validated for both modes */
+#trafo_c { --inv: #7048e8; }
+@media (prefers-color-scheme: dark) { #trafo_c { --inv: #9775fa; } }
 #prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; --soc: #d9a400;
 	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; }
 @media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230;
@@ -140,6 +142,7 @@ a.ext { color: var(--accent); }
 .legend .sw.grad { width: 22px; height: 6px; }
 .chart .raw { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linecap: square; }
 .chart .plaus { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.chart .invl { fill: none; stroke: var(--inv); stroke-width: 2; stroke-linejoin: round; }
 .chart .susp { fill: var(--warn-bg); }
 .chart .jump { stroke: var(--bad); stroke-width: 1.5; }
 .chart .jumpdot { fill: var(--bad); stroke: var(--card); stroke-width: 2; }
@@ -158,7 +161,7 @@ a.ext { color: var(--accent); }
 	<nav>
 		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
-		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">transformers</a><a href="#solar">solar control</a><a href="status.json">json</a>
+		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">temperatures</a><a href="#solar">solar control</a><a href="status.json">json</a>
 	</nav>
 </header>
 <main>
@@ -190,7 +193,7 @@ a.ext { color: var(--accent); }
 	<div class="card tablecard" id="mangrid_c" style="margin-top:12px"></div>
 	<h2 id="cluster">Battery inverter cluster (CAN bus)</h2>
 	<div class="grid" id="cluster_g" style="grid-template-columns: 1fr;"></div>
-	<h2 id="transformer">Transformer temperatures</h2>
+	<h2 id="transformer">Transformer and inverter temperatures</h2>
 	<div class="card" id="trafo_c"><p class="muted">loading…</p></div>
 	<h2 id="solar">Solar and battery control</h2>
 	<div class="grid" id="solar_g"></div>
@@ -1452,8 +1455,8 @@ function renderTrafo() {
 	// false 128 degrees would flatten the rest; what is outside is drawn
 	// at the edge, a jump there gets its value
 	for (const u of units) for (let i = 0; i < n; i++)
-		for (const v of u.suspect[i] ? [u.value[i]] : [u.raw_min[i], u.raw_max[i], u.value[i]])
-			if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+		for (const v of (u.suspect[i] ? [u.value[i]] : [u.raw_min[i], u.raw_max[i], u.value[i]]).concat([(u.inverter || [])[i]]))
+			if (v !== null && v !== undefined) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
 	if (!isFinite(lo)) { box.innerHTML = '<p class="muted">no readings yet</p>'; return; }
 	const span = hi - lo, ys = span > 80 ? 20 : span > 30 ? 10 : 5;
 	lo = Math.floor((lo - 2)/ys)*ys; hi = Math.ceil((hi + 2)/ys)*ys;
@@ -1461,8 +1464,9 @@ function renderTrafo() {
 	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
 	const y = v => mt + (hi - Math.max(lo, Math.min(hi, v)))/(hi - lo)*(H - mt - mb);
 	const sw = c => '<span class="sw" style="background:' + c + '"></span>';
-	let html = '<div class="legend"><span>' + sw("var(--accent)") + 'plausible (what domoctopus uses)</span>' +
-		'<span>' + sw("var(--muted)") + 'reading, lowest to highest per minute</span>' +
+	let html = '<div class="legend"><span>' + sw("var(--accent)") + 'transformer, plausible (what domoctopus uses)</span>' +
+		'<span>' + sw("var(--muted)") + 'transformer reading, lowest to highest per minute</span>' +
+		'<span>' + sw("var(--inv)") + 'inverter (heat sink)</span>' +
 		'<span><svg width="12" height="12" style="vertical-align:middle;margin-right:6px"><circle cx="6" cy="6" r="4" ' +
 		'fill="var(--bad)"/></svg>jump (reading before → after)</span>' +
 		'<span><span class="sw" style="background:var(--warn-bg);height:10px"></span>reading not plausible</span></div>';
@@ -1485,15 +1489,18 @@ function renderTrafo() {
 			g += '<text x="' + x(t).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="11" fill="var(--muted)">' +
 				(new Date(t*1000).getHours() === 0 ? esc(dayName(t)) : hhmm(t)) + '</text>';
 		// the readings: a stroke per minute from lowest to highest
-		let raw = "", pl = "", pen = false;
+		let raw = "", pl = "", il = "", pen = false, ipen = false, ilast = null;
+		const iv = u.inverter || [];
 		for (let i = 0; i < n; i++) {
 			const xm = x(t0 + i*st + st/2).toFixed(1);
 			if (u.raw_min[i] !== null) raw += "M" + xm + "," + y(u.raw_max[i]).toFixed(1) + "V" + y(u.raw_min[i]).toFixed(1);
+			if (iv[i] === null || iv[i] === undefined) ipen = false;
+			else { il += (ipen ? "L" : "M") + xm + "," + y(iv[i]).toFixed(1); ipen = true; ilast = i; }
 			if (u.value[i] === null) { pen = false; continue; }
 			pl += (pen ? "L" : "M") + xm + "," + y(u.value[i]).toFixed(1);
 			pen = true;
 		}
-		g += '<path class="raw" d="' + raw + '"/><path class="plaus" d="' + pl + '"/>';
+		g += '<path class="raw" d="' + raw + '"/><path class="invl" d="' + il + '"/><path class="plaus" d="' + pl + '"/>';
 		for (const j of jumps)
 			g += '<line class="jump" x1="' + x(j.t).toFixed(1) + '" x2="' + x(j.t).toFixed(1) + '" y1="' + y(j.from).toFixed(1) +
 				'" y2="' + y(j.to).toFixed(1) + '"/><circle class="jumpdot" cx="' + x(j.t).toFixed(1) + '" cy="' + y(j.to).toFixed(1) + '" r="4"/>' +
@@ -1502,10 +1509,11 @@ function renderTrafo() {
 		g += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
 			'<rect class="hit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/>';
 		html += '<h4 style="margin:14px 0 2px">' + esc(u.name) + ' <span class="muted" style="font-weight:normal;font-size:13px">' +
-			(last !== null ? num(u.value[last], "°C", 1) + ', reading ' + num(u.raw_max[last], "°C", 1) + ' · ' : "") +
+			(last !== null ? 'transformer ' + num(u.value[last], "°C", 1) + ', reading ' + num(u.raw_max[last], "°C", 1) + ' · ' : "") +
+			(ilast !== null ? 'inverter ' + num(iv[ilast], "°C", 1) + ' · ' : "") +
 			jumps.length + ' jump' + (jumps.length === 1 ? "" : "s") + ' in the last day</span></h4>' +
 			'<div class="chart" data-u="' + ui + '"><svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" ' +
-			'aria-label="transformer temperature of the ' + esc(u.name) + ', the last day">' + g + '</svg><div class="tip"></div></div>';
+			'aria-label="transformer and inverter temperature of the ' + esc(u.name) + ', the last day">' + g + '</svg><div class="tip"></div></div>';
 	});
 	html += '<p class="muted" style="font-size:12px">' + (T.stored ? 'the last day, from the database' :
 		pill("only in memory", "warn") + ' the database has no transformer_minute or transformer_jump (transformer.sql), ' +
@@ -1527,6 +1535,7 @@ function renderTrafo() {
 				'<br>' + sw("var(--muted)") + 'reading ' + (u.raw_min[i] === u.raw_max[i] ? num(u.raw_min[i], "°C", 1) :
 					num(u.raw_min[i], "", 1) + "–" + num(u.raw_max[i], "°C", 1)) +
 				(u.suspect[i] ? '<br><span class="muted">not plausible</span>' : "")) +
+				(u.inverter && u.inverter[i] !== null ? '<br>' + sw("var(--inv)") + 'inverter ' + num(u.inverter[i], "°C", 1) : "") +
 				js.map(j => '<br>' + sw("var(--bad)") + 'jump ' + hhmmss(j.t) + ': ' + num(j.from, "", 1) + ' → ' + num(j.to, "°C", 1)).join("");
 			tip.style.display = "block";
 			const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;

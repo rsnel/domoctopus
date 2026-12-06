@@ -976,11 +976,14 @@ suspect slave is left out.
 
 The status page charts the last day per unit (transformer.json): the
 plausible value, the lowest and highest reading per minute, the minutes
-the reading was suspect and every jump (before and after). Every
-finished minute and every jump goes into the database (transformer.sql:
-transformer_minute, transformer_jump; a few MB a year), so the charts
-survive a restart; without the tables the history is kept in memory
-from the start of domoctopus (a warning in the log, a pill on the page).
+the reading was suspect and every jump (before and after), and the
+temperature of the inverter (the heat sink: of the master over the SMA
+protocol, of the slaves on the CAN bus, 0x191/0x192). Every finished
+minute and every jump goes into the database (transformer.sql:
+transformer_minute, transformer_jump; a few MB a year; a table of before
+gets the column tm_inv with the ALTER in it), so the charts survive a
+restart; without the tables the history is kept in memory from the
+start of domoctopus (a warning in the log, a pill on the page).
 
 The energy meter and P1
 -----------------------
