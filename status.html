@@ -296,6 +296,23 @@ function flatten(o, prefix, out) {
 // markup for kv(), not escaped
 function H(html) { return { html: html }; }
 
+// the battery inverters in energy saving: they draw a little from the
+// AC side while the battery slowly discharges, so a negative AC power
+// is not charging then
+function energySaving() {
+	return (S.clusters || []).some(c => c.state && c.state.energy_saving);
+}
+
+// a battery power (+: discharging) in words: "charging at 3330 W";
+// ac: the AC side, where energy saving draws power without charging
+function batFlow(w, ac) {
+	if (w === null || w === undefined) return '<span class="muted">–</span>';
+	const p = num(Math.abs(w), "W", 0);
+	if (Math.round(w) === 0) return p;
+	if (w > 0) return "discharging at " + p;
+	return ac && energySaving() ? "energy saving, using " + p : "charging at " + p;
+}
+
 function value(v) {
 	if (v && typeof v === "object" && "html" in v) return v.html;
 	if (v === true) return pill("true", "on");
@@ -621,7 +638,7 @@ function renderCluster() {
 		else {
 			const phaseCls = s.phase === "on the grid" ? "on" : s.phase === "inverters off" ? "" : "warn";
 			const power = "power" in s ? num(s.power, "W", 0) : '<span class="muted">–</span>';
-			const dir = !("power" in s) ? "" : s.power > 0 ? "AC, discharging" : s.power < 0 ? "AC, charging" : "AC";
+			const dir = !("power" in s) ? "" : "AC, " + batFlow(s.power, true);
 			body = '<div class="tiles">' +
 				tile("Power reference", power, s.power_valid ? dir : pill(s.energy_saving ?
 					"energy saving: last value" : "not on the grid: last value", "warn")) +
@@ -658,7 +675,7 @@ function renderMangrid() {
 			(m.meter_age === null ? " " + pill("no meter data", "bad") : m.meter_age > 5 ? " " + pill("meter " + ago(m.meter_age), "warn") : "") +
 			(m.grid_source === "p1" ? " " + pill("from P1 (energy meter gone)", "warn") : "")),
 		tile("Solar", num(m.solar, "W", 0), "all solar inverters"),
-		tile("Battery", num(m.battery, "W", 0), dir(m.battery, "discharging", "charging")),
+		tile("Battery", num(m.battery, "W", 0), m.battery ? batFlow(m.battery, true) : ""),
 		tile("Loads", num(m.loads, "W", 0), "grid + solar + battery" + (m.age === null ? "" : " · " + ago(m.age))),
 	].join("");
 	const fuseLoad = f => !f || f.load === null ? '<span class="muted">–</span>' :
@@ -714,8 +731,8 @@ function renderSolar() {
 			kv([["inverter", bc.inverter]].concat(bc.mode === "Automatic" ?
 				[["the plan writes", bc.effective === "nothing" ? H(pill("no fresh plan, nothing", "bad")) :
 					H(esc(bc.effective) + (bc.effective_setpoint === null ? "" :
-						", " + num(bc.effective_setpoint, "W", 0) + " (+ discharging, − charging)"))]] :
-				[["AC setpoint", bc.setpoint === null ? "–" : H(num(bc.setpoint, "W", 0) + " (+ discharging, − charging)")]]).concat([
+						", " + batFlow(bc.effective_setpoint) + " AC"))]] :
+				[["AC setpoint", bc.setpoint === null ? "–" : H(batFlow(bc.setpoint) + " AC")]]).concat([
 				["written", bc.written_ago < 0 ? "never" : duration(bc.written_ago) + " ago (again every " + bc.keepalive + " s)"]])) +
 			(bc.mode === "Not controlled" || bc.mode === "unknown" ? '<p class="muted" style="font-size:12px">' +
 				'domoctopus writes nothing to the battery inverter; choose a mode in Home Assistant</p>' : "") +
@@ -738,7 +755,7 @@ function renderSolar() {
 			const rows = [["command", H((bp.command_valid ? esc(bp.command) : pill(bp.command, "bad") + " (treated as IDLE)") +
 					' <span class="muted">' + src + '</span>')],
 				["plan", H(esc(bp.plan) + (bp.plan === "Idle" ? "" : (bp.plan === "Zero Export" ? ", estimate " : ", ") +
-					num(bp.setpoint, "W", 0) + " AC (+ discharging, − charging)"))],
+					batFlow(bp.setpoint) + " AC"))],
 				["the fuses allow", H(rng)],
 				["state of charge", H((bp.est_soc === null || bp.est_soc === undefined ? pill("no estimate: no discharge", "bad") :
 					num(bp.est_soc, "%", 1) + " (reserve " + num(bp.reserve, "%", 0) + ")" +
@@ -972,7 +989,7 @@ function renderSolar() {
 			html += kv([["state of charge", H(num(soc.soc, "%", 1) + " ± " + num(soc.soc_sd, "%", 1))],
 				["stored", H(num(soc.kwh_left, "kWh", 1) + ", " + num(soc.kwh_to_full, "kWh", 1) + " to full")],
 				["battery", H(num(soc.voltage, "V", 2) + ", " + num(soc.current, "A", 1) + ", " +
-					num(soc.power, "W", 0) + " (+ discharging)")],
+					batFlow(soc.power))],
 				["extractable (worst case)", soc.kwh_extractable === undefined ? "–" :
 					H(num(soc.kwh_extractable, "kWh", 1) + " AC in " + num(soc.extract_hours, "h", 1) +
 					" at full power" + (soc.extract_limit === "voltage" ? " " + pill("voltage limits", "warn") : ""))],
