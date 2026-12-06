@@ -49,7 +49,7 @@ the last trusted (*good*) reading and whether the reading is *suspect*.
 The transformer is one lump of iron and copper with heat capacity C. It
 is heated by its losses and cools to the air around it:
 
-    C dT/dt = a + b S² − g (T − T_amb)
+    C dT/dt = a + b S² − (g + g_f F) (T − T_amb)
 
 | symbol | meaning | unit |
 |---|---|---|
@@ -57,7 +57,9 @@ is heated by its losses and cools to the air around it:
 | S | apparent power through the unit: V × I of its phase | VA |
 | a | loss without load (magnetizing, iron) | W |
 | b | copper loss per VA² (I²R at a roughly fixed voltage) | W/VA² |
-| g | conductance to the air | W/K |
+| g | conductance to the air, blower off | W/K |
+| g_f | what the blower adds at 100 % demand | W/K |
+| F | the blower's demand, 0…1 (section 2.1) | |
 | T_amb | the air around the inverters | °C |
 | C | mass × specific heat | J/K |
 
@@ -69,27 +71,70 @@ current of the si60).
 
 **C**: the whole SI 6.0H weighs 62 kg; the transformer is at least 40 kg
 of it. With iron at 450 J/(kg K) (copper 385) that gives C = 40 × 450 =
-18 kJ/K. C only scales the watts: the model learns C·dT/dt, so a, b and g
+18 kJ/K. C only scales the watts: the model learns C·dT/dt, so a, b, g and g_f
 come out in proportion to C and the temperatures it predicts don't depend
 on it (a test with a 62 kg transformer and the model at 40 kg: at most
-0.01 K off after 2 h on the model alone). Only the watts shown (loss,
-conductance) are affected by a wrong mass. The time constant is C/g.
+0.04 K off after 2 h on the model alone). Only the watts shown (loss,
+conductance) are affected by a wrong mass. The time constant is C/(g + g_f F).
 
 At constant load the transformer settles at
 
-    T∞ = T_amb + (a + b S²) / g
+    T∞ = T_amb + (a + b S²) / (g + g_f F)
 
-and goes there exponentially with time constant τ = C/g. Between two
-moments the model is integrated exactly with the load held constant over
-the step (readings come every few seconds):
+and goes there exponentially with time constant τ = C/(g + g_f F).
+Between two moments the model is integrated exactly with the load and
+the blower held constant over the step (readings come every few seconds):
 
-    T(t + Δt) = T∞ + (T(t) − T∞) · exp(−g Δt / C)
+    T(t + Δt) = T∞ + (T(t) − T∞) · exp(−(g + g_f F) Δt / C)
 
 **Ambient**: a sensor named in the configuration (`"ambient"`, e.g. one
 in the attic near the inverters), used when it reported within 30
 minutes; otherwise 20 °C. A constant ambient goes into a (a − g·ΔT_amb),
 so the model still works without the sensor, only less well when the
 attic's temperature swings.
+
+### 2.1 The blower
+
+Each SI 6.0H-13 has one fan, driven by two curves, one on the
+transformer temperature and one on the heat sink (the "inverter"
+temperature); the fan runs at the higher demand. Per curve:
+
+| | transformer | heat sink |
+|---|---|---|
+| off below (low) | 67 °C | 58 °C |
+| start, 53 % | 70 °C | 60 °C |
+| end of the ramp | 119 °C | 78 °C |
+| latched off above (high) | 123 °C | 85 °C |
+| latch released below | 121 °C | 81 °C |
+
+- Off below *start*; at *start* it runs at 53 %, linearly up to 100 %
+  at *end*, and 100 % up to *high*.
+- Running, it stays at 53 % below *start* until the temperature is below
+  *low*: hysteresis of 3 K (transformer) and 2 K (heat sink).
+- Above *high* it is latched off until below *release*.
+- Temperatures are truncated to 0.01 °C and the slope of the ramp is an
+  integer per mille per 0.01 K, so the ramp ends a little short: the
+  transformer ramp reaches 97 % at 119 °C (slope 9) and the heat sink
+  99 % at 78 °C (slope 26), then jumps to 100 %.
+- The PWM duty to the fan is scaled by the battery voltage
+  (`(4000 + 1100·(15000·demand/V_bat[mV]))/1000` %), which keeps the
+  fan's voltage at about the same value whatever the battery: at 100 %
+  demand 38 % of 48 V ≈ 18 V, 33 % of 54 V ≈ 18 V. So the demand is what
+  sets the airflow, and F = demand/100.
+
+`trafo_fan_step()` is the same state machine; `trafo_fan()` runs both
+curves for a unit after each reading. **The unit acts on its own raw
+reading**, so the model's blower is fed the raw transformer reading,
+not the filtered value: during a contact fault that reads high the real
+blower runs (and the transformer cools faster), during one that reads
+low it doesn't. A dropout (exactly 0) leaves the curve as it was.
+
+The model only sees the readings every few seconds, while the unit runs
+its control at 1 Hz; with the hysteresis that rarely makes a difference.
+
+The heat sink curve starts at 60 °C, the transformer curve only at
+70 °C, so the heat sink will usually be what starts the blower, at high
+power.
 
 ### Learning
 
@@ -98,23 +143,29 @@ between trusted readings:
 
 - A window starts at a trusted reading T₀ and ends at the first trusted
   reading T₁ at least 300 s of load later. Over it the load is
-  integrated: mean S² and mean T_amb; the temperature in the cooling term
-  is (T₀ + T₁)/2.
+  integrated: mean S², and for the cooling terms mean (T − T_amb) and
+  mean F·(T − T_amb), with T the model started again from every trusted
+  reading in the window (the readings come every few seconds, so this is
+  close to the readings themselves).
 - The window is learned from only when it is at most 900 s long and the
   load was known for at least 90 % of it. A gap in the load of more than
   120 s, a suspect reading or an unknown load ends it without learning.
 - One window gives the equation
 
-      C (T₁ − T₀)/len = a + b·mean(S²) − g·(T_mid − mean(T_amb))
+      C (T₁ − T₀)/len = a + b·mean(S²) − g·mean(T − T_amb) − g_f·mean(F (T − T_amb))
 
-  which is one RLS update with regressor (1, mean S², −(T_mid − T_amb)).
+  which is one RLS update with regressor
+  (1, mean S², −mean(T − T_amb), −mean(F (T − T_amb))).
 - Forgetting λ = 0.998 per window (a memory of about 500 windows, two
   days); measurement noise 100 W² (the noise of C dT/dt over a window).
 - Prior: an SI 6.0H loses about 150 W in its transformer at its 4600 VA
   and runs about 45 K above the air there: a = 40 W, b = 5·10⁻⁶ W/VA²,
   g = 3 W/K, with standard deviations of the same size (50 W, 5·10⁻⁶,
-  3 W/K).
-- Bounds: 0 ≤ a ≤ 1000 W, 0 ≤ b ≤ 10⁻⁴, 0.1 ≤ g ≤ 100 W/K. No wind-up:
+  3 W/K); the blower doubles the conductance at 100 %: g_f = 6 ± 6 W/K.
+  g_f is only learned in windows where the blower ran; until then it
+  stays near the prior.
+- Bounds: 0 ≤ a ≤ 1000 W, 0 ≤ b ≤ 10⁻⁴, 0.1 ≤ g ≤ 100 W/K,
+  0 ≤ g_f ≤ 200 W/K. No wind-up:
   the covariance never grows past the prior's when the load doesn't
   excite a parameter for a while (a night without load).
 - The model is *ready* after 12 learned windows (about an hour of
@@ -151,15 +202,17 @@ minutes and are loaded at the first check after a start:
 |---|---|
 | tmo_unit | 0 master, 1 slave 1, 2 slave 2 |
 | tmo_capacity | C when stored (J/K) |
-| tmo_a, tmo_b, tmo_g | the parameters |
-| tmo_p | the covariance, 9 numbers, comma separated |
+| tmo_a, tmo_b, tmo_g, tmo_gf | the parameters |
+| tmo_p | the covariance, 16 numbers, comma separated |
 | tmo_n | windows learned |
 | tmo_stored | when |
 
 When the configured mass or specific heat changed since, a, b and g are
 scaled by C_now/C_stored (and the covariance by its square), so the
 temperatures stay the same. A broken covariance is replaced by the
-prior's. Only models that learned are stored.
+prior's. A row stored before the blower was in the model (9 numbers, no
+tmo_gf) keeps a, b, g and their covariance and takes the prior for g_f.
+Only models that learned are stored.
 
 The model's temperature is kept with the history of the readings
 (`transformer_minute.tm_model`, per minute).
@@ -185,32 +238,39 @@ The model's temperature is kept with the history of the readings
 
 - **Status page**, transformer charts: a dashed line "thermal model"
   next to the reading and the value; the heading says
-  "model: a W + b W/kVA², g W/K, τ min, settles at T∞ °C", or
-  "model learning (n of 12 windows)"; the tooltip has the model's
-  temperature.
+  "blower N %" (or off), and
+  "model: a W + b W/kVA², g W/K + g_f W/K with the blower, τ min,
+  settles at T∞ °C", or "model learning (n of 12 windows)"; the tooltip
+  has the model's temperature.
 - **transformer.json**: per unit `"params"` (ready, windows, capacity,
-  loss_idle, loss_per_kva2, conductance, tau_min, temperature, steady,
-  va) and a `"model"` array in the history.
+  loss_idle, loss_per_kva2, conductance, conductance_fan, tau_min (with
+  the blower now), temperature, steady, va, fan (%)) and a `"model"` array in the history.
 - **MQTT**: the transformer state has a `"model"` object with the same
   fields.
 
 ## 5. Tests
 
-- `test_trafo` (559 checks): a three-day simulation (true a 35 W, b
-  6·10⁻⁶, g 2.5 W/K) learns 35.1 / 6.00·10⁻⁶ / 2.50; a contact fault of
-  35 minutes while the transformer warms from 40.6 to 59.5 °C is followed
-  within 1.5 K and the reading is trusted again when it is right; with the
+- `test_trafo` (562 checks): the blower curves step by step against the
+  unit's code (start, hysteresis, ramp with its rounding, latch,
+  release); a three-day simulation (true a 35 W, b 6·10⁻⁶, g 2.5 W/K,
+  g_f 4 W/K, the simulated unit's blower at 1 Hz on the heat sink, up to
+  54 %) learns 34.5 / 5.98·10⁻⁶ / 2.48 / 3.93; a contact fault of 35
+  minutes reading 55 K high (the simulated blower runs on it) while the
+  transformer warms from 40.4 to 53.0 °C is followed within 1.5 K and the
+  reading is trusted again when it is right; with the
   model off the value is the last good reading; parameters set from
   storage; the model lost after a gap; a 62 kg transformer with the model
   at 40 kg.
 - `test_config`: the keys, their ranges and an unknown ambient sensor.
 - The cluster itest: the VA per phase reaches each unit, the stored
-  model of slave 1 is loaded and scaled to the configured mass, and only
+  model of slave 1 (a row from before the blower) is loaded and scaled to
+  the configured mass, the blower is off at those temperatures, and only
   learned models are stored.
 
 ## 6. Installing
 
     mariadb stroom < transformer.sql
 
-adds the column `tm_model` and the table `transformer_model`. Then
+adds the column `tm_model`, the table `transformer_model` and its column
+`tmo_gf` (safe to run again). Then
 rebuild and restart; optionally add `"ambient"`.

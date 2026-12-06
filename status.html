@@ -1534,8 +1534,10 @@ function renderTrafo() {
 		html += '<h4 style="margin:14px 0 2px">' + esc(u.name) + ' <span class="muted" style="font-weight:normal;font-size:13px">' +
 			(last !== null ? 'transformer ' + num(u.value[last], "°C", 1) + ', reading ' + num(u.raw_max[last], "°C", 1) + ' · ' : "") +
 			(ilast !== null ? 'inverter ' + num(iv[ilast], "°C", 1) + ' · ' : "") +
+			(u.params && u.params.fan !== undefined ? 'blower ' + (u.params.fan ? pill(u.params.fan + " %", "warn") : "off") + ' · ' : "") +
 			(u.params ? (u.params.ready ? 'model: ' + num(u.params.loss_idle, "W", 0) + ' + ' +
-				num(u.params.loss_per_kva2, "W/kVA²", 1) + ', ' + num(u.params.conductance, "W/K", 2) + ', τ ' +
+				num(u.params.loss_per_kva2, "W/kVA²", 1) + ', ' + num(u.params.conductance, "W/K", 2) +
+				(u.params.conductance_fan !== undefined ? ' + ' + num(u.params.conductance_fan, "W/K", 2) + ' with the blower' : "") + ', τ ' +
 				num(u.params.tau_min, "min", 0) + (u.params.steady !== null ? ', settles at ' + num(u.params.steady, "°C", 0) : "") +
 				' · ' : 'model learning (' + u.params.windows + ' of 12 windows) · ') : "") +
 			jumps.length + ' jump' + (jumps.length === 1 ? "" : "s") + ' in the last day</span></h4>' +

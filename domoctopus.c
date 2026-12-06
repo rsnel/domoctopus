@@ -9918,14 +9918,15 @@ int print_smajson(bufout_t *b, inverter_t *i) {
 static json_t *trafo_model_json(const trafo_t *f) {
 	const trafo_heat_t *h = &f->heat;
 
-	return json_pack("{s: b, s: I, s: f, s: f, s: f, s: f, s: f, s: o, s: o, s: f}",
+	return json_pack("{s: b, s: I, s: f, s: f, s: f, s: f, s: f, s: f, s: o, s: o, s: f, s: f}",
 			"ready", trafo_heat_ready(f), "windows", (json_int_t)h->n,
 			"capacity", round(h->C), "loss_idle", round(10*h->th[0])/10,
 			"loss_per_kva2", round(1e7*h->th[1])/10, "conductance", round(100*h->th[2])/100,
-			"tau_min", round(h->C/h->th[2]/60),
+			"conductance_fan", round(100*h->th[3])/100,
+			"tau_min", round(h->C/(h->th[2] + h->th[3]*h->fan)/60),
 			"temperature", isfinite(h->T) && trafo_heat_ready(f) ? json_real(round(10*h->T)/10) : json_null(),
 			"steady", isfinite(trafo_heat_steady(f)) ? json_real(round(10*trafo_heat_steady(f))/10) : json_null(),
-			"va", round(h->va));
+			"va", round(h->va), "fan", round(100*h->fan));
 }
 
 static void trafo_publish(data_t *d, const char *topic, const trafo_t *f, double raw, double ref,
@@ -10309,7 +10310,7 @@ static double trafo_ambient(data_t *d) {
  * transformer_model), so a restart doesn't learn from the prior again */
 typedef struct trafo_model_row_s {
 	long long unit, n;
-	double cap, a, b, g;
+	double cap, a, b, g, gf;
 	char p[512];
 	unsigned long p_len;
 	inverter_t *i;
@@ -10319,28 +10320,30 @@ typedef struct trafo_model_row_s {
 static void trafo_model_row(void *priv) {
 	trafo_model_row_t *r = priv;
 	trafo_t *f;
-	double P[9], scale;
+	double P[16], scale;
 	char *s, *e;
 	int k = 0;
 
 	if (r->unit < 0 || r->unit > CLUSTER_SLAVES || !(r->cap > 0)) return;
 	f = r->unit ? &r->i->trafo_slave[r->unit - 1] : &r->i->trafo;
 	r->p[r->p_len < sizeof(r->p) ? r->p_len : sizeof(r->p) - 1] = '\0';
-	for (s = r->p; k < 9; s = *e == ',' ? e + 1 : e) {
+	for (s = r->p; k < 16; s = *e == ',' ? e + 1 : e) {
 		P[k] = strtod(s, &e);
 		if (e == s) break;
 		k++;
 	}
 	// another mass in the configuration: the same temperatures, other watts
 	scale = f->heat.C/r->cap;
-	for (int x = 0; x < 9 && k == 9; x++) P[x] *= scale*scale;
-	trafo_heat_set(f, scale*r->a, scale*r->b, scale*r->g, k == 9 ? P : NULL, r->n);
+	for (int x = 0; x < k; x++) P[x] *= scale*scale;
+	// 9 numbers: stored before the blower was in the model (gf < 0)
+	trafo_heat_set(f, scale*r->a, scale*r->b, scale*r->g, r->gf >= 0 ? scale*r->gf : NAN,
+			k == 16 || k == 9 ? P : NULL, k, r->n);
 	r->got++;
 }
 
 static void trafo_model_load(data_t *d, inverter_t *i) {
 	static trafo_model_row_t r;
-	MYSQL_BIND res[7] = {
+	MYSQL_BIND res[8] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.unit },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.cap },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.a },
@@ -10349,13 +10352,14 @@ static void trafo_model_load(data_t *d, inverter_t *i) {
 		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.p, .buffer_length = sizeof(r.p) - 1,
 			.length = &r.p_len },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.n },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.gf },
 	};
 
 	memset(&r, 0, sizeof(r));
 	r.i = i;
 	pthread_mutex_lock(&i->trafo_mutex);
-	if (do_mysql_query_rows(d, res, "SELECT tmo_unit, tmo_capacity, tmo_a, tmo_b, tmo_g, tmo_p, tmo_n "
-				"FROM transformer_model", NULL, trafo_model_row, &r))
+	if (do_mysql_query_rows(d, res, "SELECT tmo_unit, tmo_capacity, tmo_a, tmo_b, tmo_g, tmo_p, tmo_n, "
+				"COALESCE(tmo_gf, -1) FROM transformer_model", NULL, trafo_model_row, &r))
 		WARNING("transformer: no table transformer_model (transformer.sql): the thermal model "
 				"learns again from the start after every restart");
 	pthread_mutex_unlock(&i->trafo_mutex);
@@ -10376,10 +10380,10 @@ static void trafo_model_save(data_t *d, inverter_t *i) {
 		long long unit = u, n = h[u].n;
 		size_t l = 0;
 		if (!h[u].n || (u && !i->trafo_slave_topic[u - 1])) continue;
-		for (int x = 0; x < 9; x++)
-			l += snprintf(p + l, sizeof(p) - l, "%s%.6g", x ? "," : "", h[u].P[x/3][x%3]);
+		for (int x = 0; x < 16; x++)
+			l += snprintf(p + l, sizeof(p) - l, "%s%.6g", x ? "," : "", h[u].P[x/4][x%4]);
 		plen = strlen(p);
-		MYSQL_BIND b[8] = {
+		MYSQL_BIND b[9] = {
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &unit },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].C },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].th[0] },
@@ -10388,9 +10392,11 @@ static void trafo_model_save(data_t *d, inverter_t *i) {
 			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = p, .buffer_length = plen, .length = &plen },
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &n },
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &stored },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].th[3] },
 		};
 		if (do_mysql_query(d, NULL, "REPLACE INTO transformer_model ( tmo_unit, tmo_capacity, tmo_a, "
-					"tmo_b, tmo_g, tmo_p, tmo_n, tmo_stored ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ? )", b) < 0)
+					"tmo_b, tmo_g, tmo_p, tmo_n, tmo_stored, tmo_gf ) VALUES ( ?, ?, ?, ?, ?, ?, "
+					"?, ?, ? )", b) < 0)
 			return;	/* the load said so already */
 	}
 }
@@ -10429,6 +10435,7 @@ static void trafo_check(data_t *d, inverter_t *i) {
 		double prev = i->trafo.raw;
 		long pj = i->trafo.jumps;
 		r = trafo_update(&i->trafo, now, raw, slaves);
+		trafo_fan(&i->trafo, raw, inv);	/* the unit's own reading */
 		if (i == d->battery) trafo_hist_add(0, wall_d(), raw, prev, pj, &i->trafo, inv);
 	}
 	// a suspect high reading with the cluster doing nothing: the Sunny
@@ -10485,6 +10492,7 @@ static void trafo_check(data_t *d, inverter_t *i) {
 			double prev = i->trafo_slave[k].raw;
 			long pj = i->trafo_slave[k].jumps;
 			sr = trafo_update(&i->trafo_slave[k], now, sraw, ref);
+			trafo_fan(&i->trafo_slave[k], sraw, i->slave_inv[k]);
 			if (i == d->battery) trafo_hist_add(1 + k, wall_d(), sraw, prev, pj, &i->trafo_slave[k],
 					i->slave_inv[k]);
 		}

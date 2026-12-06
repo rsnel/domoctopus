@@ -165,13 +165,48 @@ static void test_params(void) {
 }
 
 /* a transformer of 40 kg (C 18000 J/K): 35 W without load, 6e-6 W/VA^2,
- * 2.5 W/K to air of 22 degrees; the true temperature in steps of 1 s */
-static double sim_T, sim_amb = 22;
+ * 2.5 W/K to air of 22 degrees and 4 W/K more with the blower at 100 %;
+ * the true temperature and the unit's fan control in steps of 1 s; the
+ * heat sink 7 K per kVA above the air */
+static double sim_T, sim_amb = 22, sim_gf = 4, sim_fanmax, sim_false;	/* the unit's reading - sim_T */
 static const double sim_a = 35, sim_b = 6e-6, sim_g = 2.5;
 static double sim_C = 40*450;
+static trafo_fan_t sim_ftr, sim_fhs;
+static double sim_hs(double va) { return sim_amb + 0.007*va; }
 static void sim(double va, double dt) {
-	for (double k = 0; k < dt; k += 1)
-		sim_T += (sim_a + sim_b*va*va - sim_g*(sim_T - sim_amb))/sim_C;
+	for (double k = 0; k < dt; k += 1) {
+		int a = trafo_fan_step(&sim_ftr, sim_T + sim_false, &trafo_fan_transformer);
+		int b = trafo_fan_step(&sim_fhs, sim_hs(va), &trafo_fan_heatsink);
+		double fan = (a > b ? a : b)/100.0;
+		if (fan > sim_fanmax) sim_fanmax = fan;
+		sim_T += (sim_a + sim_b*va*va - (sim_g + sim_gf*fan)*(sim_T - sim_amb))/sim_C;
+	}
+}
+
+/* the curves of the unit (si60h13_fan.c) */
+static void test_fan(void) {
+	trafo_fan_t c = { 0, 0 };
+	const trafo_fan_curve_t *k = &trafo_fan_transformer;
+	static const struct { double t; int want; } steps[] = {
+		{ 60, 0 }, { 69.99, 0 }, { 70, 53 }, { 68, 53 }, { 66.99, 0 }, { 68, 0 },
+		{ 80, 62 }, { 94.5, 75 }, { 119, 97 }, { 119.01, 100 }, { 122, 100 },
+		{ 123.01, 0 }, { 121.5, 0 }, { 120, 100 }, { 100, 80 }, { 50, 0 },
+	};
+	int ok = 1;
+
+	for (unsigned n = 0; n < sizeof(steps)/sizeof(steps[0]); n++) {
+		int got = trafo_fan_step(&c, steps[n].t, k);
+		if (got != steps[n].want) {
+			printf("transformer curve at %.2f: %d %%, want %d %%\n", steps[n].t, got, steps[n].want);
+			ok = 0;
+		}
+	}
+	CHECK(ok, "the transformer curve: start, hysteresis, ramp, latch, release");
+	trafo_t f;
+	trafo_init(&f, NULL);
+	CHECK(trafo_fan(&f, 60, 59) == 0 && trafo_fan(&f, 60, 60) == 53 && trafo_fan(&f, 60, 58.5) == 53 &&
+			trafo_fan(&f, 80, 58.5) == 62 && f.heat.fan == 0.62 && trafo_fan(&f, 0, 70) == 79 &&
+			trafo_fan(&f, NAN, 57) == 62, "the fan: the higher demand, a dropout keeps a curve");
 }
 
 /* the load of a day: idle, charging, a short peak, discharging */
@@ -195,14 +230,18 @@ static void test_heat(void) {
 		va = sim_load(t);
 		trafo_load(&f, t, va, sim_amb);
 		trafo_update(&f, t, round(10*sim_T)/10, NAN);
+		trafo_fan(&f, round(10*sim_T)/10, sim_hs(va));
 		sim(va, 7);
 	}
-	printf("learned in %ld windows: a %.1f W, b %.2e W/VA2, g %.2f W/K (true %g, %g, %g)\n", f.heat.n,
-			f.heat.th[0], f.heat.th[1], f.heat.th[2], sim_a, sim_b, sim_g);
+	printf("learned in %ld windows: a %.1f W, b %.2e W/VA2, g %.2f W/K, gf %.2f W/K (true %g, %g, %g, %g; "
+			"the blower ran up to %.0f %%)\n", f.heat.n, f.heat.th[0], f.heat.th[1], f.heat.th[2],
+			f.heat.th[3], sim_a, sim_b, sim_g, sim_gf, 100*sim_fanmax);
 	CHECK(trafo_heat_ready(&f) && f.heat.n > 600, "learned: %ld windows", f.heat.n);
 	CHECK(fabs(f.heat.th[0] - sim_a) < 0.15*sim_a && fabs(f.heat.th[1] - sim_b) < 0.15*sim_b &&
-			fabs(f.heat.th[2] - sim_g) < 0.15*sim_g, "a, b and g within 15%%");
+			fabs(f.heat.th[2] - sim_g) < 0.15*sim_g && fabs(f.heat.th[3] - sim_gf) < 0.15*sim_gf,
+			"a, b, g and gf within 15%%");
 	trafo_load(&f, t, 4000, sim_amb);
+	trafo_fan(&f, 60, 50);	/* the blower off */
 	double want = sim_amb + (sim_a + sim_b*16e6)/sim_g;
 	CHECK(fabs(trafo_heat_steady(&f) - want) < 3, "steady at 4000 VA: %.1f (true %.1f)", trafo_heat_steady(&f), want);
 	// the contact goes bad while it warms at 5000 VA: the value follows
@@ -210,7 +249,9 @@ static void test_heat(void) {
 	double start = sim_T, t0 = t;
 	for (; t < t0 + 3000; t += 7) {
 		trafo_load(&f, t, 5000, sim_amb);
-		trafo_update(&f, t, sim_T + (t - t0 < 2100 ? 55 : 0), NAN);
+		sim_false = t - t0 < 2100 ? 55 : 0;	/* the blower runs on it too */
+		trafo_update(&f, t, sim_T + sim_false, NAN);
+		trafo_fan(&f, sim_T + sim_false, sim_hs(5000));
 		if (f.suspect && t - t0 < 2100 && fabs(f.value - sim_T) > 1.5) follow = 0;
 		if (back < 0 && !f.suspect && t > t0) back = t - t0;
 		sim(5000, 7);
@@ -234,10 +275,15 @@ static void test_heat(void) {
 	trafo_update(&g, 600, 121, NAN);
 	CHECK(g.suspect && g.value == 60, "model off: the last good reading (%.1f)", g.value);
 	// stored parameters
-	double P[9] = { 1, 0, 0, 0, 2, 0, 0, 0, 3 };
-	trafo_heat_set(&g, 30, 4e-6, 2, P, 99);
-	CHECK(g.heat.th[1] == 4e-6 && g.heat.P[2][2] == 3 && g.heat.n == 99, "set from storage");
-	trafo_heat_set(&g, 30, 4e-6, 2, NULL, 0);
+	double P[16] = { 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4 };
+	trafo_heat_set(&g, 30, 4e-6, 2, 5, P, 16, 99);
+	CHECK(g.heat.th[1] == 4e-6 && g.heat.th[3] == 5 && g.heat.P[2][2] == 3 && g.heat.P[3][3] == 4 &&
+			g.heat.n == 99, "set from storage");
+	double P9[9] = { 1, 0, 0, 0, 2, 0, 0, 0, 3 };
+	trafo_heat_set(&g, 30, 4e-6, 2, NAN, P9, 9, 99);
+	CHECK(g.heat.th[3] == TRAFO_PRIOR_GF && g.heat.P[2][2] == 3 && g.heat.P[3][3] == 36 && g.heat.P[2][3] == 0,
+			"stored before the blower: its prior");
+	trafo_heat_set(&g, 30, 4e-6, 2, 5, NULL, 0, 0);
 	CHECK(g.heat.P[0][0] == 2500 && g.heat.P[0][1] == 0, "set without covariance: the prior's");
 	// a long gap without load: the model is lost until a trusted reading
 	trafo_load(&f, t + TRAFO_HEAT_LOST + 1, 0, sim_amb);
@@ -257,26 +303,32 @@ static void test_heat_mass(void) {
 		va = sim_load(t);
 		trafo_load(&f, t, va, sim_amb);
 		trafo_update(&f, t, round(10*sim_T)/10, NAN);
+		trafo_fan(&f, round(10*sim_T)/10, sim_hs(va));
 		sim(va, 7);
 	}
 	double r = 40.0/62;
-	CHECK(fabs(f.heat.th[0] - r*sim_a) < 0.15*r*sim_a && fabs(f.heat.th[2] - r*sim_g) < 0.15*r*sim_g,
-			"62 kg: a %.1f, g %.2f (%.1f, %.2f expected)", f.heat.th[0], f.heat.th[2], r*sim_a, r*sim_g);
+	CHECK(fabs(f.heat.th[0] - r*sim_a) < 0.15*r*sim_a && fabs(f.heat.th[2] - r*sim_g) < 0.15*r*sim_g &&
+			fabs(f.heat.th[3] - r*sim_gf) < 0.2*r*sim_gf, "62 kg: a %.1f, g %.2f, gf %.2f (%.1f, %.2f, %.2f expected)",
+			f.heat.th[0], f.heat.th[2], f.heat.th[3], r*sim_a, r*sim_g, r*sim_gf);
 	// two hours on the model alone (a contact stuck high), varying load
 	double t0 = t;
 	for (; t < t0 + 7200; t += 7) {
 		va = sim_load(t);
 		trafo_load(&f, t, va, sim_amb);
+		sim_false = 50;
 		trafo_update(&f, t, sim_T + 50, NAN);
+		trafo_fan(&f, sim_T + 50, sim_hs(va));
 		if (f.suspect && fabs(f.value - sim_T) > worst) worst = fabs(f.value - sim_T);
 		sim(va, 7);
 	}
 	printf("62 kg, two hours on the model: at most %.2f K off\n", worst);
 	CHECK(worst < 1.5, "the model alone for 2 hours: at most %.2f K off", worst);
 	sim_C = 40*450;
+	sim_false = 0;
 }
 
 int main(void) {
+	test_fan();
 	test_heat();
 	test_heat_mass();
 	test_params();

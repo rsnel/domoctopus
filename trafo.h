@@ -53,10 +53,11 @@
 /* The thermal model (TRANSFORMER_TEMPERATURE_NORMALIZATION.md): one heat
  * capacity C (mass x specific heat) that the losses warm and the air
  * cools,
- *	C dT/dt = a + b S^2 - g (T - T_amb)
+ *	C dT/dt = a + b S^2 - (g + gf F) (T - T_amb)
  * with S the apparent power through the unit (VA), a the loss without
- * load (W), b S^2 the loss of the current (W) and g the conductance to
- * the air (W/K). a, b and g are learned (recursive least squares) from
+ * load (W), b S^2 the loss of the current (W), g the conductance to
+ * the air (W/K) and gf what the blower adds at full demand (F 0..1, from
+ * the unit's own fan control, see below). a, b, g and gf are learned (recursive least squares) from
  * windows of TRAFO_HEAT_WIN s between trusted readings. While a reading
  * is suspect and no other transformer gives an estimate, the value is
  * the model, carried on from the last trusted reading with the load since
@@ -77,6 +78,29 @@
 #define TRAFO_PRIOR_A	40.0	/* W */
 #define TRAFO_PRIOR_B	5.0e-6	/* W/VA^2 */
 #define TRAFO_PRIOR_G	3.0	/* W/K */
+#define TRAFO_PRIOR_GF	6.0	/* W/K more with the blower at 100 % */
+
+/* The blower of an SI 6.0H-13: one fan, two curves (the transformer and
+ * the heat sink), the fan runs at the higher demand. Per curve, in
+ * degrees C: off below lo; 53 % from start, linearly to 100 % at end;
+ * 100 % up to hi; above hi latched off until below release. Running, it
+ * stays at 53 % below start until it is below lo. The temperatures in
+ * steps of 0.01 degrees C, as the unit does. The unit acts on its own
+ * (raw) readings, so the fan follows a false transformer reading too. */
+typedef struct trafo_fan_curve_s {
+	int lo, start, end, release, hi;	/* 0.01 degrees C */
+	int base, full;				/* % */
+} trafo_fan_curve_t;
+
+extern const trafo_fan_curve_t trafo_fan_transformer, trafo_fan_heatsink;
+
+typedef struct trafo_fan_s {
+	int state;		/* 0 off, 1 base, 2 ramp, 3 full, 4 latched */
+	int level;		/* % */
+} trafo_fan_t;
+
+/* one step of a curve with temperature t (degrees C), returns the demand (%) */
+int trafo_fan_step(trafo_fan_t *c, double t, const trafo_fan_curve_t *k);
 
 /* the jump detector and when a reading is plausible again (the
  * configuration: "transformer"); the defaults are the macros above */
@@ -96,14 +120,18 @@ typedef struct trafo_param_s {
 
 typedef struct trafo_heat_s {
 	double C;			/* J/K */
-	double th[3];			/* a (W), b (W/VA^2), g (W/K) */
-	double P[3][3];			/* their covariance */
+	double th[4];			/* a (W), b (W/VA^2), g (W/K), gf (W/K
+					 * more with the blower at 100 %) */
+	double P[4][4];			/* their covariance */
 	long n;				/* windows learned */
 	double T, t;			/* the modelled temperature (NAN: none), when */
 	double va, amb;			/* the load and the air since t */
+	double fan;			/* the blower since t, 0..1 */
+	trafo_fan_t fan_tr, fan_hs;	/* its curves: transformer, heat sink */
 	int ok;				/* a window is open */
 	double w_t0, w_T0;		/* it started at a trusted reading */
 	double w_s2, w_amb, w_dt;	/* integrals of S^2 and the air, its length */
+	double w_dT, w_fdT;		/* integrals of T - T_amb, and times the blower */
 } trafo_heat_t;
 
 extern const trafo_param_t trafo_defaults;
@@ -137,6 +165,12 @@ int trafo_update(trafo_t *f, double t, double raw, double slaves);
  * to t with the load of before */
 void trafo_load(trafo_t *f, double t, double va, double amb);
 
+/* after the readings at t: the blower from the unit's own (raw)
+ * transformer reading and its heat sink temperature (NAN: not known, that
+ * curve stays as it was); returns the demand (%); from t on the model
+ * cools with it */
+int trafo_fan(trafo_t *f, double transformer, double heatsink);
+
 /* the model is learned enough to be used */
 int trafo_heat_ready(const trafo_t *f);
 
@@ -144,9 +178,10 @@ int trafo_heat_ready(const trafo_t *f);
  * the air now; NAN: not ready */
 double trafo_heat_steady(const trafo_t *f);
 
-/* the learned parameters from storage (n windows; P the 9 numbers of the
- * covariance, NULL: the prior's) */
-void trafo_heat_set(trafo_t *f, double a, double b, double g, const double *P, long n);
+/* the learned parameters from storage (n windows; P the np numbers of the
+ * covariance: 16, or 9 without the blower (gf NAN: the prior's), NULL:
+ * the prior's) */
+void trafo_heat_set(trafo_t *f, double a, double b, double g, double gf, const double *P, int np, long n);
 
 /* the reading is bumpy at t: suspect now, or a jump less than hold s ago
  * (the Sunny Island acts on the raw reading: a jump to a false high value

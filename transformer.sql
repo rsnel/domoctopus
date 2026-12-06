@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS transformer_jump (
 );
 
 -- the learned thermal model per transformer (TRANSFORMER_TEMPERATURE_
--- NORMALIZATION.md): C dT/dt = a + b S^2 - g (T - T_amb); stored every
+-- NORMALIZATION.md): C dT/dt = a + b S^2 - (g + gf F) (T - T_amb), F the
+-- blower (0..1); stored every
 -- half hour, read at the start
 CREATE TABLE IF NOT EXISTS transformer_model (
 	tmo_unit TINYINT NOT NULL PRIMARY KEY,	-- 0 the master, 1 and 2 the slaves
@@ -34,7 +35,9 @@ CREATE TABLE IF NOT EXISTS transformer_model (
 	tmo_a DOUBLE NOT NULL,			-- W, the loss without load
 	tmo_b DOUBLE NOT NULL,			-- W/VA^2, the loss of the current
 	tmo_g DOUBLE NOT NULL,			-- W/K, to the air
-	tmo_p VARCHAR(512) NOT NULL,		-- the covariance, 9 numbers
+	tmo_gf DOUBLE NULL,			-- W/K more with the blower at 100 %
+	tmo_p VARCHAR(512) NOT NULL,		-- the covariance, 16 numbers (9 before the blower)
 	tmo_n BIGINT NOT NULL,			-- windows learned
 	tmo_stored BIGINT NOT NULL		-- unix time
 );
+ALTER TABLE transformer_model ADD COLUMN IF NOT EXISTS tmo_gf DOUBLE NULL AFTER tmo_g;

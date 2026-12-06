@@ -30,17 +30,75 @@ const trafo_param_t trafo_defaults = {
 
 /* the spread of the prior: what the learning may move, and where the
  * covariance is capped (no wind-up while the load doesn't vary) */
-static const double heat_p0[3] = { 50.0*50.0, 5e-6*5e-6, 3.0*3.0 };
-static const double heat_lo[3] = { 0, 0, 0.1 }, heat_hi[3] = { 1000, 1e-4, 100 };
+static const double heat_p0[4] = { 50.0*50.0, 5e-6*5e-6, 3.0*3.0, 6.0*6.0 };
+static const double heat_lo[4] = { 0, 0, 0.1, 0 }, heat_hi[4] = { 1000, 1e-4, 100, 200 };
 
-void trafo_heat_set(trafo_t *f, double a, double b, double g, const double *P, long n) {
+/* the blower of an SI 6.0H-13 (TRANSFORMER_TEMPERATURE_NORMALIZATION.md) */
+const trafo_fan_curve_t trafo_fan_transformer = { 6700, 7000, 11900, 12100, 12300, 53, 100 };
+const trafo_fan_curve_t trafo_fan_heatsink = { 5800, 6000, 7800, 8100, 8500, 53, 100 };
+
+int trafo_fan_step(trafo_fan_t *c, double temp, const trafo_fan_curve_t *k) {
+	int t = (int)(temp*100), slope;	/* truncated, as the unit does */
+
+	if (t < k->lo) {		/* off */
+		c->state = 0;
+		return c->level = 0;
+	}
+	if (t > k->hi) {		/* over temperature: latched off */
+		c->state = 4;
+		return c->level = 0;
+	}
+	if (c->state == 4) {		/* until it is below release */
+		if (t >= k->release) return c->level = 0;
+		if (t > k->end) {
+			c->state = 3;
+			return c->level = k->full;
+		}
+		if (t <= k->start) {
+			c->state = 1;
+			return c->level = k->base;
+		}
+	} else if (t < k->start) {	/* running: stays at base */
+		if (c->state) {
+			c->state = 1;
+			return c->level = k->base;
+		}
+		return c->level = 0;
+	} else if (t > k->end) {
+		c->state = 3;
+		return c->level = k->full;
+	}
+	// the ramp, with the slope an integer (the ends round as the unit's)
+	slope = 1000*(k->full - k->base)/(k->end - k->start);
+	c->state = 2;
+	return c->level = k->base + (t - k->start)*slope/1000;
+}
+
+int trafo_fan(trafo_t *f, double transformer, double heatsink) {
 	trafo_heat_t *h = &f->heat;
+	int a, b;
+
+	// a dropout (exactly 0) or nonsense is no step of the curve
+	if (transformer != 0 && transformer > -40 && transformer < 250)
+		trafo_fan_step(&h->fan_tr, transformer, &trafo_fan_transformer);
+	if (heatsink != 0 && heatsink > -40 && heatsink < 250)
+		trafo_fan_step(&h->fan_hs, heatsink, &trafo_fan_heatsink);
+	a = h->fan_tr.level;
+	b = h->fan_hs.level;
+	h->fan = (a > b ? a : b)/100.0;
+	return a > b ? a : b;
+}
+
+void trafo_heat_set(trafo_t *f, double a, double b, double g, double gf, const double *P, int np, long n) {
+	trafo_heat_t *h = &f->heat;
+	int m = np == 16 ? 4 : 3;
 
 	h->th[0] = a;
 	h->th[1] = b;
 	h->th[2] = g;
-	for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)
-		h->P[i][j] = P ? P[3*i + j] : i == j ? heat_p0[i] : 0;
+	h->th[3] = isfinite(gf) ? gf : TRAFO_PRIOR_GF;
+	for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++)
+		h->P[i][j] = P && (np == 9 || np == 16) && i < m && j < m ? P[m*i + j] : i == j ? heat_p0[i] : 0;
 	h->n = n;
 }
 
@@ -51,7 +109,7 @@ void trafo_init(trafo_t *f, const trafo_param_t *p) {
 	f->heat.C = f->p.mass*f->p.cp;
 	f->heat.T = f->heat.t = NAN;
 	f->heat.amb = TRAFO_AMBIENT;
-	trafo_heat_set(f, TRAFO_PRIOR_A, TRAFO_PRIOR_B, TRAFO_PRIOR_G, NULL, 0);
+	trafo_heat_set(f, TRAFO_PRIOR_A, TRAFO_PRIOR_B, TRAFO_PRIOR_G, TRAFO_PRIOR_GF, NULL, 0, 0);
 }
 
 int trafo_heat_ready(const trafo_t *f) {
@@ -62,7 +120,7 @@ double trafo_heat_steady(const trafo_t *f) {
 	const trafo_heat_t *h = &f->heat;
 
 	if (f->heat.n < TRAFO_HEAT_MIN) return NAN;
-	return h->amb + (h->th[0] + h->th[1]*h->va*h->va)/h->th[2];
+	return h->amb + (h->th[0] + h->th[1]*h->va*h->va)/(h->th[2] + h->th[3]*h->fan);
 }
 
 /* carry the model on to t with the load since h->t */
@@ -82,13 +140,20 @@ static void heat_carry(trafo_heat_t *h, double t) {
 		return;
 	}
 	if (dt > TRAFO_HEAT_GAP) h->ok = 0;
+	if (h->ok) {	/* the start of the step, the end below: trapezoid */
+		h->w_dT += (h->T - h->amb)*dt/2;
+		h->w_fdT += h->fan*(h->T - h->amb)*dt/2;
+	}
 	if (!isnan(h->T)) {
-		double inf = h->amb + (h->th[0] + h->th[1]*h->va*h->va)/h->th[2];
-		h->T = inf + (h->T - inf)*exp(-h->th[2]*dt/h->C);
+		double g = h->th[2] + h->th[3]*h->fan;
+		double inf = h->amb + (h->th[0] + h->th[1]*h->va*h->va)/g;
+		h->T = inf + (h->T - inf)*exp(-g*dt/h->C);
 	}
 	if (h->ok) {
 		h->w_s2 += h->va*h->va*dt;
 		h->w_amb += h->amb*dt;
+		h->w_dT += (h->T - h->amb)*dt/2;
+		h->w_fdT += h->fan*(h->T - h->amb)*dt/2;
 		h->w_dt += dt;
 	}
 	h->t = t;
@@ -104,27 +169,27 @@ void trafo_load(trafo_t *f, double t, double va, double amb) {
 }
 
 /* one window: C dT/dt = x . th, recursive least squares with forgetting */
-static void heat_rls(trafo_heat_t *h, const double x[3], double y) {
-	double Px[3], s = TRAFO_HEAT_NOISE, e = y, k[3];
+static void heat_rls(trafo_heat_t *h, const double x[4], double y) {
+	double Px[4], s = TRAFO_HEAT_NOISE, e = y, k[4];
 
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		Px[i] = 0;
-		for (int j = 0; j < 3; j++) Px[i] += h->P[i][j]*x[j];
+		for (int j = 0; j < 4; j++) Px[i] += h->P[i][j]*x[j];
 		s += x[i]*Px[i];
 		e -= x[i]*h->th[i];
 	}
-	for (int i = 0; i < 3; i++) k[i] = Px[i]/s;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) k[i] = Px[i]/s;
+	for (int i = 0; i < 4; i++) {
 		h->th[i] += k[i]*e;
 		if (h->th[i] < heat_lo[i]) h->th[i] = heat_lo[i];
 		if (h->th[i] > heat_hi[i]) h->th[i] = heat_hi[i];
 	}
-	for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)
+	for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++)
 		h->P[i][j] = (h->P[i][j] - k[i]*Px[j])/TRAFO_HEAT_LAMBDA;
 	// no wind-up: never more spread than the prior
-	for (int i = 0; i < 3; i++) if (h->P[i][i] > heat_p0[i]) {
+	for (int i = 0; i < 4; i++) if (h->P[i][i] > heat_p0[i]) {
 		double c = sqrt(heat_p0[i]/h->P[i][i]);
-		for (int j = 0; j < 3; j++) {
+		for (int j = 0; j < 4; j++) {
 			h->P[i][j] *= c;
 			h->P[j][i] *= c;
 		}
@@ -139,7 +204,9 @@ static void heat_trusted(trafo_heat_t *h, double t, double raw) {
 	if (h->ok && h->w_dt >= TRAFO_HEAT_WIN) {
 		double len = t - h->w_t0;
 		if (len <= TRAFO_HEAT_MAXWIN && h->w_dt >= 0.9*len) {
-			double x[3] = { 1, h->w_s2/h->w_dt, -((raw + h->w_T0)/2 - h->w_amb/h->w_dt) };
+			// the cooling from the model within the window (it starts
+			// again at every trusted reading)
+			double x[4] = { 1, h->w_s2/h->w_dt, -h->w_dT/h->w_dt, -h->w_fdT/h->w_dt };
 			heat_rls(h, x, h->C*(raw - h->w_T0)/len);
 			h->n++;
 		}
@@ -149,7 +216,7 @@ static void heat_trusted(trafo_heat_t *h, double t, double raw) {
 		h->ok = 1;
 		h->w_t0 = t;
 		h->w_T0 = raw;
-		h->w_s2 = h->w_amb = h->w_dt = 0;
+		h->w_s2 = h->w_amb = h->w_dt = h->w_dT = h->w_fdT = 0;
 	}
 	h->T = raw;
 }
