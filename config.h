@@ -416,7 +416,8 @@ typedef struct config_s {
 	unsigned dayplan_modes;		/* allowed commands, 1 << bp_command_t */
 	int dayplan_days;		/* look back at most this many days for the net load */
 	int dayplan_extend;		/* h of predicted prices after the known ones (NED), 0: none */
-	struct sky_map_s *dayplan_sky;	/* the map of our panels (solar_map), NULL: none */
+	struct sky_map_s *dayplan_sky;	/* the model of our panels (solar_model), NULL: none */
+	json_t *dayplan_sky_json;	/* ... as in the file */
 	double dayplan_lat, dayplan_lon;	/* degrees, for the position of the sun */
 	int dayplan_sky_learn;		/* refine the map on clear quarters (solar_learn) */
 	int dayplan_fit_days;		/* days of prices and NED data to fit on */

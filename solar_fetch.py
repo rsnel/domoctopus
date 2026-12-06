@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # solar_fetch.py - the forecast of the sun (radiation) and the temperature
-# at home, for the forecast of our solar yield (day_planner.solar_map)
+# at home, for the forecast of our solar yield (day_planner.solar_model)
 #
 # Copyright (C) 2026  Rik Snel
 #

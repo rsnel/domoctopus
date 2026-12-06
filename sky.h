@@ -28,56 +28,87 @@
 void sky_sun(double t, double lat, double lon, double *az, double *el);
 
 #define SKY_DEVICES	8
-#define SKY_AZ		72	/* cells of 5 degrees */
-#define SKY_EL		20
+#define SKY_STEP	2.5	/* degrees of azimuth per bin of the skyline */
+#define SKY_BINS	144
+#define SKY_OBSTACLES	4
+#define SKY_OBS		16	/* the clear quarters kept per bin (learning) */
+#define SKY_H_MAX	45	/* degrees, the highest skyline */
 
-/* the map of tools/solar_sky.py --map: per inverter its maximum and per
- * cell of the sky (azimuth in steps of az_step, elevation between
- * edges) b and d of P = min(pmax, b DNI + d DHI) (W, W/m2) */
+/* the fixed parts of the model (also in tools/solar_sky.py) */
+#define SKY_IAM_B0	0.05	/* ASHRAE incidence angle modifier */
+#define SKY_DIFF_IAM	0.95	/* ... of the diffuse light */
+#define SKY_ALBEDO	0.2	/* the ground */
+#define SKY_NOCT_K	(25.0/800)	/* K per W/m2 of the panels above the air */
+#define SKY_TAU_H	0.03	/* of the beam below the skyline */
+#define SKY_MID		0.3	/* learning: less of the beam through is behind it */
+#define SKY_PRIOR_COST	1.5	/* moving the skyline more than 2 degrees from the
+				 * year fit costs this: 2 clear quarters must say so */
+
+/* the model of tools/solar_sky.py --model (version 2), per inverter: the
+ * panels (k W per W/m2 on them at 25 degrees C, tilt, azimuth, the part
+ * of the diffuse light that reaches them, the temperature coefficient),
+ * the inverter (loss = pn (l0 + l1 p + l2 p^2), p = AC/pn; clipping at
+ * pmax) and the shade: below the skyline (per bin of SKY_STEP degrees)
+ * only SKY_TAU_H of the beam gets through, an obstacle (a chimney) lets
+ * tau through below el between azimuth a1 and a2 */
+typedef struct sky_obstacle_s {
+	double a1, a2, el, tau;
+} sky_obstacle_t;
+
+typedef struct sky_obs_s {
+	float el, s;		/* the sun, the part of the beam that got through */
+	long long t;		/* unix time, 0: none */
+} sky_obs_t;
+
+typedef struct sky_dev_s {
+	char name[32];
+	double pmax, pn, l0, l1, l2;
+	double k, tilt, azimuth, diffuse, gt;
+	float h0[SKY_BINS], h[SKY_BINS];	/* the skyline: of the year fit, now */
+	int nob;
+	sky_obstacle_t ob[SKY_OBSTACLES];
+	/* learning: per bin the last SKY_OBS clear quarters */
+	sky_obs_t obs[SKY_BINS][SKY_OBS];
+	int next[SKY_BINS];
+} sky_dev_t;
+
 typedef struct sky_map_s {
-	int n;			/* inverters */
-	char name[SKY_DEVICES][32];
-	double pmax[SKY_DEVICES];
-	int az_step, nel;
-	double edges[SKY_EL + 1];
-	float b[SKY_DEVICES][SKY_AZ][SKY_EL], d[SKY_DEVICES][SKY_AZ][SKY_EL];
-	/* learning on clear quarters (sky_learn): b0 is b of the year fit,
-	 * the prior; sxx and sxr the sums of DNI^2 and DNI (P - d DHI) of the
-	 * clear quarters, halved every SKY_HALFLIFE; n of them, the last at
-	 * t (unix time, 0: none) */
-	float b0[SKY_DEVICES][SKY_AZ][SKY_EL];
-	double sxx[SKY_DEVICES][SKY_AZ][SKY_EL], sxr[SKY_DEVICES][SKY_AZ][SKY_EL];
-	int nl[SKY_DEVICES][SKY_AZ][SKY_EL];
-	long long tl[SKY_DEVICES][SKY_AZ][SKY_EL];
+	int n;
+	sky_dev_t dev[SKY_DEVICES];
 } sky_map_t;
 
-#define SKY_HALFLIFE	(365*86400.0)	/* s, older clear quarters count less */
-#define SKY_PRIOR	4	/* the year fit weighs as this many clear quarters */
-#define SKY_DNI_REF	500	/* W/m2, ... at this DNI */
-
-/* the map from the json of solar_sky.py; 0, or -1 with a reason in err;
- * a cell is [az, el, b, d], or [az, el, b0, d, sxx, sxr, n, t] with
- * what was learned (from the database) */
+/* the model from the json of solar_sky.py --model; 0, or -1 with a
+ * reason in err */
 int sky_map_load(sky_map_t *m, const json_t *j, char *err, int errlen);
 
-/* the cell of the sky of az, el: 0, or -1 below the lowest edge */
-int sky_cell(const sky_map_t *m, double az, double el, int *a, int *e);
+/* the bin of the skyline of azimuth az */
+int sky_bin(double az);
 
-/* b of a cell from the prior b0 and the learned sums: a ridge toward b0
- * (the sun beam on a clear quarter; d, the diffuse light, stays as fitted) */
-void sky_cell_b(sky_map_t *m, int i, int a, int e);
+/* the AC power (W) of an inverter with the sun at az, el, the radiation
+ * DNI, DHI and GHI (W/m2; GHI NAN: from DNI and DHI) and the air at
+ * t_air (degrees C, NAN: 15); 0 with the sun below the horizon */
+double sky_dev_power(const sky_dev_t *v, double az, double el, double dni, double dhi, double ghi, double t_air);
 
-/* learn from a clear quarter at t: inverter i made p (W, not clipped)
- * with the sun in cell a, e and the radiation dni and dhi (W/m2); the
- * sums of the cell decay with SKY_HALFLIFE, then b is computed again */
-void sky_learn(sky_map_t *m, int i, int a, int e, double dni, double dhi, double p, long long t);
-
-/* the power (W, all inverters) with the sun at az, el and the radiation
- * DNI and DHI (W/m2); 0 with the sun below the horizon */
-double sky_power(const sky_map_t *m, double az, double el, double dni, double dhi);
+/* all inverters */
+double sky_power(const sky_map_t *m, double az, double el, double dni, double dhi, double ghi, double t_air);
 
 /* the energy (kWh) in the quarter that starts at s (the sun in its
  * middle) */
-double sky_quarter(const sky_map_t *m, long long s, double lat, double lon, double dni, double dhi);
+double sky_quarter(const sky_map_t *m, long long s, double lat, double lon, double dni, double dhi,
+		double ghi, double t_air);
+
+/* the part of the beam (on the panels, without the skyline) that got
+ * through when the inverter made p_ac (W): about 1 in the sun, about 0
+ * behind the skyline; the beam on the panels (W/m2) in *beam; NAN: unknown */
+double sky_through(const sky_dev_t *v, double az, double el, double dni, double dhi, double ghi,
+		double t_air, double p_ac, double *beam);
+
+/* learn from a clear quarter at t: the sun at az, el, s of the beam got
+ * through (sky_through); the skyline of its bin is computed again;
+ * returns the bin */
+int sky_learn(sky_dev_t *v, double az, double el, double s, long long t);
+
+/* the skyline of a bin from the year fit and the clear quarters in it */
+void sky_bin_h(sky_dev_t *v, int b);
 
 #endif /* INCLUDE_DOMOCTOPUS_SKY_H */

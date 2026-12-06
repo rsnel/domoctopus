@@ -371,52 +371,89 @@ pays within the quarter: sell < buy x eta^2 (never with saldering, sell =
 buy; from 2027 when the gap is larger than the loss). NODISC stays: the
 plan keeps that energy for later.
 
-Our solar panels in the forecast (day_planner.solar_map): the net load
-of a quarter comes from the same quarter of an earlier day, sun
-included; with a map of our panels and a forecast of the radiation at
+Our solar panels in the forecast (day_planner.solar_model): the net
+load of a quarter comes from the same quarter of an earlier day, sun
+included; with a model of our panels and a forecast of the radiation at
 home the planner takes out the yield of that day (netload_solar_kwh) and
 puts in the forecast, so a sunny day after a grey one gets room in the
-battery (no selling at a low price or curtailing). The map:
-tools/solar_export.sh exports the yield per quarter of the inverters
-(and the prices: quarters with a negative price are left out),
-tools/solar_sky.py --lat --lon export.tar.gz --weather archive.json.gz
---map solar_map.json fits per inverter and part of the sky (5 degrees
-azimuth, elevation 0-2-5-10 and then 5 degrees; the sun at the middle of
-the quarter, NOAA, sky.c) P = min(pmax, b DNI + d DHI) on the measured
-radiation of a year (the archive of Open-Meteo, ERA5, hourly: curl
-"https://archive-api.open-meteo.com/v1/archive?latitude=..&longitude=..
-&start_date=..&end_date=..&hourly=temperature_2m,shortwave_radiation,
-direct_normal_irradiance,diffuse_radiation,cloud_cover&timezone=GMT
-&timeformat=unixtime"); on our year per day R2 0.91 (SB40, southwest)
-and 0.96 (SB15, southeast). solar_fetch.py --lat --lon --sql | mariadb
-stroom (every hour from cron) stores the forecast at home per 15
-minutes (Open-Meteo: KNMI Harmonie / ICON-D2 first) in ned (211 GHI,
-212 DNI, 213 DHI, 214 temperature). In the configuration: "solar_map",
-"latitude", "longitude" in day_planner (the map is checked at startup).
-The status page shows the forecast of our panels per day.
+battery (no selling at a low price or curtailing).
 
-The map lives in the database (dayplan.sql: solar_map_device and
-solar_map_cell, one row per inverter and per cell of the sky): when the
-tables are empty domoctopus fills them from solar_map, after that the
-database has the map (solar_map may then be left out; "latitude" and
-"longitude" stay). It refines the map on clear quarters (solar_learn,
-default true): a quarter in which every minute of the panels was
-measured, the minutes went one way without ups and downs (at most 5% of
-the mean + 20 W, clouds make them jump; the panels together at least 100
-W) and the forecast of solar_fetch.py says clear (DNI at least 150 W/m2,
-the sun beam at least 60% of the light on a level surface: an even grey
-sky is steady too). Per inverter (sb15left is the device "SB15 Left":
-the names without spaces, in lower case) that was not limited by solar
-control, did not clip (97% of pmax) and is not more than a factor 2 from
-the map (shade, snow), b of the cell of the sun is computed again from
-b of the year fit and the clear quarters: a ridge, the fit counts as 4
-clear quarters at DNI 500, the clear quarters count half after a year;
-d (the diffuse light, small on a clear day) stays as fitted. The log
-says it ("solar map: a clear quarter ... b 3.50 -> 3.48"), the status
-page how many quarters it learned from. A new fit of solar_sky.py: empty
-both tables (DELETE FROM solar_map_cell; DELETE FROM solar_map_device)
-and restart, they are filled from the new solar_map (what was learned is
-gone).
+The model (sky.c, tools/solar_sky.py), per inverter:
+- the light on the panels (tilt, azimuth): the sun beam (DNI x cos of
+  the angle of incidence x the ASHRAE incidence modifier, b0 0.05) times
+  the shade, plus the diffuse light (DHI x (1 + cos tilt)/2 x 0.95, the
+  ground 0.2 x GHI x (1 - cos tilt)/2) times a fitted factor;
+- the panels: k W per W/m2 at 25 degrees C (about the kWp), -0.37%/K,
+  the panels 25 K above the air at 800 W/m2;
+- the inverter: loss = pn (l0 + l1 p + l2 p^2), p = AC/pn, from the
+  datasheet (the peak and the European weighted efficiency; SB4.0-1AV-41
+  97.0 and 96.5%, SB1.5-1VL-40 97.2 and 96.1%; --efficiency), clipping at
+  pmax;
+- the shade: a skyline per 2.5 degrees of azimuth (below it 3% of the
+  beam gets through: buildings, trees) and at most one partial obstacle
+  (a chimney: azimuth a1-a2, below an elevation, tau of the beam).
+
+tools/solar_export.sh exports the yield per quarter of the inverters
+(and the prices: quarters with a negative price are left out);
+tools/solar_sky.py --lat --lon export.tar.gz --weather archive.json.gz
+--model solar_model.json [--same-face A,B] [--opposite A,B] [--check]
+fits it on the measured radiation of a year (the archive of Open-Meteo,
+ERA5, hourly: curl "https://archive-api.open-meteo.com/v1/archive?
+latitude=..&longitude=..&start_date=..&end_date=..&hourly=temperature_2m,
+shortwave_radiation,direct_normal_irradiance,diffuse_radiation,
+cloud_cover&timezone=GMT&timeformat=unixtime"; numpy and scipy):
+- tilt and azimuth on clear quarters (cloud cover at most 25%) that are
+  not clipped, from several starts, four times without the quarters in
+  the shade (less than 80% of the beam through); --same-face: inverters
+  with panels on one roof face (the same tilt and azimuth), --opposite:
+  the two sides of a roof (azimuth 180 degrees apart);
+- per clear quarter how much of the beam got through: the skyline by
+  dynamic programming over the bins (a jump costs, one noisy quarter is
+  no tower), the obstacle by a search, twice in turn;
+- k and the diffuse factor for a forecast by least squares on every
+  quarter (the clouds of the hour of the archive and of the quarter
+  differ).
+--check fits on even weeks and checks on odd ones (and back). On our
+year: per day R2 0.89 (SB40) and 0.955 (SB15), the map per cell of the
+sky of before 0.895 and 0.95, but learned from half a year the model
+does much better for the SB15s (0.85-0.91 against 0.57-0.73). The
+skyline of the SB40 shows two buildings (13-16 degrees, a gap between
+them) and a chimney.
+
+solar_fetch.py --lat --lon --sql | mariadb stroom (every hour from cron)
+stores the forecast at home per 15 minutes (Open-Meteo: KNMI Harmonie /
+ICON-D2 first) in ned (211 GHI, 212 DNI, 213 DHI, 214 temperature). In
+the configuration: "solar_model", "latitude", "longitude" in day_planner
+(the model is checked at startup). The status page shows the forecast of
+our panels per day and per inverter kWp, tilt and azimuth.
+
+The model lives in the database (dayplan.sql: solar_model, one row per
+inverter with its part of the file, and solar_skyline_obs, the clear
+quarters it learned from): when solar_model is empty domoctopus fills it
+from the file, after that the database has the model (solar_model may
+then be left out; "latitude" and "longitude" stay). The skyline learns
+on clear quarters (solar_learn, default true): a quarter in which every
+minute of the panels was measured, the minutes went one way without ups
+and downs (at most 5% of the mean + 20 W, clouds make them jump; the
+panels together at least 100 W) and the forecast of solar_fetch.py says
+clear (DNI at least 150 W/m2, the sun beam at least 60% of the light on
+a level surface: an even grey sky is steady too). Per inverter (sb15left
+is the device "SB15 Left": the names without spaces, in lower case) that
+was not limited by solar control, did not clip (97% of pmax) and got at
+least 50 W/m2 of beam on its panels: how much of the beam got through
+(the model backwards, the obstacle divided out). The skyline of the bin
+of the sun is then the elevation that fits its last 16 clear quarters
+best (one with less than 30% through is behind it), where moving it more
+than 2 degrees from the year fit costs as much as two quarters: one odd
+quarter changes nothing, two do (a new building, a felled tree). Clear
+quarters older than 3 years are forgotten. The log says it ("solar
+model: a clear quarter ... 0.98 of the beam", "the skyline of SB40 at
+180.0-182.5 degrees moved from 0.0 to 15.0"), the status page how many
+quarters it learned from and in how many directions the skyline moved.
+A new fit of solar_sky.py: empty both tables (DELETE FROM solar_model;
+DELETE FROM solar_skyline_obs) and restart, they are filled from the new
+file (what was learned is gone). The tables of the map of before
+(solar_map_device, solar_map_cell) may be dropped.
 
 Losses that depend on the power (day_planner.loss): instead of one eta
 the loss per direction at P kW AC is c0 + c1 P + c2 P^2 W (charging: AC

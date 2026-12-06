@@ -1,4 +1,4 @@
-/* sky.c - the position of the sun and the map of our solar panels
+/* sky.c - the position of the sun and the model of our solar panels
  *
  * Copyright (C) 2026  Rik Snel <rik@snel.it>
  *
@@ -63,121 +63,218 @@ void sky_sun(double t, double lat, double lon, double *az, double *el) {
 	}
 }
 
+static int num(const json_t *o, const char *key, double *v) {
+	json_t *x = json_object_get(o, key);
+
+	if (!json_is_number(x)) return -1;
+	*v = json_number_value(x);
+	return 0;
+}
+
 int sky_map_load(sky_map_t *m, const json_t *j, char *err, int errlen) {
-	json_t *edges = json_object_get(j, "elev_edges"), *devs = json_object_get(j, "devices"), *v;
+	json_t *devs = json_object_get(j, "devices"), *v;
 	const char *name;
-	size_t i;
 
 	memset(m, 0, sizeof(*m));
-	m->az_step = json_integer_value(json_object_get(j, "az_step"));
-	if (json_integer_value(json_object_get(j, "version")) != 1 || m->az_step <= 0 ||
-			360%m->az_step || 360/m->az_step > SKY_AZ) {
-		snprintf(err, errlen, "not a map of solar_sky.py version 1 (az_step)");
+	if (json_integer_value(json_object_get(j, "version")) != 2) {
+		snprintf(err, errlen, "not a model of solar_sky.py --model (version 2)");
 		return -1;
-	}
-	if (!json_is_array(edges) || json_array_size(edges) < 2 || json_array_size(edges) > SKY_EL + 1) {
-		snprintf(err, errlen, "elev_edges: 2 to %d edges", SKY_EL + 1);
-		return -1;
-	}
-	m->nel = json_array_size(edges) - 1;
-	json_array_foreach(edges, i, v) {
-		m->edges[i] = json_number_value(v);
-		if (i && !(m->edges[i] > m->edges[i - 1])) {
-			snprintf(err, errlen, "elev_edges must increase");
-			return -1;
-		}
 	}
 	if (!json_is_object(devs) || !json_object_size(devs)) {
 		snprintf(err, errlen, "no devices");
 		return -1;
 	}
 	json_object_foreach(devs, name, v) {
-		json_t *cells = json_object_get(v, "cells"), *cl;
-		size_t k;
+		sky_dev_t *d = &m->dev[m->n];
+		json_t *inv = json_object_get(v, "inverter"), *sky = json_object_get(v, "skyline"),
+		       *obs = json_object_get(v, "obstacles"), *x;
+		double step;
+		size_t i;
 		if (m->n == SKY_DEVICES) {
 			snprintf(err, errlen, "more than %d inverters", SKY_DEVICES);
 			return -1;
 		}
-		snprintf(m->name[m->n], sizeof(m->name[m->n]), "%s", name);
-		m->pmax[m->n] = json_number_value(json_object_get(v, "pmax"));
-		if (!(m->pmax[m->n] > 0) || !json_is_array(cells)) {
-			snprintf(err, errlen, "%s: pmax and cells", name);
+		snprintf(d->name, sizeof(d->name), "%s", name);
+		if (num(v, "pmax", &d->pmax) || num(v, "k", &d->k) || num(v, "tilt", &d->tilt) ||
+				num(v, "azimuth", &d->azimuth) || num(v, "diffuse", &d->diffuse) ||
+				num(v, "gt", &d->gt) || num(v, "skyline_step", &step)) {
+			snprintf(err, errlen, "%s: pmax, k, tilt, azimuth, diffuse, gt and skyline_step", name);
 			return -1;
 		}
-		for (int a = 0; a < SKY_AZ; a++) for (int e = 0; e < SKY_EL; e++)
-			m->b[m->n][a][e] = m->d[m->n][a][e] = NAN;
-		json_array_foreach(cells, k, cl) {
-			int az = json_integer_value(json_array_get(cl, 0)), e = -1;
-			double el = json_number_value(json_array_get(cl, 1));
-			for (int x = 0; x < m->nel; x++) if (m->edges[x] == el) e = x;
-			if ((json_array_size(cl) != 4 && json_array_size(cl) != 8) || az < 0 || az >= 360 || az%m->az_step || e < 0) {
-				snprintf(err, errlen, "%s: a bad cell (%zu)", name, k);
+		if (!(d->pmax > 0) || !(d->k > 0) || !(d->tilt >= 0 && d->tilt <= 90) ||
+				!(d->azimuth >= 0 && d->azimuth < 360) || !(d->diffuse >= 0 && d->diffuse <= 3) ||
+				!(fabs(d->gt) < 0.02)) {
+			snprintf(err, errlen, "%s: a value out of range", name);
+			return -1;
+		}
+		if (!json_is_array(inv) || json_array_size(inv) != 4) {
+			snprintf(err, errlen, "%s: inverter is [pn, l0, l1, l2]", name);
+			return -1;
+		}
+		d->pn = json_number_value(json_array_get(inv, 0));
+		d->l0 = json_number_value(json_array_get(inv, 1));
+		d->l1 = json_number_value(json_array_get(inv, 2));
+		d->l2 = json_number_value(json_array_get(inv, 3));
+		if (!(d->pn > 0) || !(d->l0 >= 0) || !(d->l1 >= 0) || !(d->l2 > 0)) {
+			snprintf(err, errlen, "%s: inverter: pn > 0, l0 and l1 >= 0, l2 > 0", name);
+			return -1;
+		}
+		if (step != SKY_STEP || !json_is_array(sky) || json_array_size(sky) != SKY_BINS) {
+			snprintf(err, errlen, "%s: the skyline: %d bins of %g degrees", name, SKY_BINS, SKY_STEP);
+			return -1;
+		}
+		json_array_foreach(sky, i, x) {
+			double h = json_number_value(x);
+			if (!json_is_number(x) || !(h >= 0 && h <= SKY_H_MAX)) {
+				snprintf(err, errlen, "%s: skyline %zu: 0 to %d degrees", name, i, SKY_H_MAX);
 				return -1;
 			}
-			m->b[m->n][az/m->az_step][e] = m->b0[m->n][az/m->az_step][e] =
-				json_number_value(json_array_get(cl, 2));
-			m->d[m->n][az/m->az_step][e] = json_number_value(json_array_get(cl, 3));
-			if (json_array_size(cl) == 8) {	/* learned (the database) */
-				int a = az/m->az_step;
-				m->sxx[m->n][a][e] = json_number_value(json_array_get(cl, 4));
-				m->sxr[m->n][a][e] = json_number_value(json_array_get(cl, 5));
-				m->nl[m->n][a][e] = json_integer_value(json_array_get(cl, 6));
-				m->tl[m->n][a][e] = json_integer_value(json_array_get(cl, 7));
-				sky_cell_b(m, m->n, a, e);
+			d->h0[i] = d->h[i] = h;
+		}
+		if (obs && (!json_is_array(obs) || json_array_size(obs) > SKY_OBSTACLES)) {
+			snprintf(err, errlen, "%s: at most %d obstacles", name, SKY_OBSTACLES);
+			return -1;
+		}
+		json_array_foreach(obs, i, x) {
+			sky_obstacle_t *o = &d->ob[d->nob++];
+			if (json_array_size(x) != 4) {
+				snprintf(err, errlen, "%s: an obstacle is [a1, a2, el, tau]", name);
+				return -1;
+			}
+			o->a1 = json_number_value(json_array_get(x, 0));
+			o->a2 = json_number_value(json_array_get(x, 1));
+			o->el = json_number_value(json_array_get(x, 2));
+			o->tau = json_number_value(json_array_get(x, 3));
+			if (!(o->a1 < o->a2) || !(o->tau >= 0 && o->tau <= 1)) {
+				snprintf(err, errlen, "%s: obstacle %zu: a1 < a2, tau 0 to 1", name, i);
+				return -1;
 			}
 		}
-		for (int a = 0; a < 360/m->az_step; a++) for (int e = 0; e < m->nel; e++)
-			if (isnan(m->b[m->n][a][e])) {
-				snprintf(err, errlen, "%s: cell %d,%g is missing", name, a*m->az_step, m->edges[e]);
-				return -1;
-			}
 		m->n++;
 	}
 	return 0;
 }
 
-int sky_cell(const sky_map_t *m, double az, double el, int *a, int *e) {
-	if (!(el >= m->edges[0]) || !isfinite(az)) return -1;
-	*e = -1;
-	for (int x = 0; x < m->nel; x++) if (el >= m->edges[x]) *e = x;
-	if (*e < 0 || el >= m->edges[m->nel]) *e = m->nel - 1;
-	*a = ((int)floor(az/m->az_step))%(360/m->az_step);
-	if (*a < 0) *a += 360/m->az_step;
-	return 0;
+int sky_bin(double az) {
+	int b = (int)floor(az/SKY_STEP)%SKY_BINS;
+
+	return b < 0 ? b + SKY_BINS : b;
 }
 
-void sky_cell_b(sky_map_t *m, int i, int a, int e) {
-	double k = SKY_PRIOR*(double)SKY_DNI_REF*SKY_DNI_REF;
-	double b = (k*m->b0[i][a][e] + m->sxr[i][a][e])/(k + m->sxx[i][a][e]);
+/* the AC power of the DC power (W): the loss model inverted */
+static double sky_ac(const sky_dev_t *v, double pdc) {
+	double x = pdc/v->pn, disc;
 
-	m->b[i][a][e] = b > 0 ? b : 0;
+	if (!(x > v->l0)) return 0;
+	disc = (1 + v->l1)*(1 + v->l1) - 4*v->l2*(v->l0 - x);
+	return v->pn*(-(1 + v->l1) + sqrt(fmax(disc, 0)))/(2*v->l2);
 }
 
-void sky_learn(sky_map_t *m, int i, int a, int e, double dni, double dhi, double p, long long t) {
-	if (m->tl[i][a][e] && t > m->tl[i][a][e]) {
-		double f = exp2(-(t - m->tl[i][a][e])/SKY_HALFLIFE);
-		m->sxx[i][a][e] *= f;
-		m->sxr[i][a][e] *= f;
-	}
-	m->sxx[i][a][e] += dni*dni;
-	m->sxr[i][a][e] += dni*(p - m->d[i][a][e]*dhi);
-	m->nl[i][a][e]++;
-	if (t > m->tl[i][a][e]) m->tl[i][a][e] = t;
-	sky_cell_b(m, i, a, e);
+static double sky_dc(const sky_dev_t *v, double pac) {
+	double p = pac/v->pn;
+
+	return p > 0 ? v->pn*(p + v->l0 + v->l1*p + v->l2*p*p) : 0;
 }
 
-double sky_power(const sky_map_t *m, double az, double el, double dni, double dhi) {
-	int a, e;
+/* the beam and the diffuse light (+ the ground) on the panels, W/m2; the
+ * beam without the shade */
+static void sky_poa(const sky_dev_t *v, double az, double el, double dni, double dhi, double ghi,
+		double *beam, double *diff) {
+	double b = RAD(v->tilt), cosi = sin(RAD(el))*cos(b) + cos(RAD(el))*sin(b)*cos(RAD(az - v->azimuth));
+	double iam = cosi > 0.05 ? 1 - SKY_IAM_B0*(1/cosi - 1) : 0;
+
+	if (isnan(ghi)) ghi = dni*fmax(0, sin(RAD(el))) + dhi;
+	*beam = dni*fmax(0, cosi)*fmax(0, fmin(1, iam));
+	*diff = v->diffuse*(dhi*(1 + cos(b))/2*SKY_DIFF_IAM + ghi*SKY_ALBEDO*(1 - cos(b))/2);
+}
+
+/* the shade: the skyline and the obstacles */
+static double sky_shade(const sky_dev_t *v, double az, double el, int skyline) {
+	double s = skyline && el < v->h[sky_bin(az)] ? SKY_TAU_H : 1;
+
+	for (int i = 0; i < v->nob; i++)
+		if (az >= v->ob[i].a1 && az <= v->ob[i].a2 && el <= v->ob[i].el) s *= v->ob[i].tau;
+	return s;
+}
+
+static double sky_dc_of(const sky_dev_t *v, double g, double t_air) {
+	return v->k*g*(1 + v->gt*(t_air + SKY_NOCT_K*g - 25));
+}
+
+double sky_dev_power(const sky_dev_t *v, double az, double el, double dni, double dhi, double ghi, double t_air) {
+	double beam, diff, g;
+
+	if (!(el > 0) || !(dni >= 0) || !(dhi >= 0)) return 0;
+	if (isnan(t_air)) t_air = 15;
+	sky_poa(v, az, el, dni, dhi, ghi, &beam, &diff);
+	g = beam*sky_shade(v, az, el, 1) + diff;
+	return fmin(v->pmax, sky_ac(v, sky_dc_of(v, g, t_air)));
+}
+
+double sky_power(const sky_map_t *m, double az, double el, double dni, double dhi, double ghi, double t_air) {
 	double p = 0;
 
-	if (!(dni >= 0) || !(dhi >= 0) || sky_cell(m, az, el, &a, &e)) return 0;
-	for (int i = 0; i < m->n; i++) p += fmin(m->pmax[i], m->b[i][a][e]*dni + m->d[i][a][e]*dhi);
+	for (int i = 0; i < m->n; i++) p += sky_dev_power(&m->dev[i], az, el, dni, dhi, ghi, t_air);
 	return p;
 }
 
-double sky_quarter(const sky_map_t *m, long long s, double lat, double lon, double dni, double dhi) {
+double sky_quarter(const sky_map_t *m, long long s, double lat, double lon, double dni, double dhi,
+		double ghi, double t_air) {
 	double az, el;
 
 	sky_sun(s + 450, lat, lon, &az, &el);
-	return sky_power(m, az, el, dni, dhi)/4000;
+	return sky_power(m, az, el, dni, dhi, ghi, t_air)/4000;
+}
+
+double sky_through(const sky_dev_t *v, double az, double el, double dni, double dhi, double ghi,
+		double t_air, double p_ac, double *beam) {
+	double diff, pdc, a, b, g, ob;
+
+	*beam = 0;
+	if (!(el > 0) || !(dni >= 0) || !(dhi >= 0) || !(p_ac >= 0)) return NAN;
+	if (isnan(t_air)) t_air = 15;
+	sky_poa(v, az, el, dni, dhi, ghi, beam, &diff);
+	ob = sky_shade(v, az, el, 0);
+	if (!(*beam*ob > 1)) return NAN;
+	// k g (1 + gt (t_air + c g - 25)) = pdc: g
+	pdc = sky_dc(v, p_ac);
+	a = v->k*v->gt*SKY_NOCT_K;
+	b = v->k*(1 + v->gt*(t_air - 25));
+	g = fabs(a) > 1e-12 ? (-b + sqrt(fmax(b*b + 4*a*pdc, 0)))/(2*a) : pdc/b;
+	return (g - diff)/(*beam*ob);
+}
+
+/* how wrong the skyline is for a quarter with s of the beam through: 0
+ * to 1, about SKY_MID the border (half through, a chimney, is not behind
+ * the skyline); as sky_cost() in tools/solar_sky.py */
+static double sky_cost(double s, int blocked) {
+	return blocked ? fmax(0, fmin(1, (s - SKY_TAU_H)/(SKY_MID - SKY_TAU_H))) :
+		fmax(0, fmin(1, (1 - s)/(1 - SKY_MID)));
+}
+
+void sky_bin_h(sky_dev_t *v, int b) {
+	double best = INFINITY, bh = v->h0[b];
+
+	for (int k = 0; k <= 2*SKY_H_MAX; k++) {
+		double h = k/2.0, c = SKY_PRIOR_COST*fmin(1, fabs(h - v->h0[b])/2);
+		for (int i = 0; i < SKY_OBS; i++) if (v->obs[b][i].t)
+			c += sky_cost(v->obs[b][i].s, v->obs[b][i].el < h);
+		// the year fit wins a tie
+		if (c < best - 1e-9 || (fabs(c - best) <= 1e-9 && fabs(h - v->h0[b]) < fabs(bh - v->h0[b]))) {
+			best = c;
+			bh = h;
+		}
+	}
+	v->h[b] = bh;
+}
+
+int sky_learn(sky_dev_t *v, double az, double el, double s, long long t) {
+	int b = sky_bin(az);
+
+	v->obs[b][v->next[b]].el = el;
+	v->obs[b][v->next[b]].s = s;
+	v->obs[b][v->next[b]].t = t;
+	v->next[b] = (v->next[b] + 1)%SKY_OBS;
+	sky_bin_h(v, b);
+	return b;
 }

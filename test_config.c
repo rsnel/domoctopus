@@ -289,12 +289,14 @@ static void test_broken(void) {
 			"day_planner.loss: the coefficients");
 	broken("dayplan power_levels", "\"power_steps\": 20", "\"power_levels\": [ 0.5, 1 ]",
 			"day_planner: power_levels: 1 first");
-	broken("dayplan solar_map without place", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_map\": \"/nonexistent.json\"",
-			"day_planner: the solar map needs latitude and longitude");
+	broken("dayplan solar_model without place", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_model\": \"/nonexistent.json\"",
+			"day_planner: the solar model needs latitude and longitude");
 	broken("dayplan latitude without longitude", "\"power_steps\": 20", "\"power_steps\": 20, \"latitude\": 52.0",
-			"day_planner: the solar map needs latitude and longitude");
-	broken("dayplan solar_map missing", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_map\": \"/nonexistent.json\", "
-			"\"latitude\": 52.0, \"longitude\": 5.0", "day_planner: solar_map /nonexistent.json:");
+			"day_planner: the solar model needs latitude and longitude");
+	broken("dayplan solar_model missing", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_model\": \"/nonexistent.json\", "
+			"\"latitude\": 52.0, \"longitude\": 5.0", "day_planner: solar_model /nonexistent.json:");
+	broken("dayplan solar_map of before", "\"power_steps\": 20", "\"power_steps\": 20, \"solar_map\": \"/x.json\"",
+			"day_planner: solar_map (the map of before) is replaced by solar_model");
 	broken("dayplan fit_season", "\"fit_season\": 30", "\"fit_season\": 200",
 			"day_planner: fit_season must be between 0 (off) and 180 days");
 	broken("dayplan power_steps", "\"power_steps\": 20", "\"power_steps\": 33",
