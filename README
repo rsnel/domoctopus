@@ -638,6 +638,21 @@ v_zonneplan_check puts our own buy price (v_electricity_price: epex plus
 the tables fee, tax, btw) next to Zonneplan's, to check those tables;
 v_zonneplan_check_gas does the same for gas (v_gas_price).
 
+Every price keeps when it was first fetched (zp_first; zp_fetched is
+the last time): run zonneplan_price.sql again (it adds the column to a
+table of before) before the new zonneplan_fetch.py, whose INSERT needs it.
+
+Which source has what, when, and whether they agree: price_report.sql
+(mariadb --force -t stroom < price_report.sql; another period: -e 'SET
+@days = 30; source price_report.sql'). Per source the prices it has and
+the last fetch; per day the quarters of epex and of Zonneplan, when
+Zonneplan first had the day, and the bare price of Zonneplan (incl / (1
++ btw) - tax - fee of our tables, and Zonneplan's own price without tax)
+against epex in ct/kWh (mean, lowest, highest, quarters more than 0.05
+ct apart; the same difference every quarter is a fee, tax or btw that
+differs); per gas day egsi next to energyzero, frank, manual (with when
+each first had it) and the bare price of Zonneplan.
+
 Zonneplan is also a fallback: after the last price of our own (epex,
 egsi) the planner and the status page take Zonneplan's (the views
 v_zonneplan_electricity and v_zonneplan_gas, in millicent like

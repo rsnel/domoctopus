@@ -35,7 +35,7 @@
 # usage:
 #   zonneplan_fetch.py --login you@example.org   once: asks for the e-mailed code
 #   zonneplan_fetch.py                           the prices, readable
-#   zonneplan_fetch.py --sql                     REPLACE statements for the table
+#   zonneplan_fetch.py --sql                     INSERT statements for the table
 #                                                zonneplan_price (zonneplan_price.sql):
 #     zonneplan_fetch.py --sql | mariadb stroom  (e.g. every hour from cron)
 #   zonneplan_fetch.py --selftest
@@ -177,11 +177,14 @@ def prices(kind, token, opener=None):
 	return sorted(out)
 
 def sql(rows, now):
-	"""rows: (kind, start, end, incl, excl)"""
+	"""rows: (kind, start, end, incl, excl); zp_first keeps when a price
+	was first seen (price_report.sql: when the prices of a day came)"""
 	if not rows: return ""
-	return ("REPLACE INTO zonneplan_price (zp_kind, zp_start, zp_end, zp_incl, zp_excl, zp_fetched) VALUES\n" +
-		",\n".join("('%s', %d, %d, %.7f, %s, %d)" % (k, s, e, i, "NULL" if x is None else "%.7f" % x, now)
-			for k, s, e, i, x in rows) + ";")
+	return ("INSERT INTO zonneplan_price (zp_kind, zp_start, zp_end, zp_incl, zp_excl, zp_fetched, zp_first) VALUES\n" +
+		",\n".join("('%s', %d, %d, %.7f, %s, %d, %d)" % (k, s, e, i, "NULL" if x is None else "%.7f" % x, now, now)
+			for k, s, e, i, x in rows) +
+		"\nON DUPLICATE KEY UPDATE zp_end = VALUES(zp_end), zp_incl = VALUES(zp_incl), zp_excl = VALUES(zp_excl),"
+		"\n\tzp_fetched = VALUES(zp_fetched), zp_first = COALESCE(zp_first, VALUES(zp_first));")
 
 def selftest():
 	class Answer(io.BytesIO):
@@ -240,14 +243,15 @@ def selftest():
 		g = prices("gas", "A2", opener)
 		assert r4(g) == [(1796274000, 1796360400, 1.8337612, None)], g
 		s = sql([("electricity",) + r for r in e] + [("gas",) + r for r in g], 7)
-		assert "('electricity', 1796338800, 1796339700, 0.2500000, 0.1480000, 7)" in s, s
-		assert "('gas', 1796274000, 1796360400, 1.8337612, NULL, 7);" in s, s
+		assert "('electricity', 1796338800, 1796339700, 0.2500000, 0.1480000, 7, 7)" in s, s
+		assert "('gas', 1796274000, 1796360400, 1.8337612, NULL, 7, 7)\nON DUPLICATE KEY UPDATE" in s, s
+		assert s.endswith("zp_first = COALESCE(zp_first, VALUES(zp_first));"), s
 	print("selftest OK")
 
 def main():
 	p = argparse.ArgumentParser(description="Zonneplan electricity and gas prices")
 	p.add_argument("--login", metavar="EMAIL", help="log in once (a code is e-mailed)")
-	p.add_argument("--sql", action="store_true", help="REPLACE statements for the table zonneplan_price")
+	p.add_argument("--sql", action="store_true", help="INSERT statements for the table zonneplan_price")
 	p.add_argument("--selftest", action="store_true")
 	a = p.parse_args()
 	if a.selftest:

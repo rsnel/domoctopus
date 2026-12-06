@@ -7,9 +7,12 @@ CREATE TABLE IF NOT EXISTS zonneplan_price (
 	zp_end BIGINT NOT NULL,
 	zp_incl DOUBLE NOT NULL,		-- EUR, all-in
 	zp_excl DOUBLE NULL,			-- EUR, "price_tax_excluded" of Zonneplan
-	zp_fetched BIGINT NOT NULL,
+	zp_fetched BIGINT NOT NULL,		-- the last time it was fetched
+	zp_first BIGINT NULL,			-- the first time (NULL: before this column)
 	PRIMARY KEY (zp_kind, zp_start)
 );
+-- a table of before: run this before the zonneplan_fetch.py that fills zp_first
+ALTER TABLE zonneplan_price ADD COLUMN IF NOT EXISTS zp_first BIGINT NULL AFTER zp_fetched;
 
 -- the prices of Zonneplan as domoctopus uses them when they go further
 -- than our own (the fallback, see zp_query in domoctopus.c), in millicent
