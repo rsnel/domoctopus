@@ -50,6 +50,34 @@
 #define TRAFO_OFFSET_GATE 2.0	/* K, and only from readings this close to it */
 #define TRAFO_STOP	80.0	/* degrees C: a suspect reading above this may stop the cluster */
 
+/* The thermal model (TRANSFORMER_TEMPERATURE_NORMALIZATION.md): one heat
+ * capacity C (mass x specific heat) that the losses warm and the air
+ * cools,
+ *	C dT/dt = a + b S^2 - g (T - T_amb)
+ * with S the apparent power through the unit (VA), a the loss without
+ * load (W), b S^2 the loss of the current (W) and g the conductance to
+ * the air (W/K). a, b and g are learned (recursive least squares) from
+ * windows of TRAFO_HEAT_WIN s between trusted readings. While a reading
+ * is suspect and no other transformer gives an estimate, the value is
+ * the model, carried on from the last trusted reading with the load since
+ * then; it is trusted again within margin + drift per minute of it. */
+#define TRAFO_MASS	40.0	/* kg, at least (the whole inverter is 62 kg) */
+#define TRAFO_CP	450.0	/* J/(kg K): iron 450, copper 385 */
+#define TRAFO_DRIFT	0.2	/* K/min, how fast the model may be off */
+#define TRAFO_HEAT_WIN	300.0	/* s, a window of learning */
+#define TRAFO_HEAT_MAXWIN 900.0	/* s, a longer window is not learned from */
+#define TRAFO_HEAT_GAP	120.0	/* s without a load: the window ends */
+#define TRAFO_HEAT_LOST	1800.0	/* s without a load: the model is lost */
+#define TRAFO_HEAT_MIN	12	/* windows learned before the model is used */
+#define TRAFO_HEAT_LAMBDA 0.998	/* forgetting per window (about 2 days of windows) */
+#define TRAFO_HEAT_NOISE 100.0	/* W^2, the noise of C dT/dt over a window */
+#define TRAFO_AMBIENT	20.0	/* degrees C, the air when no sensor says */
+/* the prior: SI 6.0H, about 150 W in the transformer at its 4600 VA,
+ * 45 K above the air there */
+#define TRAFO_PRIOR_A	40.0	/* W */
+#define TRAFO_PRIOR_B	5.0e-6	/* W/VA^2 */
+#define TRAFO_PRIOR_G	3.0	/* W/K */
+
 /* the jump detector and when a reading is plausible again (the
  * configuration: "transformer"); the defaults are the macros above */
 typedef struct trafo_param_s {
@@ -61,7 +89,22 @@ typedef struct trafo_param_s {
 	double resync;			/* s, without slaves: follow the reading again */
 	double stop;			/* degrees C: a suspect reading above this
 					 * may stop the cluster */
+	double mass, cp;		/* kg, J/(kg K): the heat capacity */
+	double drift;			/* K/min: how fast the model may be off */
+	int model;			/* use the model (learning goes on anyway) */
 } trafo_param_t;
+
+typedef struct trafo_heat_s {
+	double C;			/* J/K */
+	double th[3];			/* a (W), b (W/VA^2), g (W/K) */
+	double P[3][3];			/* their covariance */
+	long n;				/* windows learned */
+	double T, t;			/* the modelled temperature (NAN: none), when */
+	double va, amb;			/* the load and the air since t */
+	int ok;				/* a window is open */
+	double w_t0, w_T0;		/* it started at a trusted reading */
+	double w_s2, w_amb, w_dt;	/* integrals of S^2 and the air, its length */
+} trafo_heat_t;
 
 extern const trafo_param_t trafo_defaults;
 
@@ -78,6 +121,7 @@ typedef struct trafo_s {
 	int offset_n;
 	long jumps;			/* counted jumps */
 	char reason[80];		/* why suspect */
+	trafo_heat_t heat;		/* the thermal model */
 } trafo_t;
 
 void trafo_init(trafo_t *f, const trafo_param_t *p);	/* p NULL: trafo_defaults */
@@ -87,6 +131,22 @@ void trafo_init(trafo_t *f, const trafo_param_t *p);	/* p NULL: trafo_defaults *
  * when the reading became suspect, -1 when it is trusted again, 0
  * otherwise; a reading of exactly 0.0 (a dropout) is ignored */
 int trafo_update(trafo_t *f, double t, double raw, double slaves);
+
+/* the load before a reading: S (VA) through the unit and the air (degrees
+ * C, NAN: TRAFO_AMBIENT) from t (s, monotonic) on; the model is carried on
+ * to t with the load of before */
+void trafo_load(trafo_t *f, double t, double va, double amb);
+
+/* the model is learned enough to be used */
+int trafo_heat_ready(const trafo_t *f);
+
+/* the temperature of the model where it would settle with the load and
+ * the air now; NAN: not ready */
+double trafo_heat_steady(const trafo_t *f);
+
+/* the learned parameters from storage (n windows; P the 9 numbers of the
+ * covariance, NULL: the prior's) */
+void trafo_heat_set(trafo_t *f, double a, double b, double g, const double *P, long n);
 
 /* the reading is bumpy at t: suspect now, or a jump less than hold s ago
  * (the Sunny Island acts on the raw reading: a jump to a false high value

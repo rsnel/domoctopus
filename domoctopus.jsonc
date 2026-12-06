@@ -125,8 +125,14 @@
 	// margin K + rate K/min of the last good reading; without slaves the
 	// reading is followed again after resync s; a suspect reading of at
 	// least stop degrees C with the cluster doing nothing: a false stop
+	// the thermal model (TRANSFORMER_TEMPERATURE_NORMALIZATION.md): the
+	// heat capacity is mass x specific_heat (a transformer of at least 40
+	// kg, mostly iron), drift: how fast the model may be off (K/min);
+	// ambient: a sensor of the air around the inverters (optional, else 20
+	// degrees C); model false: learn, but don't use it
 	"transformer": { "jump": 3, "jump_seconds": 60, "slave_diff": 15, "back": 5,
-		"quiet": 600, "rate": 1, "margin": 3, "resync": 21600, "stop": 80 },
+		"quiet": 600, "rate": 1, "margin": 3, "resync": 21600, "stop": 80,
+		"mass": 40, "specific_heat": 450, "drift": 0.2, "model": true },
 
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
 	// the same tables batstate and batconsts, so the PHP can take over

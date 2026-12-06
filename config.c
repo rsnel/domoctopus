@@ -1116,12 +1116,29 @@ static int parse_transformer(config_t *c, json_t *j) {
 	p->margin = TRAFO_MARGIN;
 	p->resync = TRAFO_RESYNC;
 	p->stop = TRAFO_STOP;
+	p->mass = TRAFO_MASS;
+	p->cp = TRAFO_CP;
+	p->drift = TRAFO_DRIFT;
+	p->model = 1;
+	c->trafo_ambient = NULL;
 	if (!j) return 0;
-	if (unpack(j, "transformer", "{s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F}",
+	const char *ambient = NULL;
+	if (unpack(j, "transformer", "{s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, s?: F, "
+				"s?: F, s?: F, s?: F, s?: b, s?: s}",
 				"jump", &p->jump, "jump_seconds", &p->jump_dt,
 				"slave_diff", &p->slave_diff, "back", &p->back,
 				"quiet", &p->quiet, "rate", &p->rate, "margin", &p->margin,
-				"resync", &p->resync, "stop", &p->stop)) return -1;
+				"resync", &p->resync, "stop", &p->stop, "mass", &p->mass,
+				"specific_heat", &p->cp, "drift", &p->drift, "model", &p->model,
+				"ambient", &ambient)) return -1;
+	if (ambient && !(c->trafo_ambient = find_sensor(c, ambient)))
+		return fail("transformer", "ambient: no sensor %s", ambient);
+	if (!(p->mass >= 1 && p->mass <= 1000))
+		return fail("transformer", "mass must be between 1 and 1000 (kg)");
+	if (!(p->cp >= 100 && p->cp <= 2000))
+		return fail("transformer", "specific_heat must be between 100 and 2000 (J/(kg K))");
+	if (!(p->drift >= 0 && p->drift <= 10))
+		return fail("transformer", "drift must be between 0 and 10 (K/min)");
 	if (!(p->jump > 0 && p->jump <= 50))
 		return fail("transformer", "jump must be above 0 and at most 50 (K)");
 	if (!(p->jump_dt >= 1 && p->jump_dt <= 3600))

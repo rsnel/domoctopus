@@ -9910,17 +9910,33 @@ int print_smajson(bufout_t *b, inverter_t *i) {
  * domoctopus/<name>/transformer when something changes and once a minute */
 #define TRAFO_SLAVES_FRESH	60	/* s: the slaves send every 2.5 s */
 #define TRAFO_STOPPED_W		200	/* W: the cluster does nothing */
+#define TRAFO_AMBIENT_FRESH	1800	/* s, an older ambient sensor doesn't count */
+#define TRAFO_MODEL_SAVE	1800	/* s between storing the thermal models */
 
 /* the state of one transformer filter as published */
+/* the thermal model of a transformer, for MQTT and the status page */
+static json_t *trafo_model_json(const trafo_t *f) {
+	const trafo_heat_t *h = &f->heat;
+
+	return json_pack("{s: b, s: I, s: f, s: f, s: f, s: f, s: f, s: o, s: o, s: f}",
+			"ready", trafo_heat_ready(f), "windows", (json_int_t)h->n,
+			"capacity", round(h->C), "loss_idle", round(10*h->th[0])/10,
+			"loss_per_kva2", round(1e7*h->th[1])/10, "conductance", round(100*h->th[2])/100,
+			"tau_min", round(h->C/h->th[2]/60),
+			"temperature", isfinite(h->T) && trafo_heat_ready(f) ? json_real(round(10*h->T)/10) : json_null(),
+			"steady", isfinite(trafo_heat_steady(f)) ? json_real(round(10*trafo_heat_steady(f))/10) : json_null(),
+			"va", round(h->va));
+}
+
 static void trafo_publish(data_t *d, const char *topic, const trafo_t *f, double raw, double ref,
 		int stop) {
-	json_t *j = json_pack("{s: f, s: f, s: b, s: o, s: I, s: o, s: o, s: b}",
+	json_t *j = json_pack("{s: f, s: f, s: b, s: o, s: I, s: o, s: o, s: b, s: o}",
 			"raw", round(10*raw)/10, "value", round(10*f->value)/10,
 			"suspect", f->suspect, "reason", f->suspect ? json_string(f->reason) : json_null(),
 			"jumps", (json_int_t)f->jumps,
 			"slaves", isnan(ref) ? json_null() : json_real(round(10*ref)/10),
 			"offset", f->offset_n >= TRAFO_OFFSET_N ? json_real(round(10*f->offset)/10) : json_null(),
-			"false_stop", stop);
+			"false_stop", stop, "model", trafo_model_json(f));
 	if (j) mq_publishj(d->m, topic, "o", j);
 }
 
@@ -9938,6 +9954,7 @@ static struct {
 	float rmin[1 + CLUSTER_SLAVES][TRAFO_HIST_N], rmax[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
 	float value[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
 	float inv[1 + CLUSTER_SLAVES][TRAFO_HIST_N];	/* the inverter (heat sink), NAN: none */
+	float model[1 + CLUSTER_SLAVES][TRAFO_HIST_N];	/* the thermal model, NAN: none */
 	char suspect[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
 	struct {
 		double t;	/* unix time */
@@ -9952,7 +9969,7 @@ static struct {
 	struct {
 		long long m;
 		int unit, suspect;
-		float rmin, rmax, value, inv;
+		float rmin, rmax, value, inv, model;
 	} qmin[2*(1 + CLUSTER_SLAVES)];
 	int nqmin;
 	struct {
@@ -9993,6 +10010,7 @@ static void trafo_hist_add(int u, double now, double raw, double prev, long prev
 			trafo_hist.qmin[q].value = trafo_hist.value[u][pk];
 			trafo_hist.qmin[q].suspect = trafo_hist.suspect[u][pk];
 			trafo_hist.qmin[q].inv = trafo_hist.inv[u][pk];
+			trafo_hist.qmin[q].model = trafo_hist.model[u][pk];
 		}
 	}
 	trafo_hist.cur[u] = m;
@@ -10001,8 +10019,10 @@ static void trafo_hist_add(int u, double now, double raw, double prev, long prev
 		trafo_hist.rmin[u][k] = trafo_hist.rmax[u][k] = raw;
 		trafo_hist.suspect[u][k] = 0;
 		trafo_hist.inv[u][k] = NAN;
+		trafo_hist.model[u][k] = NAN;
 	}
 	if (isfinite(inv) && inv != 0) trafo_hist.inv[u][k] = inv;
+	trafo_hist.model[u][k] = trafo_heat_ready(f) ? f->heat.T : NAN;
 	if (raw < trafo_hist.rmin[u][k]) trafo_hist.rmin[u][k] = raw;
 	if (raw > trafo_hist.rmax[u][k]) trafo_hist.rmax[u][k] = raw;
 	trafo_hist.value[u][k] = f->value;
@@ -10045,8 +10065,9 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
 	for (int q = 0; q < nqmin; q++) {
 		long long unit = qmin[q].unit, sus = qmin[q].suspect;
 		double lo = qmin[q].rmin, hi = qmin[q].rmax, val = qmin[q].value, inv = qmin[q].inv;
-		my_bool inv_null = isnan(inv);
-		MYSQL_BIND p[7] = {
+		double model = qmin[q].model;
+		my_bool inv_null = isnan(inv), model_null = isnan(model);
+		MYSQL_BIND p[8] = {
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &qmin[q].m },
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &unit },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &lo },
@@ -10054,13 +10075,15 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &val },
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &sus },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &inv, .is_null = &inv_null },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &model, .is_null = &model_null },
 		};
 		if (do_mysql_query(d, NULL, "INSERT INTO transformer_minute ( tm_minute, tm_unit, "
-					"tm_raw_min, tm_raw_max, tm_value, tm_suspect, tm_inv ) VALUES ( ?, ?, ?, ?, "
-					"?, ?, ? ) ON DUPLICATE KEY UPDATE tm_raw_min = LEAST(tm_raw_min, "
+					"tm_raw_min, tm_raw_max, tm_value, tm_suspect, tm_inv, tm_model ) VALUES ( "
+					"?, ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE tm_raw_min = LEAST(tm_raw_min, "
 					"VALUES(tm_raw_min)), tm_raw_max = GREATEST(tm_raw_max, VALUES(tm_raw_max)), "
 					"tm_value = VALUES(tm_value), tm_suspect = GREATEST(tm_suspect, "
-					"VALUES(tm_suspect)), tm_inv = COALESCE(VALUES(tm_inv), tm_inv)", p) < 0) bad = 1;
+					"VALUES(tm_suspect)), tm_inv = COALESCE(VALUES(tm_inv), tm_inv), "
+					"tm_model = COALESCE(VALUES(tm_model), tm_model)", p) < 0) bad = 1;
 	}
 	for (int q = 0; q < nqjump; q++) {
 		long long unit = qjump[q].unit;
@@ -10075,7 +10098,8 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
 					"tj_from, tj_to ) VALUES ( ?, ?, ?, ? )", p) < 0) bad = 1;
 	}
 	if (bad && !failed) WARNING("transformer: unable to store the temperatures per minute "
-			"(transformer.sql, the column tm_inv too): the history of the status page starts at "
+			"(transformer.sql, the columns tm_inv and tm_model too): the history of the status "
+			"page starts at "
 			"a restart");
 	else if (!bad && failed) VERBOSE("transformer: the temperatures per minute are stored again");
 	failed = bad;
@@ -10085,17 +10109,18 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
  * restart) */
 typedef struct trafo_row_s {
 	long long m, unit, suspect;
-	double t, rmin, rmax, value, from, to, inv;
-	my_bool inv_null;
+	double t, rmin, rmax, value, from, to, inv, model;
+	my_bool inv_null, model_null;
 	json_t *rows;
 } trafo_row_t;
 
 static void trafo_min_row(void *priv) {
 	trafo_row_t *r = priv;
 
-	json_array_append_new(r->rows, json_pack("[I, I, f, f, f, I, o]", (json_int_t)r->m,
+	json_array_append_new(r->rows, json_pack("[I, I, f, f, f, I, o, o]", (json_int_t)r->m,
 				(json_int_t)r->unit, r->rmin, r->rmax, r->value, (json_int_t)r->suspect,
-				r->inv_null ? json_null() : json_real(r->inv)));
+				r->inv_null ? json_null() : json_real(r->inv),
+				r->model_null ? json_null() : json_real(r->model)));
 }
 
 static void trafo_jump_row(void *priv) {
@@ -10119,12 +10144,13 @@ static json_t *trafo_hist_json(data_t *d) {
 	long long first = last - (TRAFO_HIST_N - 1)*(long long)TRAFO_HIST_STEP, since = 0;
 	json_t *units = json_array(), *jumps = json_array(), *j, *row;
 	static double rmin[TRAFO_UNITS][TRAFO_HIST_N], rmax[TRAFO_UNITS][TRAFO_HIST_N], val[TRAFO_UNITS][TRAFO_HIST_N];
-	static double inv[TRAFO_UNITS][TRAFO_HIST_N];
+	static double inv[TRAFO_UNITS][TRAFO_HIST_N], model[TRAFO_UNITS][TRAFO_HIST_N];
+	static trafo_t tf[TRAFO_UNITS];	/* copies, under the mutex below */
 	static int sus[TRAFO_UNITS][TRAFO_HIST_N];
 	static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;	/* the arrays above */
 	trafo_row_t r = { 0 };
 	MYSQL_BIND pfirst[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &first } };
-	MYSQL_BIND mres[7] = {
+	MYSQL_BIND mres[8] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.m },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.unit },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.rmin },
@@ -10132,6 +10158,7 @@ static json_t *trafo_hist_json(data_t *d) {
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.value },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.suspect },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.inv, .is_null = &r.inv_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.model, .is_null = &r.model_null },
 	};
 	MYSQL_BIND jres[4] = {
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t },
@@ -10151,7 +10178,7 @@ static json_t *trafo_hist_json(data_t *d) {
 	}
 	r.rows = dbmin;
 	min_ok = !do_mysql_query_rows(d, mres, "SELECT tm_minute, tm_unit, tm_raw_min, tm_raw_max, "
-			"tm_value, tm_suspect, tm_inv FROM transformer_minute WHERE tm_minute >= ?", pfirst,
+			"tm_value, tm_suspect, tm_inv, tm_model FROM transformer_minute WHERE tm_minute >= ?", pfirst,
 			trafo_min_row, &r);
 	r.rows = dbjump;
 	jump_ok = !do_mysql_query_rows(d, jres, "SELECT tj_time, tj_unit, tj_from, tj_to FROM "
@@ -10159,7 +10186,7 @@ static json_t *trafo_hist_json(data_t *d) {
 
 	pthread_mutex_lock(&mutex);
 	for (int u = 0; u < TRAFO_UNITS; u++) for (int k = 0; k < TRAFO_HIST_N; k++) {
-		rmin[u][k] = rmax[u][k] = val[u][k] = inv[u][k] = NAN;
+		rmin[u][k] = rmax[u][k] = val[u][k] = inv[u][k] = model[u][k] = NAN;
 		sus[u][k] = 0;
 	}
 	if (min_ok) json_array_foreach(dbmin, x, row) {
@@ -10170,9 +10197,12 @@ static json_t *trafo_hist_json(data_t *d) {
 		rmax[u][k] = json_number_value(json_array_get(row, 3));
 		val[u][k] = json_number_value(json_array_get(row, 4));
 		inv[u][k] = json_is_number(json_array_get(row, 6)) ? json_number_value(json_array_get(row, 6)) : NAN;
+		model[u][k] = json_is_number(json_array_get(row, 7)) ? json_number_value(json_array_get(row, 7)) : NAN;
 		sus[u][k] = json_integer_value(json_array_get(row, 5));
 	}
 	pthread_mutex_lock(&b->trafo_mutex);
+	tf[0] = b->trafo;
+	for (int k = 0; k < CLUSTER_SLAVES; k++) tf[1 + k] = b->trafo_slave[k];
 	for (int u = 0; u < TRAFO_UNITS; u++) for (long long m = first; m <= last; m += TRAFO_HIST_STEP) {
 		int k = (m/TRAFO_HIST_STEP)%TRAFO_HIST_N, i = (m - first)/TRAFO_HIST_STEP;
 		if (trafo_hist.t[u][k] != m) continue;
@@ -10180,6 +10210,7 @@ static json_t *trafo_hist_json(data_t *d) {
 		rmax[u][i] = trafo_hist.rmax[u][k];
 		val[u][i] = trafo_hist.value[u][k];
 		inv[u][i] = trafo_hist.inv[u][k];
+		model[u][i] = trafo_hist.model[u][k];
 		sus[u][i] = trafo_hist.suspect[u][k];
 	}
 	// the jumps: the database's, then those in memory after its last one
@@ -10209,7 +10240,7 @@ static json_t *trafo_hist_json(data_t *d) {
 
 	for (int u = 0; u < TRAFO_UNITS; u++) {
 		json_t *jmin = json_array(), *jmax = json_array(), *jval = json_array(), *jsus = json_array();
-		json_t *jinv = json_array();
+		json_t *jinv = json_array(), *jmod = json_array();
 		int any = 0;
 		if (u && !b->trafo_slave_topic[u - 1]) continue;
 		for (int i = 0; i < TRAFO_HIST_N; i++) {
@@ -10218,6 +10249,7 @@ static json_t *trafo_hist_json(data_t *d) {
 				json_array_append_new(jmax, json_null());
 				json_array_append_new(jval, json_null());
 				json_array_append_new(jinv, json_null());
+				json_array_append_new(jmod, json_null());
 				json_array_append_new(jsus, json_integer(0));
 				continue;
 			}
@@ -10227,15 +10259,18 @@ static json_t *trafo_hist_json(data_t *d) {
 			json_array_append_new(jmax, json_real(round(10*rmax[u][i])/10));
 			json_array_append_new(jval, json_real(round(10*val[u][i])/10));
 			json_array_append_new(jinv, isnan(inv[u][i]) ? json_null() : json_real(round(10*inv[u][i])/10));
+			json_array_append_new(jmod, isnan(model[u][i]) ? json_null() : json_real(round(10*model[u][i])/10));
 			json_array_append_new(jsus, json_integer(sus[u][i]));
 		}
 		if (!any && u) {
 			json_decref(jmin); json_decref(jmax); json_decref(jval); json_decref(jsus); json_decref(jinv);
+			json_decref(jmod);
 			continue;
 		}
-		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o, s: o}",
+		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o}",
 					"name", trafo_unit_name(u),
-					"raw_min", jmin, "raw_max", jmax, "value", jval, "suspect", jsus, "inverter", jinv));
+					"raw_min", jmin, "raw_max", jmax, "value", jval, "suspect", jsus, "inverter", jinv,
+					"model", jmod, "params", trafo_model_json(&tf[u])));
 	}
 	pthread_mutex_unlock(&mutex);
 	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: b, s: o, s: o, s: f, s: f}", "inverter", b->name,
@@ -10258,18 +10293,132 @@ static int trafo_slave_ref(inverter_t *i, int k, double now, double *v) {
 	return 1;
 }
 
+/* the air around the inverters (transformer "ambient"), NAN: not known */
+static double trafo_ambient(data_t *d) {
+	sensor_t *s = d->cfg.trafo_ambient;
+	double t = NAN;
+
+	if (!s) return NAN;
+	pthread_mutex_lock(&d->mutex);
+	if (s->valid && !s->offline && monotonic_s() - s->when <= TRAFO_AMBIENT_FRESH) t = s->temp;
+	pthread_mutex_unlock(&d->mutex);
+	return t;
+}
+
+/* the learned thermal models in the database (transformer.sql:
+ * transformer_model), so a restart doesn't learn from the prior again */
+typedef struct trafo_model_row_s {
+	long long unit, n;
+	double cap, a, b, g;
+	char p[512];
+	unsigned long p_len;
+	inverter_t *i;
+	int got;
+} trafo_model_row_t;
+
+static void trafo_model_row(void *priv) {
+	trafo_model_row_t *r = priv;
+	trafo_t *f;
+	double P[9], scale;
+	char *s, *e;
+	int k = 0;
+
+	if (r->unit < 0 || r->unit > CLUSTER_SLAVES || !(r->cap > 0)) return;
+	f = r->unit ? &r->i->trafo_slave[r->unit - 1] : &r->i->trafo;
+	r->p[r->p_len < sizeof(r->p) ? r->p_len : sizeof(r->p) - 1] = '\0';
+	for (s = r->p; k < 9; s = *e == ',' ? e + 1 : e) {
+		P[k] = strtod(s, &e);
+		if (e == s) break;
+		k++;
+	}
+	// another mass in the configuration: the same temperatures, other watts
+	scale = f->heat.C/r->cap;
+	for (int x = 0; x < 9 && k == 9; x++) P[x] *= scale*scale;
+	trafo_heat_set(f, scale*r->a, scale*r->b, scale*r->g, k == 9 ? P : NULL, r->n);
+	r->got++;
+}
+
+static void trafo_model_load(data_t *d, inverter_t *i) {
+	static trafo_model_row_t r;
+	MYSQL_BIND res[7] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.unit },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.cap },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.a },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.b },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.g },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.p, .buffer_length = sizeof(r.p) - 1,
+			.length = &r.p_len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.n },
+	};
+
+	memset(&r, 0, sizeof(r));
+	r.i = i;
+	pthread_mutex_lock(&i->trafo_mutex);
+	if (do_mysql_query_rows(d, res, "SELECT tmo_unit, tmo_capacity, tmo_a, tmo_b, tmo_g, tmo_p, tmo_n "
+				"FROM transformer_model", NULL, trafo_model_row, &r))
+		WARNING("transformer: no table transformer_model (transformer.sql): the thermal model "
+				"learns again from the start after every restart");
+	pthread_mutex_unlock(&i->trafo_mutex);
+	if (r.got) VERBOSE("transformer: the thermal model of %d transformers from the database", r.got);
+}
+
+static void trafo_model_save(data_t *d, inverter_t *i) {
+	trafo_heat_t h[1 + CLUSTER_SLAVES];
+	long long stored = time(NULL);
+
+	pthread_mutex_lock(&i->trafo_mutex);
+	h[0] = i->trafo.heat;
+	for (int k = 0; k < CLUSTER_SLAVES; k++) h[1 + k] = i->trafo_slave[k].heat;
+	pthread_mutex_unlock(&i->trafo_mutex);
+	for (int u = 0; u <= CLUSTER_SLAVES; u++) {
+		char p[512];
+		unsigned long plen;
+		long long unit = u, n = h[u].n;
+		size_t l = 0;
+		if (!h[u].n || (u && !i->trafo_slave_topic[u - 1])) continue;
+		for (int x = 0; x < 9; x++)
+			l += snprintf(p + l, sizeof(p) - l, "%s%.6g", x ? "," : "", h[u].P[x/3][x%3]);
+		plen = strlen(p);
+		MYSQL_BIND b[8] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &unit },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].C },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].th[0] },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].th[1] },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &h[u].th[2] },
+			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = p, .buffer_length = plen, .length = &plen },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &n },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &stored },
+		};
+		if (do_mysql_query(d, NULL, "REPLACE INTO transformer_model ( tmo_unit, tmo_capacity, tmo_a, "
+					"tmo_b, tmo_g, tmo_p, tmo_n, tmo_stored ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ? )", b) < 0)
+			return;	/* the load said so already */
+	}
+}
+
 static void trafo_check(data_t *d, inverter_t *i) {
-	double raw, power, now = monotonic_d(), sum = 0, slaves, v, inv;
+	double raw, power, now = monotonic_d(), sum = 0, slaves, v, inv, va[1 + CLUSTER_SLAVES], amb;
 	int n = 0, r, stop, changed;
 	trafo_t f;
+	static double saved;
 
+	if (!saved && i == d->battery) {
+		trafo_model_load(d, i);
+		saved = now;
+	}
 	pthread_mutex_lock(&i->mutex);
 	raw = i->transformer_temp;
 	power = i->total_power;
 	inv = i->inverter_temp;
+	// the apparent power per unit: the master on L1, slave 1 on L2,
+	// slave 2 on L3 (a three phase cluster)
+	va[0] = i->l1.voltage*i->l1.current;
+	va[1] = i->l2.voltage*i->l2.current;
+	va[2] = i->l3.voltage*i->l3.current;
 	pthread_mutex_unlock(&i->mutex);
+	amb = trafo_ambient(d);
 
 	pthread_mutex_lock(&i->trafo_mutex);
+	trafo_load(&i->trafo, now, va[0], amb);
 	for (int k = 0; k < CLUSTER_SLAVES; k++)
 		if (trafo_slave_ref(i, k, now, &v)) {
 			sum += v;
@@ -10331,6 +10480,7 @@ static void trafo_check(data_t *d, inverter_t *i) {
 			n++;
 		}
 		ref = n ? sum/n : NAN;
+		trafo_load(&i->trafo_slave[k], now, va[1 + k], amb);
 		{
 			double prev = i->trafo_slave[k].raw;
 			long pj = i->trafo_slave[k].jumps;
@@ -10358,6 +10508,10 @@ static void trafo_check(data_t *d, inverter_t *i) {
 		}
 	}
 	if (i == d->battery) trafo_hist_store(d, i);
+	if (i == d->battery && now - saved >= TRAFO_MODEL_SAVE) {
+		trafo_model_save(d, i);
+		saved = now;
+	}
 }
 
 /* any of the units stopped on a false reading (the master or a slave);

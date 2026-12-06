@@ -184,6 +184,8 @@ static void test_good(const char *path) {
 	CHECK(c.trafo.jump == 3 && c.trafo.jump_dt == 60 && c.trafo.slave_diff == 15 && c.trafo.back == 5 &&
 			c.trafo.quiet == 600 && c.trafo.rate == 1 && c.trafo.margin == 3 && c.trafo.resync == 21600 &&
 			c.trafo.stop == 80, "transformer: the jump detector");
+	CHECK(c.trafo.mass == 40 && c.trafo.cp == 450 && c.trafo.drift == 0.2 && c.trafo.model == 1 &&
+			!c.trafo_ambient, "transformer: the model");
 	CHECK(c.boards[0].no_notes == 2 && c.boards[0].notes[0].channel == 6 &&
 			!strcmp(c.boards[0].notes[1].text, "spare, wired to the attic") && c.boards[1].no_notes == 0,
 			"notes on the channels of a board");
@@ -227,6 +229,9 @@ static void test_broken(void) {
 	broken("transformer resync", "\"resync\": 21600,", "\"resync\": 60,",
 			"transformer: resync must be at least quiet and at most 604800 (s)");
 	broken("transformer key", "\"jump\": 3,", "\"jmp\": 3,", "transformer: ");
+	broken("transformer mass", "\"mass\": 40,", "\"mass\": 0,", "transformer: mass must be between 1 and 1000 (kg)");
+	broken("transformer ambient", "\"mass\": 40,", "\"mass\": 40, \"ambient\": \"nowhere\",",
+			"transformer: ambient: no sensor nowhere");
 	broken("board notes channel", "\"6\": \"garden", "\"r6\": \"garden",
 			"relay_boards.dingtian01.notes: \"r6\" is not a channel (1, 2, ...)");
 	broken("board notes zero", "\"6\": \"garden", "\"0\": \"garden",
