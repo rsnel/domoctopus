@@ -322,6 +322,17 @@ function energySaving() {
 	return (S.clusters || []).some(c => c.state && c.state.energy_saving);
 }
 
+// the battery (DC) against the battery inverters (AC, mangrid): the
+// difference is what the inverters lose (+: discharging, both)
+function socAcLoss(dc) {
+	const m = S.mangrid;
+	if (!m || m.battery === null || m.battery === undefined || dc === null || dc === undefined ||
+			Math.abs(dc) < 500 || Math.sign(dc) !== Math.sign(m.battery)) return "";
+	const loss = dc - m.battery, big = Math.max(Math.abs(dc), Math.abs(m.battery));
+	return '<div class="muted small">AC ' + num(Math.abs(m.battery), "W", 0) + ': ' + num(loss, "W", 0) +
+		' (' + num(100*loss/big, "%", 1) + ') lost in the inverters</div>';
+}
+
 // a battery power (+: discharging) in words: "charging at 3330 W";
 // ac: the AC side, where energy saving draws power without charging
 function batFlow(w, ac) {
@@ -1017,7 +1028,7 @@ function renderSolar() {
 			html += kv([["state of charge", H(num(soc.soc, "%", 1) + " ± " + num(soc.soc_sd, "%", 1))],
 				["stored", H(num(soc.kwh_left, "kWh", 1) + ", " + num(soc.kwh_to_full, "kWh", 1) + " to full")],
 				["battery", H(num(soc.voltage, "V", 2) + ", " + num(soc.current, "A", 1) + ", " +
-					batFlow(soc.power))],
+					batFlow(soc.power) + " DC" + socAcLoss(soc.power))],
 				["extractable (worst case)", soc.kwh_extractable === undefined ? "–" :
 					H(num(soc.kwh_extractable, "kWh", 1) + " AC in " + num(soc.extract_hours, "h", 1) +
 					" at full power, excluding " + reserveText() + (soc.extract_limit === "voltage" ? " " + pill("voltage limits", "warn") : ""))],
