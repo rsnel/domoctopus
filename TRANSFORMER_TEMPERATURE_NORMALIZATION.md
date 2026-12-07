@@ -214,6 +214,8 @@ prior's. A row stored before the blower was in the model (9 numbers, no
 tmo_gf) keeps a, b, g and their covariance and takes the prior for g_f.
 Only models that learned are stored.
 
+The blower's demand (the most in the minute) is kept with the history too
+(`transformer_minute.tm_fan`) and drawn under each transformer chart.
 The model's temperature is kept with the history of the readings
 (`transformer_minute.tm_model`, per minute).
 
@@ -271,6 +273,6 @@ The model's temperature is kept with the history of the readings
 
     mariadb stroom < transformer.sql
 
-adds the column `tm_model`, the table `transformer_model` and its column
+adds the columns `tm_model` and `tm_fan`, the table `transformer_model` and its column
 `tmo_gf` (safe to run again). Then
 rebuild and restart; optionally add `"ambient"`.

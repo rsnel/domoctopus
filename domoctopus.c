@@ -10009,6 +10009,7 @@ static struct {
 	float value[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
 	float inv[1 + CLUSTER_SLAVES][TRAFO_HIST_N];	/* the inverter (heat sink), NAN: none */
 	float model[1 + CLUSTER_SLAVES][TRAFO_HIST_N];	/* the thermal model, NAN: none */
+	float fan[1 + CLUSTER_SLAVES][TRAFO_HIST_N];	/* the blower, the most in the minute (%) */
 	char suspect[1 + CLUSTER_SLAVES][TRAFO_HIST_N];
 	struct {
 		double t;	/* unix time */
@@ -10023,7 +10024,7 @@ static struct {
 	struct {
 		long long m;
 		int unit, suspect;
-		float rmin, rmax, value, inv, model;
+		float rmin, rmax, value, inv, model, fan;
 	} qmin[2*(1 + CLUSTER_SLAVES)];
 	int nqmin;
 	struct {
@@ -10065,6 +10066,7 @@ static void trafo_hist_add(int u, double now, double raw, double prev, long prev
 			trafo_hist.qmin[q].suspect = trafo_hist.suspect[u][pk];
 			trafo_hist.qmin[q].inv = trafo_hist.inv[u][pk];
 			trafo_hist.qmin[q].model = trafo_hist.model[u][pk];
+			trafo_hist.qmin[q].fan = trafo_hist.fan[u][pk];
 		}
 	}
 	trafo_hist.cur[u] = m;
@@ -10074,9 +10076,11 @@ static void trafo_hist_add(int u, double now, double raw, double prev, long prev
 		trafo_hist.suspect[u][k] = 0;
 		trafo_hist.inv[u][k] = NAN;
 		trafo_hist.model[u][k] = NAN;
+		trafo_hist.fan[u][k] = 0;
 	}
 	if (isfinite(inv) && inv != 0) trafo_hist.inv[u][k] = inv;
 	trafo_hist.model[u][k] = trafo_heat_ready(f) ? f->heat.T : NAN;
+	if (100*f->heat.fan > trafo_hist.fan[u][k]) trafo_hist.fan[u][k] = round(100*f->heat.fan);
 	if (raw < trafo_hist.rmin[u][k]) trafo_hist.rmin[u][k] = raw;
 	if (raw > trafo_hist.rmax[u][k]) trafo_hist.rmax[u][k] = raw;
 	trafo_hist.value[u][k] = f->value;
@@ -10119,9 +10123,9 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
 	for (int q = 0; q < nqmin; q++) {
 		long long unit = qmin[q].unit, sus = qmin[q].suspect;
 		double lo = qmin[q].rmin, hi = qmin[q].rmax, val = qmin[q].value, inv = qmin[q].inv;
-		double model = qmin[q].model;
+		double model = qmin[q].model, fan = qmin[q].fan;
 		my_bool inv_null = isnan(inv), model_null = isnan(model);
-		MYSQL_BIND p[8] = {
+		MYSQL_BIND p[9] = {
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &qmin[q].m },
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &unit },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &lo },
@@ -10130,14 +10134,16 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
 			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &sus },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &inv, .is_null = &inv_null },
 			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &model, .is_null = &model_null },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &fan },
 		};
 		if (do_mysql_query(d, NULL, "INSERT INTO transformer_minute ( tm_minute, tm_unit, "
-					"tm_raw_min, tm_raw_max, tm_value, tm_suspect, tm_inv, tm_model ) VALUES ( "
-					"?, ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE tm_raw_min = LEAST(tm_raw_min, "
+					"tm_raw_min, tm_raw_max, tm_value, tm_suspect, tm_inv, tm_model, tm_fan ) "
+					"VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE tm_raw_min = LEAST(tm_raw_min, "
 					"VALUES(tm_raw_min)), tm_raw_max = GREATEST(tm_raw_max, VALUES(tm_raw_max)), "
 					"tm_value = VALUES(tm_value), tm_suspect = GREATEST(tm_suspect, "
 					"VALUES(tm_suspect)), tm_inv = COALESCE(VALUES(tm_inv), tm_inv), "
-					"tm_model = COALESCE(VALUES(tm_model), tm_model)", p) < 0) bad = 1;
+					"tm_model = COALESCE(VALUES(tm_model), tm_model), "
+					"tm_fan = GREATEST(COALESCE(tm_fan, 0), VALUES(tm_fan))", p) < 0) bad = 1;
 	}
 	for (int q = 0; q < nqjump; q++) {
 		long long unit = qjump[q].unit;
@@ -10152,7 +10158,7 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
 					"tj_from, tj_to ) VALUES ( ?, ?, ?, ? )", p) < 0) bad = 1;
 	}
 	if (bad && !failed) WARNING("transformer: unable to store the temperatures per minute "
-			"(transformer.sql, the columns tm_inv and tm_model too): the history of the status "
+			"(transformer.sql, the columns tm_inv, tm_model and tm_fan too): the history of the status "
 			"page starts at "
 			"a restart");
 	else if (!bad && failed) VERBOSE("transformer: the temperatures per minute are stored again");
@@ -10163,18 +10169,19 @@ static void trafo_hist_store(data_t *d, inverter_t *b) {
  * restart) */
 typedef struct trafo_row_s {
 	long long m, unit, suspect;
-	double t, rmin, rmax, value, from, to, inv, model;
-	my_bool inv_null, model_null;
+	double t, rmin, rmax, value, from, to, inv, model, fan;
+	my_bool inv_null, model_null, fan_null;
 	json_t *rows;
 } trafo_row_t;
 
 static void trafo_min_row(void *priv) {
 	trafo_row_t *r = priv;
 
-	json_array_append_new(r->rows, json_pack("[I, I, f, f, f, I, o, o]", (json_int_t)r->m,
+	json_array_append_new(r->rows, json_pack("[I, I, f, f, f, I, o, o, o]", (json_int_t)r->m,
 				(json_int_t)r->unit, r->rmin, r->rmax, r->value, (json_int_t)r->suspect,
 				r->inv_null ? json_null() : json_real(r->inv),
-				r->model_null ? json_null() : json_real(r->model)));
+				r->model_null ? json_null() : json_real(r->model),
+				r->fan_null ? json_null() : json_real(r->fan)));
 }
 
 static void trafo_jump_row(void *priv) {
@@ -10198,13 +10205,13 @@ static json_t *trafo_hist_json(data_t *d) {
 	long long first = last - (TRAFO_HIST_N - 1)*(long long)TRAFO_HIST_STEP, since = 0;
 	json_t *units = json_array(), *jumps = json_array(), *j, *row;
 	static double rmin[TRAFO_UNITS][TRAFO_HIST_N], rmax[TRAFO_UNITS][TRAFO_HIST_N], val[TRAFO_UNITS][TRAFO_HIST_N];
-	static double inv[TRAFO_UNITS][TRAFO_HIST_N], model[TRAFO_UNITS][TRAFO_HIST_N];
+	static double inv[TRAFO_UNITS][TRAFO_HIST_N], model[TRAFO_UNITS][TRAFO_HIST_N], fan[TRAFO_UNITS][TRAFO_HIST_N];
 	static trafo_t tf[TRAFO_UNITS];	/* copies, under the mutex below */
 	static int sus[TRAFO_UNITS][TRAFO_HIST_N];
 	static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;	/* the arrays above */
 	trafo_row_t r = { 0 };
 	MYSQL_BIND pfirst[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &first } };
-	MYSQL_BIND mres[8] = {
+	MYSQL_BIND mres[9] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.m },
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.unit },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.rmin },
@@ -10213,6 +10220,7 @@ static json_t *trafo_hist_json(data_t *d) {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.suspect },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.inv, .is_null = &r.inv_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.model, .is_null = &r.model_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.fan, .is_null = &r.fan_null },
 	};
 	MYSQL_BIND jres[4] = {
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t },
@@ -10232,7 +10240,7 @@ static json_t *trafo_hist_json(data_t *d) {
 	}
 	r.rows = dbmin;
 	min_ok = !do_mysql_query_rows(d, mres, "SELECT tm_minute, tm_unit, tm_raw_min, tm_raw_max, "
-			"tm_value, tm_suspect, tm_inv, tm_model FROM transformer_minute WHERE tm_minute >= ?", pfirst,
+			"tm_value, tm_suspect, tm_inv, tm_model, tm_fan FROM transformer_minute WHERE tm_minute >= ?", pfirst,
 			trafo_min_row, &r);
 	r.rows = dbjump;
 	jump_ok = !do_mysql_query_rows(d, jres, "SELECT tj_time, tj_unit, tj_from, tj_to FROM "
@@ -10240,7 +10248,7 @@ static json_t *trafo_hist_json(data_t *d) {
 
 	pthread_mutex_lock(&mutex);
 	for (int u = 0; u < TRAFO_UNITS; u++) for (int k = 0; k < TRAFO_HIST_N; k++) {
-		rmin[u][k] = rmax[u][k] = val[u][k] = inv[u][k] = model[u][k] = NAN;
+		rmin[u][k] = rmax[u][k] = val[u][k] = inv[u][k] = model[u][k] = fan[u][k] = NAN;
 		sus[u][k] = 0;
 	}
 	if (min_ok) json_array_foreach(dbmin, x, row) {
@@ -10252,6 +10260,7 @@ static json_t *trafo_hist_json(data_t *d) {
 		val[u][k] = json_number_value(json_array_get(row, 4));
 		inv[u][k] = json_is_number(json_array_get(row, 6)) ? json_number_value(json_array_get(row, 6)) : NAN;
 		model[u][k] = json_is_number(json_array_get(row, 7)) ? json_number_value(json_array_get(row, 7)) : NAN;
+		fan[u][k] = json_is_number(json_array_get(row, 8)) ? json_number_value(json_array_get(row, 8)) : NAN;
 		sus[u][k] = json_integer_value(json_array_get(row, 5));
 	}
 	pthread_mutex_lock(&b->trafo_mutex);
@@ -10265,6 +10274,7 @@ static json_t *trafo_hist_json(data_t *d) {
 		val[u][i] = trafo_hist.value[u][k];
 		inv[u][i] = trafo_hist.inv[u][k];
 		model[u][i] = trafo_hist.model[u][k];
+		fan[u][i] = trafo_hist.fan[u][k];
 		sus[u][i] = trafo_hist.suspect[u][k];
 	}
 	// the jumps: the database's, then those in memory after its last one
@@ -10294,7 +10304,7 @@ static json_t *trafo_hist_json(data_t *d) {
 
 	for (int u = 0; u < TRAFO_UNITS; u++) {
 		json_t *jmin = json_array(), *jmax = json_array(), *jval = json_array(), *jsus = json_array();
-		json_t *jinv = json_array(), *jmod = json_array();
+		json_t *jinv = json_array(), *jmod = json_array(), *jfan = json_array();
 		int any = 0;
 		if (u && !b->trafo_slave_topic[u - 1]) continue;
 		for (int i = 0; i < TRAFO_HIST_N; i++) {
@@ -10304,6 +10314,7 @@ static json_t *trafo_hist_json(data_t *d) {
 				json_array_append_new(jval, json_null());
 				json_array_append_new(jinv, json_null());
 				json_array_append_new(jmod, json_null());
+				json_array_append_new(jfan, json_null());
 				json_array_append_new(jsus, json_integer(0));
 				continue;
 			}
@@ -10314,17 +10325,18 @@ static json_t *trafo_hist_json(data_t *d) {
 			json_array_append_new(jval, json_real(round(10*val[u][i])/10));
 			json_array_append_new(jinv, isnan(inv[u][i]) ? json_null() : json_real(round(10*inv[u][i])/10));
 			json_array_append_new(jmod, isnan(model[u][i]) ? json_null() : json_real(round(10*model[u][i])/10));
+			json_array_append_new(jfan, isnan(fan[u][i]) ? json_null() : json_integer(lround(fan[u][i])));
 			json_array_append_new(jsus, json_integer(sus[u][i]));
 		}
 		if (!any && u) {
 			json_decref(jmin); json_decref(jmax); json_decref(jval); json_decref(jsus); json_decref(jinv);
-			json_decref(jmod);
+			json_decref(jmod); json_decref(jfan);
 			continue;
 		}
-		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o}",
+		json_array_append_new(units, json_pack("{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, s: o}",
 					"name", trafo_unit_name(u),
 					"raw_min", jmin, "raw_max", jmax, "value", jval, "suspect", jsus, "inverter", jinv,
-					"model", jmod, "params", trafo_model_json(&tf[u])));
+					"model", jmod, "fan", jfan, "params", trafo_model_json(&tf[u])));
 	}
 	pthread_mutex_unlock(&mutex);
 	j = json_pack("{s: s, s: I, s: I, s: i, s: I, s: b, s: o, s: o, s: f, s: f}", "inverter", b->name,

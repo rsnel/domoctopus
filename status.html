@@ -100,8 +100,9 @@ details .kv { margin-top: 6px; }
 .err { margin: 12px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); display: none; }
 a.ext { color: var(--accent); }
 /* price chart: categorical slots 1 and 2, validated for both modes */
-#trafo_c { --inv: #7048e8; }
-@media (prefers-color-scheme: dark) { #trafo_c { --inv: #9775fa; } }
+#trafo_c { --inv: #7048e8; --fan: #00b894; }
+@media (prefers-color-scheme: dark) { #trafo_c { --inv: #9775fa; --fan: #00a888; } }
+.chart .fanl { fill: var(--fan); stroke: none; opacity: .8; }
 #prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; --soc: #d9a400;
 	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; }
 @media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230;
@@ -308,6 +309,45 @@ function flatten(o, prefix, out) {
 // markup for kv(), not escaped
 function H(html) { return { html: html }; }
 
+/* Re-rendering with innerHTML throws the old nodes away: the browser
+ * loses its scroll anchor and the page jumps, open <details> close, a
+ * hover tooltip goes. el.morph = html changes only what differs: nodes
+ * that stay keep their place, an element with data-keep keeps its
+ * children (a chart drawn into it) when the new one has none, and the
+ * "open" of a <details> is the reader's. */
+function morphNode(a, b) {
+	if (a.nodeType !== 1) {
+		if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+		return;
+	}
+	for (const at of [...a.attributes])
+		if (!b.hasAttribute(at.name) && !(at.name === "open" && a.tagName === "DETAILS")) a.removeAttribute(at.name);
+	for (const at of [...b.attributes])
+		if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+	if (a.hasAttribute("data-keep") && !b.firstChild) return;
+	morphChildren(a, b);
+}
+
+function morphChildren(a, b) {
+	const bn = [...b.childNodes];
+	bn.forEach((nb, i) => {
+		const na = a.childNodes[i];
+		if (!na) a.appendChild(nb);
+		else if (na.nodeType === nb.nodeType && (na.nodeType !== 1 || (na.tagName === nb.tagName && na.id === nb.id)))
+			morphNode(na, nb);
+		else a.replaceChild(nb, na);
+	});
+	while (a.childNodes.length > bn.length) a.removeChild(a.lastChild);
+}
+
+Object.defineProperty(Element.prototype, "morph", {
+	set(html) {
+		const t = document.createElement("template");
+		t.innerHTML = html;
+		morphChildren(this, t.content);
+	}
+});
+
 // "the 20 % reserve": the reserve of the battery (soc.reserve in the
 // configuration), for the values that leave it out
 function reserveText() {
@@ -414,7 +454,7 @@ function renderTiles() {
 	const h = S.heating, b = S.boiler, t = S.thermostat;
 	const tile = (label, value, note) => '<div class="card tile"><div class="label">' + label +
 		'</div><div class="value">' + value + '</div><div class="note">' + (note || "") + '</div></div>';
-	$("tiles").innerHTML = [
+	$("tiles").morph = [
 		tile("Warmtevraag", onoff(h.demand, "yes", "no", "heat"),
 			h.demand ? (h.hot ? "radiators: high supply temperature" : "floor heating only") : ""),
 		tile("Requested supply", num(h.requested_supply, "°C", 0),
@@ -519,7 +559,7 @@ function renderRooms() {
 			'<td>' + src.join(" ") + '</td>' +
 			'<td>' + sensors + ' <span class="muted">(' + r.combine + ')</span></td></tr>';
 	});
-	$("rooms_t").innerHTML = '<table><tr><th>Room</th><th class="num">Temp</th><th class="num">Setpoint</th>' +
+	$("rooms_t").morph = '<table><tr><th>Room</th><th class="num">Temp</th><th class="num">Setpoint</th>' +
 		'<th>Mode</th><th>State</th><th>Heat sources</th><th>Sensors</th></tr>' + rows.join("") + '</table>';
 }
 
@@ -536,7 +576,7 @@ function flow(z) {
 }
 
 function renderPumps() {
-	$("pumps_g").innerHTML = S.pumps.map(p => {
+	$("pumps_g").morph = S.pumps.map(p => {
 		const zones = p.zones.map(z => '<div class="zone"><span>' +
 			(z.disconnected ? '<span class="muted">' + esc(z.id) + ' (disconnected)</span>' :
 				esc(z.room_name || z.room) + ' <span class="muted mono">' + esc(z.id) + '</span>') +
@@ -551,7 +591,7 @@ function renderPumps() {
 }
 
 function renderRadiators() {
-	$("radiators_g").innerHTML = S.radiators.map(r => {
+	$("radiators_g").morph = S.radiators.map(r => {
 		const room = byId[r.room];
 		const title = '<h3>' + esc(room ? room.name || room.id : r.id) + ' <span class="sub mono">' + esc(r.id) + '</span>';
 		if (r.type === "valve")
@@ -574,7 +614,7 @@ function renderRadiators() {
 }
 
 function renderBoards() {
-	$("boards_g").innerHTML = S.boards.map(b => {
+	$("boards_g").morph = S.boards.map(b => {
 		const values = new Map(b.values.map(v => [v.sub, v]));
 		const uses = new Map(b.relays.map(u => [u.channel, u]));
 		const notes = new Map((b.notes || []).map(x => [x.channel, x.text]));
@@ -638,13 +678,13 @@ function renderSensors() {
 		'<td class="num">' + ("linkquality" in s ? s.linkquality : "") + '</td>' +
 		'<td>' + (used[s.id] || []).map(esc).join(", ") + (s.channel ? ' <span class="muted">· home/temp ch ' + s.channel + '</span>' : "") + '</td>' +
 		'<td>' + (s.offline ? pill("offline", "bad") + " " : "") + fresh(s.age, 3600) + '</td></tr>');
-	$("sensors_t").innerHTML = '<table><tr><th>Sensor</th><th class="num">Temp</th><th class="num">Humidity</th>' +
+	$("sensors_t").morph = '<table><tr><th>Sensor</th><th class="num">Temp</th><th class="num">Humidity</th>' +
 		'<th class="num">Battery</th><th class="num">LQI</th><th>Rooms</th><th>Last reading</th></tr>' + rows.join("") + '</table>';
 }
 
 function renderAircos() {
-	if (!S.aircos.length) { $("aircos_g").innerHTML = '<p class="muted">no aircos in the configuration</p>'; return; }
-	$("aircos_g").innerHTML = S.aircos.map(a => {
+	if (!S.aircos.length) { $("aircos_g").morph = '<p class="muted">no aircos in the configuration</p>'; return; }
+	$("aircos_g").morph = S.aircos.map(a => {
 		const rooms = a.rooms.map(id => byId[id] ? byId[id].name || id : id);
 		return '<div class="card"><h3>' + esc(a.id.replace(/^airco_/, "")) + ' ' + fresh(a.age, 600) + '</h3>' +
 			'<div class="muted" style="font-size:12px;margin-bottom:6px">' + esc(a.type) + ' · <span class="mono">' + esc(a.topic) + '</span>' +
@@ -659,8 +699,8 @@ function renderAircos() {
 // is gone
 function renderCluster() {
 	const list = S.clusters || [];
-	if (!list.length) { $("cluster_g").innerHTML = '<p class="muted">no "canbus" at an inverter in the configuration</p>'; return; }
-	$("cluster_g").innerHTML = list.map(c => {
+	if (!list.length) { $("cluster_g").morph = '<p class="muted">no "canbus" at an inverter in the configuration</p>'; return; }
+	$("cluster_g").morph = list.map(c => {
 		const s = c.state, tile = (label, value, note) => '<div class="tile"><div class="label">' + label +
 			'</div><div class="value">' + value + '</div><div class="note">' + (note || "") + '</div></div>';
 		let body;
@@ -694,13 +734,13 @@ function renderCluster() {
 // the panels) per phase, with the model of the main fuse of each phase
 function renderMangrid() {
 	const m = S.mangrid, fu = S.fuses || [];
-	if (!m) { $("mangrid_t").innerHTML = ""; $("mangrid_c").innerHTML = '<p class="muted">no data</p>'; return; }
+	if (!m) { $("mangrid_t").morph = ""; $("mangrid_c").morph = '<p class="muted">no data</p>'; return; }
 	const tile = (label, value, note) => '<div class="card tile"><div class="label">' + label +
 		'</div><div class="value">' + value + '</div><div class="note">' + (note || "") + '</div></div>';
 	const dir = (v, pos, neg) => v > 0 ? pos : v < 0 ? neg : "";
 	const ttt = t => t === null || t === undefined ? '<span class="muted">never</span>' :
 		pill(t < 120 ? t + " s" : t < 7200 ? (t/60).toFixed(0) + " min" : (t/3600).toFixed(1) + " h", t < 600 ? "bad" : "warn");
-	$("mangrid_t").innerHTML = [
+	$("mangrid_t").morph = [
 		tile("Grid", num(m.grid, "W", 0), dir(m.grid, "import", "export") +
 			(m.meter_age === null ? " " + pill("no meter data", "bad") : m.meter_age > 5 ? " " + pill("meter " + ago(m.meter_age), "warn") : "") +
 			(m.grid_source === "p1" ? " " + pill("from P1 (energy meter gone)", "warn") : "")),
@@ -720,7 +760,7 @@ function renderMangrid() {
 			'</td><td class="num">' + (f ? num(f.allowed_5min, "A", 1) : "") + '</td><td class="num">' +
 			(f ? num(f.allowed_1h, "A", 1) : "") + '</td><td class="num">' + (f ? ttt(f.trips_in) : "") + '</td></tr>';
 	});
-	$("mangrid_c").innerHTML = '<table><tr><th>Phase</th><th class="num">Grid</th><th class="num">Current</th>' +
+	$("mangrid_c").morph = '<table><tr><th>Phase</th><th class="num">Grid</th><th class="num">Current</th>' +
 		'<th class="num">Voltage</th><th class="num">Solar</th><th class="num">Battery</th><th class="num">Loads</th>' +
 		'<th class="num">Fuse load</th><th class="num">Allowed 5 min</th><th class="num">Allowed 1 h</th>' +
 		'<th class="num">Trips in</th></tr>' + rows.join("") + '</table>' +
@@ -969,7 +1009,7 @@ function renderSolar() {
 					'<span><span class="sw" style="background:var(--price)"></span>price, known (buy)</span>' +
 					'<span><svg width="18" height="10" style="vertical-align:middle;margin-right:6px"><line x1="0" y1="5" x2="18" y2="5" ' +
 					'stroke="var(--price)" stroke-width="2" stroke-dasharray="5 4"/></svg>price, estimated from NED</span>' +
-					'<span class="muted">the Netherlands, per hour</span></div><div class="chart ned" id="ned_chart"></div>' +
+					'<span class="muted">the Netherlands, per hour</span></div><div class="chart ned" id="ned_chart" data-keep></div>' +
 					nedHourTable(ned.hours) : "");
 			// what the planner concludes from it
 			if (dpn && dpn.predicted_until && dpn.predicted_price) {
@@ -1045,7 +1085,7 @@ function renderSolar() {
 		}
 		html += '</div>';
 	}
-	$("solar_g").innerHTML = html;
+	$("solar_g").morph = html;
 	nedChart(S.ned && S.ned.hours);
 }
 
@@ -1070,9 +1110,9 @@ function nedHourTable(hours) {
 
 // the outlook per hour: wind, sun and their sum against the load (GW),
 // below it the price: known (buy, per quarter) and estimated (per hour);
-// kept as it is when nothing changed (the page renders every few seconds,
-// a hover would flicker)
-let nedNode = null, nedKey = "";
+// drawn again only when something changed (the page renders every few
+// seconds, the chart keeps its drawing: data-keep)
+let nedKey = "";
 function nedChart(hours) {
 	const box = $("ned_chart");
 	if (!box || !hours || !hours.length) return;
@@ -1085,12 +1125,8 @@ function nedChart(hours) {
 		if (pr[i][1] !== null && end > t0 && pr[i][0] < t1) known.push([Math.max(pr[i][0], t0), Math.min(end, t1), pr[i][1]/1000]);
 	}
 	const key = JSON.stringify(hours) + "|" + JSON.stringify(known) + "|" + box.clientWidth;
-	if (nedNode && key === nedKey) {
-		box.replaceWith(nedNode);
-		return;
-	}
+	if (key === nedKey && box.firstChild) return;
 	nedKey = key;
-	nedNode = box;
 	const est = hours.filter(h => h[7] !== null).map(h => [h[0], h[0] + 3600, 100*h[7]]);
 	const W = Math.max(box.clientWidth - 28, 320), ml = 44, mr = 16;
 	const a0 = 16, a1 = 196, b0 = 222, b1 = 312, H = 340;	/* the two panels, top and bottom */
@@ -1150,7 +1186,7 @@ function nedChart(hours) {
 	const svgEl = box.querySelector("svg"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip");
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	const pc = v => v === null ? "–" : num(100*v, "%", 0);
-	box.querySelector(".hit").addEventListener("mousemove", e => {
+	box.querySelector(".hit").onmousemove = e => {
 		const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse()).x;
 		const t = t0 + (sx - ml)/(W - ml - mr)*(t1 - t0), h = hours.find(h => h[0] <= t && t < h[0] + 3600);
 		if (!h) return;
@@ -1168,8 +1204,8 @@ function nedChart(hours) {
 		const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;
 		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
 		tip.style.top = "10px";
-	});
-	box.querySelector(".hit").addEventListener("mouseleave", () => { tip.style.display = cross.style.display = "none"; });
+	};
+	box.querySelector(".hit").onmouseleave = () => { tip.style.display = cross.style.display = "none"; };
 }
 
 // re-rendering would close the <details> that are open, so remember them
@@ -1369,11 +1405,11 @@ function stepChart(o) {
 			o.series.map(s => '<td class="num">' + ct(at(s, r.start)) + '</td>').join("") +
 			(soc ? '<td class="num">' + pct(socAt(r.start)) + '</td>' : '') + '</tr>').join("") + '</table></details>';
 	const wasOpen = box.querySelector("details[open]") !== null;
-	box.innerHTML = head + '<div class="chart">' + svg + '<div class="tip"></div></div>' + table;
+	box.morph = head + '<div class="chart">' + svg + '<div class="tip"></div></div>' + table;
 	if (wasOpen) box.querySelector("details").open = true;
 
 	const hit = box.querySelector(".hit"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip"), svgEl = box.querySelector("svg");
-	hit.addEventListener("mousemove", e => {
+	hit.onmousemove = e => {
 		/* the svg may be scaled or letterboxed (aspect ratio kept), so
 		 * map through the screen matrix, not the bounding box */
 		const pt = svgEl.getBoundingClientRect(), m = svgEl.getScreenCTM().inverse();
@@ -1392,8 +1428,8 @@ function stepChart(o) {
 		const px = (e.clientX - pt.left);
 		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
 		tip.style.top = "30px";
-	});
-	hit.addEventListener("mouseleave", () => { tip.style.display = cross.style.display = "none"; });
+	};
+	hit.onmouseleave = () => { tip.style.display = cross.style.display = "none"; };
 }
 
 /* rows [start, value...] where the last one may be a sentinel (all values
@@ -1642,9 +1678,11 @@ function renderTrafo() {
 	if (!isFinite(lo)) { box.innerHTML = '<p class="muted">no readings yet</p>'; return; }
 	const span = hi - lo, ys = span > 80 ? 20 : span > 30 ? 10 : 5;
 	lo = Math.floor((lo - 2)/ys)*ys; hi = Math.ceil((hi + 2)/ys)*ys;
-	const W = Math.max(box.clientWidth - 28, 320), H = 150, ml = 44, mr = 12, mt = 8, mb = 22;
+	// the temperatures from mt to tb, the blower (%) from f0 to f1 below it
+	const W = Math.max(box.clientWidth - 28, 320), H = 202, ml = 44, mr = 12, mt = 8, tb = 128, f0 = 156, f1 = 180;
+	const yf = v => f1 - v/100*(f1 - f0);
 	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
-	const y = v => mt + (hi - Math.max(lo, Math.min(hi, v)))/(hi - lo)*(H - mt - mb);
+	const y = v => mt + (hi - Math.max(lo, Math.min(hi, v)))/(hi - lo)*(tb - mt);
 	const sw = c => '<span class="sw" style="background:' + c + '"></span>';
 	let html = '<div class="legend"><span>' + sw("var(--accent)") + 'transformer, plausible (what domoctopus uses)</span>' +
 		'<span>' + sw("var(--muted)") + 'transformer reading, lowest to highest per minute</span>' +
@@ -1653,7 +1691,8 @@ function renderTrafo() {
 		'stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="4 3"/></svg>thermal model</span>' +
 		'<span><svg width="12" height="12" style="vertical-align:middle;margin-right:6px"><circle cx="6" cy="6" r="4" ' +
 		'fill="var(--bad)"/></svg>jump (reading before → after)</span>' +
-		'<span><span class="sw" style="background:var(--warn-bg);height:10px"></span>reading not plausible</span></div>';
+		'<span><span class="sw" style="background:var(--warn-bg);height:10px"></span>reading not plausible</span>' +
+		'<span><span class="sw" style="background:var(--fan);height:10px"></span>blower (its own control, on the raw reading)</span></div>';
 	units.forEach((u, ui) => {
 		const jumps = (T.jumps || []).filter(j => j.unit === u.name);
 		let g = "", last = null;
@@ -1663,7 +1702,7 @@ function renderTrafo() {
 			let k = i;
 			while (k + 1 < n && u.suspect[k + 1]) k++;
 			g += '<rect class="susp" x="' + x(t0 + i*st).toFixed(1) + '" y="' + mt + '" width="' +
-				Math.max(1, x(t0 + (k + 1)*st) - x(t0 + i*st)).toFixed(1) + '" height="' + (H - mt - mb) + '"/>';
+				Math.max(1, x(t0 + (k + 1)*st) - x(t0 + i*st)).toFixed(1) + '" height="' + (tb - mt) + '"/>';
 			i = k;
 		}
 		for (let v = lo; v <= hi; v += ys)
@@ -1693,7 +1732,23 @@ function renderTrafo() {
 				'" y2="' + y(j.to).toFixed(1) + '"/><circle class="jumpdot" cx="' + x(j.t).toFixed(1) + '" cy="' + y(j.to).toFixed(1) + '" r="4"/>' +
 				(j.to > hi || j.to < lo ? '<text x="' + (x(j.t) + 7).toFixed(1) + '" y="' + (y(j.to) + (j.to > hi ? 9 : -3)).toFixed(1) +
 					'" font-size="11" fill="var(--bad)">' + j.to.toFixed(0) + '°</text>' : "");
-		g += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
+		// the blower: an area per minute, 0 to 100 %
+		const fv = u.fan || [];
+		let fa = "";
+		for (let i = 0; i < n; i++) if (fv[i]) {
+			let k = i;
+			while (k + 1 < n && fv[k + 1] === fv[i]) k++;
+			fa += "M" + x(t0 + i*st).toFixed(1) + "," + yf(0).toFixed(1) + "V" + yf(fv[i]).toFixed(1) + "H" +
+				x(t0 + (k + 1)*st).toFixed(1) + "V" + yf(0).toFixed(1) + "Z";
+			i = k;
+		}
+		g += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + yf(0) + '" y2="' + yf(0) + '" stroke="var(--line)"/>' +
+			'<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + yf(100) + '" y2="' + yf(100) + '" stroke="var(--line)"/>' +
+			'<text x="' + (ml - 6) + '" y="' + (yf(100) + 4) + '" text-anchor="end" font-size="11" fill="var(--muted)">100</text>' +
+			'<text x="' + (ml - 6) + '" y="' + (yf(0) + 4) + '" text-anchor="end" font-size="11" fill="var(--muted)">0</text>' +
+			'<text x="' + (ml + 4) + '" y="' + (f0 - 4) + '" font-size="11" fill="var(--muted)">blower %' +
+			(u.fan ? "" : " (not known yet)") + '</text><path class="fanl" d="' + fa + '"/>';
+		g += '<line class="cross" y1="' + mt + '" y2="' + f1 + '" style="display:none"/>' +
 			'<rect class="hit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/>';
 		html += '<h4 style="margin:14px 0 2px">' + esc(u.name) + ' <span class="muted" style="font-weight:normal;font-size:13px">' +
 			(last !== null ? 'transformer ' + num(u.value[last], "°C", 1) + ', reading ' + num(u.raw_max[last], "°C", 1) + ' · ' : "") +
@@ -1714,10 +1769,10 @@ function renderTrafo() {
 		(T.since > T.from ? '; the first reading ' + esc(dayTime(T.since)) : "") +
 		'; a jump: more than ' + (T.jump || 3) + ' K between readings at most ' + (T.jump_seconds || 60) +
 		' s apart (transformer in the configuration)</p>';
-	box.innerHTML = html;
+	box.morph = html;
 	for (const c of box.querySelectorAll(".chart")) {
 		const u = units[+c.dataset.u], svgEl = c.querySelector("svg"), cross = c.querySelector(".cross"), tip = c.querySelector(".tip");
-		c.querySelector(".hit").addEventListener("mousemove", e => {
+		c.querySelector(".hit").onmousemove = e => {
 			const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse()).x;
 			const i = Math.floor(((sx - ml)/(W - ml - mr))*n);
 			if (i < 0 || i >= n) return;
@@ -1729,14 +1784,15 @@ function renderTrafo() {
 					num(u.raw_min[i], "", 1) + "–" + num(u.raw_max[i], "°C", 1)) +
 				(u.suspect[i] ? '<br><span class="muted">not plausible</span>' : "")) +
 				(u.inverter && u.inverter[i] !== null ? '<br>' + sw("var(--inv)") + 'inverter ' + num(u.inverter[i], "°C", 1) : "") +
+				(u.fan && u.fan[i] !== null ? '<br>' + sw("var(--fan)") + 'blower ' + (u.fan[i] ? num(u.fan[i], "%", 0) : "off") : "") +
 				(u.model && u.model[i] !== null ? '<br>' + sw("var(--accent)") + 'model ' + num(u.model[i], "°C", 1) : "") +
 				js.map(j => '<br>' + sw("var(--bad)") + 'jump ' + hhmmss(j.t) + ': ' + num(j.from, "", 1) + ' → ' + num(j.to, "°C", 1)).join("");
 			tip.style.display = "block";
 			const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;
 			tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
 			tip.style.top = "10px";
-		});
-		c.querySelector(".hit").addEventListener("mouseleave", () => { tip.style.display = cross.style.display = "none"; });
+		};
+		c.querySelector(".hit").onmouseleave = () => { tip.style.display = cross.style.display = "none"; };
 	}
 }
 

@@ -11,11 +11,13 @@ CREATE TABLE IF NOT EXISTS transformer_minute (
 	tm_suspect TINYINT NOT NULL,		-- 1: the reading was not plausible
 	tm_inv FLOAT NULL,			-- degrees C, the inverter (heat sink)
 	tm_model FLOAT NULL,			-- degrees C, the thermal model
+	tm_fan TINYINT UNSIGNED NULL,		-- %, the blower, the most in the minute
 	PRIMARY KEY (tm_minute, tm_unit)
 );
 -- a table of before without the inverter or the model
 ALTER TABLE transformer_minute ADD COLUMN IF NOT EXISTS tm_inv FLOAT NULL AFTER tm_suspect;
 ALTER TABLE transformer_minute ADD COLUMN IF NOT EXISTS tm_model FLOAT NULL AFTER tm_inv;
+ALTER TABLE transformer_minute ADD COLUMN IF NOT EXISTS tm_fan TINYINT UNSIGNED NULL AFTER tm_model;
 
 CREATE TABLE IF NOT EXISTS transformer_jump (
 	tj_time DOUBLE NOT NULL,		-- unix time
