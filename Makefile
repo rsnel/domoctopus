@@ -5,7 +5,17 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c
+
+# the tables and views, compiled in and applied by domoctopus when they
+# changed (schema.h); in this order: a view after what it uses
+SCHEMA_SQL = price_views.sql ned.sql plant_outage.sql gas_quote.sql transformer.sql dayplan.sql zonneplan_price.sql
+
+schema_sql.c: $(SCHEMA_SQL) Makefile
+	( echo '#include "schema.h"'; echo 'const schema_file_t schema_files[] = {'; \
+		for f in $(SCHEMA_SQL); do echo "{ \"$$f\","; \
+			sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $$f; echo '},'; done; \
+		echo '};'; echo 'const int schema_nfiles = sizeof(schema_files)/sizeof(schema_files[0]);' ) > $@
 
 # the status page, compiled in
 status_html.c: status.html
@@ -59,6 +69,9 @@ test_sky: test_sky.c sky.c sky.h
 test_aircomode: test_aircomode.c aircomode.c aircomode.h
 	$(CC) $(CFLAGS) -o $@ test_aircomode.c aircomode.c -lm
 
+test_schema: test_schema.c schema.c schema.h schema_sql.c
+	$(CC) $(CFLAGS) -o $@ test_schema.c schema.c schema_sql.c
+
 test_trafo: test_trafo.c trafo.c trafo.h
 	$(CC) $(CFLAGS) -o $@ test_trafo.c trafo.c -lm
 
@@ -74,7 +87,7 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 test_config: test_config.c config.c config.h verbose.c verbose.h batplan.c batplan.h sky.c sky.h trafo.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c batplan.c sky.c -ljansson -lpthread -lm
 
-check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky
+check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema
 	./test_cop
 	./test_codec
 	./test_mbcmd
@@ -89,6 +102,7 @@ check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_so
 	./test_aircomode
 	./test_heatloss
 	./test_sky
+	./test_schema
 
 # check the installed configuration file
 checkconfig: domoctopus
@@ -102,7 +116,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky fuse_sim status_html.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema fuse_sim status_html.c schema_sql.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep

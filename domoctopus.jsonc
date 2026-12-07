@@ -26,7 +26,11 @@
 		"host": "localhost",
 		"user": "sensors",
 		"password": "the_password_goes_here",
-		"database": "sensors"
+		"database": "sensors",
+		// the tables and views of domoctopus (the .sql files) are applied
+		// at the start when they changed; the user needs the rights for
+		// that once (domoctopus says which), false: do it yourself
+		"migrate": true
 	},
 
 	"serial": {

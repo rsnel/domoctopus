@@ -20,3 +20,5 @@ __pycache__/
 test_aircomode
 test_heatloss
 test_sky
+schema_sql.c
+test_schema

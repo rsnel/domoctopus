@@ -1360,6 +1360,7 @@ int config_load(config_t *c, const char *path) {
 	c->mqtt_keepalive = 300;
 	c->db_host = "localhost";
 	c->db_port = 0;
+	c->db_migrate = 1;
 
 	// aircos, airco_defaults, fans and heat_price are checked and used
 	// in a later version, the parts that refer to them in rooms too
@@ -1382,10 +1383,10 @@ int config_load(config_t *c, const char *path) {
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||
-			unpack(database, "database", "{s?: s, s?: i, s: s, s: s, s: s}",
+			unpack(database, "database", "{s?: s, s?: i, s: s, s: s, s: s, s?: b}",
 				"host", &c->db_host, "port", &c->db_port,
 				"user", &c->db_user, "password", &c->db_password,
-				"database", &c->db_name) ||
+				"database", &c->db_name, "migrate", &c->db_migrate) ||
 			unpack(serial, "serial", "{s: s, s: s, s: s}",
 				"p1", &c->serial_p1, "arduino", &c->serial_arduino,
 				"ups_modbus", &c->serial_ups) ||
