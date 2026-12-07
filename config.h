@@ -288,6 +288,7 @@ typedef struct config_s {
 
 	const char *db_host, *db_user, *db_password, *db_name;
 	int db_port;
+	int db_migrate;		/* apply the schema files (schema.h) when they changed */
 
 	const char *serial_p1, *serial_arduino, *serial_ups;
 

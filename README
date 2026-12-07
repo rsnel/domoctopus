@@ -36,6 +36,32 @@ not used anymore.
 Unknown keys, unknown references and the like are errors, with the place
 in the file in the message; check a file with: domoctopus -t -c <file>
 
+Database tables
+---------------
+
+domoctopus applies its own tables and views: the .sql files of SCHEMA_SQL
+in the Makefile (price_views, ned, plant_outage, gas_quote, transformer,
+dayplan, zonneplan_price) are compiled in, and at the start, before
+anything else uses the database, each file that changed since it was
+applied runs again (they are idempotent: CREATE TABLE IF NOT EXISTS, ADD
+COLUMN IF NOT EXISTS, CREATE OR REPLACE VIEW). The table
+domoctopus_schema keeps per file the hash of what was applied. The
+tables it starts from (values, aspects, epex, tax, ...) must be there.
+
+For an update the user of domoctopus needs more than for running. When
+it may not, domoctopus stops (exit status 2) and says which file, which
+statement was refused and the GRANT that is needed, e.g.
+
+  GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP,
+      CREATE VIEW ON `stroom`.* TO 'domoctopus'@'localhost';
+
+Give it that once, as an administrator, and start it again; afterwards
+SELECT, INSERT, UPDATE, DELETE suffice until a next update of the files.
+Or apply the files yourself (mariadb stroom < x.sql) and set "migrate":
+false in "database" of the configuration: then it doesn't look. A new
+table or column: put it in one of the files (idempotent; a view after
+what it uses), test_schema checks that.
+
 Per room, domoctopus publishes the temperature it uses (from the sensors
 of the room) on domoctopus/radiator_<room>/current_temperature, the HA
 climate entity reads it from there.

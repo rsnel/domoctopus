@@ -53,6 +53,7 @@
 #include "batplan.h"
 #include "batsoc.h"
 #include "trafo.h"
+#include "schema.h"
 #include "dayplan.h"
 #include "heatloss.h"
 #include "sky.h"
@@ -3690,9 +3691,107 @@ void free_stmt(void *s) {
 	free(s);
 }
 
+/* stop domoctopus: the database can't be used as it is; the message says
+ * what to do (to stderr and the log, as WARNING does, then exit) */
+static void schema_bail(data_t *d, const char *account, const char *pending, const char *what,
+		const char *stmt, unsigned int err, const char *error) {
+	char user[128] = "", host[128] = "%";
+	const char *at = strrchr(account, '@');
+
+	snprintf(user, sizeof(user), "%.*s", at ? (int)(at - account) : (int)strlen(account), account);
+	if (at) snprintf(host, sizeof(host), "%s", at + 1);
+	WHINE("fatal:database: the tables and views of domoctopus need an update (%s)", pending);
+	WHINE("fatal:database: %s: %.200s", what, stmt);
+	WHINE("fatal:database: ERR%u: %s", err, error);
+	if (schema_denied(err)) {
+		WHINE("fatal:database: '%s'@'%s' may not do that (it needs %s); give it the rights for "
+				"the update once, as an administrator of the database:", user, host, schema_rights(stmt));
+		WHINE("fatal:database:     GRANT %s ON `%s`.* TO '%s'@'%s';", SCHEMA_GRANT, d->cfg.db_name, user, host);
+		WHINE("fatal:database: and start domoctopus again; afterwards it only needs %s "
+				"(until a next update of the tables)", SCHEMA_RUN);
+		WHINE("fatal:database: (or apply the .sql files yourself and set \"migrate\": false "
+				"in \"database\" of the configuration)");
+	} else WHINE("fatal:database: fix the database (or the file), then start domoctopus again");
+	exit(2);
+}
+
+/* apply the schema files (schema.h) that changed since they were applied,
+ * on a connection of its own: an ALTER may take longer than the timeouts
+ * of the queries; it stops domoctopus when that fails */
+static void schema_migrate(data_t *d) {
+	MYSQL *c = mysql_init(NULL);
+	unsigned int connect_timeout = 10, rw_timeout = 3600;
+	char account[256] = "?", pending[512] = "", hash[17], **st;
+	char done[schema_nfiles][17];
+	int have_table = 1, todo = 0;
+	MYSQL_RES *res;
+	MYSQL_ROW row;
+
+	if (!c) FATAL("insufficient memory for a mysql struct");
+	mysql_options(c, MYSQL_OPT_CONNECT_TIMEOUT, &connect_timeout);
+	mysql_options(c, MYSQL_OPT_READ_TIMEOUT, &rw_timeout);
+	mysql_options(c, MYSQL_OPT_WRITE_TIMEOUT, &rw_timeout);
+	if (!mysql_real_connect(c, d->cfg.db_host, d->cfg.db_user, d->cfg.db_password, d->cfg.db_name,
+				d->cfg.db_port, NULL, 0)) {
+		WARNING("database: the schema not checked, connecting failed: ERR%u:%s", mysql_errno(c), mysql_error(c));
+		mysql_close(c);
+		return;
+	}
+	if (!mysql_query(c, "SELECT CURRENT_USER()") && (res = mysql_store_result(c))) {
+		if ((row = mysql_fetch_row(res)) && row[0]) snprintf(account, sizeof(account), "%s", row[0]);
+		mysql_free_result(res);
+	}
+	memset(done, 0, sizeof(done));
+	if (mysql_query(c, "SELECT sch_file, sch_hash FROM domoctopus_schema")) {
+		if (mysql_errno(c) != 1146)	/* ER_NO_SUCH_TABLE: none applied yet */
+			schema_bail(d, account, "domoctopus_schema", "reading", "SELECT sch_file, sch_hash FROM "
+					"domoctopus_schema", mysql_errno(c), mysql_error(c));
+		have_table = 0;
+	} else if ((res = mysql_store_result(c))) {
+		while ((row = mysql_fetch_row(res))) for (int i = 0; i < schema_nfiles; i++)
+			if (row[0] && row[1] && !strcmp(row[0], schema_files[i].name))
+				snprintf(done[i], sizeof(done[i]), "%s", row[1]);
+		mysql_free_result(res);
+	}
+	for (int i = 0; i < schema_nfiles; i++) if (strcmp(done[i], schema_hash_hex(schema_files[i].sql, hash))) {
+		snprintf(pending + strlen(pending), sizeof(pending) - strlen(pending), "%s%s",
+				todo++ ? ", " : "", schema_files[i].name);
+	}
+	if (!todo) {
+		VERBOSE("database: the tables and views are up to date (%d files)", schema_nfiles);
+		mysql_close(c);
+		return;
+	}
+	VERBOSE("database: applying %s as %s", pending, account);
+	if (!have_table) {
+		const char *create = "CREATE TABLE IF NOT EXISTS domoctopus_schema ( "
+			"sch_file VARCHAR(64) NOT NULL PRIMARY KEY, "	/* the .sql file */
+			"sch_hash CHAR(16) NOT NULL, "			/* FNV-1a of it as applied */
+			"sch_applied BIGINT NOT NULL )";		/* unix time */
+		if (mysql_query(c, create)) schema_bail(d, account, pending, "domoctopus_schema",
+				create, mysql_errno(c), mysql_error(c));
+	}
+	for (int i = 0; i < schema_nfiles; i++) {
+		char q[256];
+		int n;
+
+		if (!strcmp(done[i], schema_hash_hex(schema_files[i].sql, hash))) continue;
+		n = schema_split(schema_files[i].sql, &st);
+		for (int k = 0; k < n; k++) if (mysql_query(c, st[k]))
+			schema_bail(d, account, pending, schema_files[i].name, st[k], mysql_errno(c), mysql_error(c));
+		schema_free(st, n);
+		snprintf(q, sizeof(q), "REPLACE INTO domoctopus_schema ( sch_file, sch_hash, sch_applied ) "
+				"VALUES ( '%s', '%s', UNIX_TIMESTAMP() )", schema_files[i].name, hash);
+		if (mysql_query(c, q)) schema_bail(d, account, pending, "domoctopus_schema", q,
+				mysql_errno(c), mysql_error(c));
+		VERBOSE("database: %s applied (%d statements)", schema_files[i].name, n);
+	}
+	mysql_close(c);
+}
+
 void *mysql_thread(void *priv) {
 	data_t *d = priv;
-	int backoff = 1;
+	int backoff = 1, migrated = !d->cfg.db_migrate;
 
 	verbose_set_thread_name("mysql");
 
@@ -3728,6 +3827,12 @@ void *mysql_thread(void *priv) {
 		if (!keep_running) break;
 
 		VERBOSE("connected as %s to database %s", d->cfg.db_user, d->cfg.db_name);
+
+		// once, before the queries of the others are served
+		if (!migrated) {
+			schema_migrate(d);
+			migrated = 1;
+		}
 
 		mq_publishf(d->m, "domoctopus/mysql/status", "connected");
 		VERBOSE("published connected");
