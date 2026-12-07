@@ -8351,7 +8351,7 @@ static const struct {
 	{ "rest_min", "Resting for", "min", "duration", "measurement", 0, NULL, 1 },
 	{ "n_learn", "Calibrations", NULL, NULL, "total_increasing", -1, "mdi:tune", 1 },
 	{ "updated", "Last data", NULL, "timestamp", NULL, -1, NULL, 1 },
-	{ "kwh_extractable", "Extractable energy (worst case)", "kWh", "energy_storage", "measurement", 1,
+	{ "kwh_extractable", "Extractable energy above the reserve (worst case)", "kWh", "energy_storage", "measurement", 1,
 		NULL, 0 },
 	{ "cost_price", "Cost price of the stored energy", "EUR/kWh", NULL, "measurement", 3, "mdi:cash", 0 },
 	{ "cost_value", "Value of the stored energy", "EUR", "monetary", "total", 2, NULL, 0 },
@@ -8528,6 +8528,7 @@ static void soc_tick(data_t *d) {
 	if (!j) return;
 	json_object_set_new(j, "kwh_extractable", json_real(round(1000*x.kwh_ac)/1000));
 	json_object_set_new(j, "extract_hours", json_real(round(100*x.hours)/100));
+	json_object_set_new(j, "reserve", json_real(c->soc_reserve));
 	json_object_set_new(j, "extract_limit", json_string(x.limit == BS_LIMIT_VOLTAGE ? "voltage" :
 				x.limit == BS_LIMIT_RESERVE ? "reserve" : "none"));
 	json_object_set_new(j, "cost_price", isnan(price) ? json_null() :

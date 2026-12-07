@@ -304,6 +304,13 @@ function flatten(o, prefix, out) {
 // markup for kv(), not escaped
 function H(html) { return { html: html }; }
 
+// "the 20 % reserve": the reserve of the battery (soc.reserve in the
+// configuration), for the values that leave it out
+function reserveText() {
+	const r = (S.battery_soc && S.battery_soc.reserve) ?? (S.battery_plan && S.battery_plan.reserve);
+	return r === undefined || r === null ? "the reserve" : "the " + num(r, "%", 0) + " reserve";
+}
+
 // the battery inverters in energy saving: they draw a little from the
 // AC side while the battery slowly discharges, so a negative AC power
 // is not charging then
@@ -790,7 +797,7 @@ function renderSolar() {
 		else {
 			const t = x => dayTime(x);
 			html += kv([["this quarter", H(esc(dp.command) + (dp.power ? " at " + num(dp.power, "kW", 1) : "") + ", " + num(dp.kwh, "kWh", 1) + " of " +
-					num(dp.kwh_max, "kWh", 1) + " above the reserve (" + num(dp.soc, "%", 1) + ")")],
+					num(dp.kwh_max, "kWh", 1) + " above " + reserveText() + " (" + num(dp.soc, "%", 1) + ")")],
 				["prices known until", t(dp.until) + " (" + dp.quarters + " quarters)" +
 					(dp.predicted_until ? ", predicted until " + t(dp.predicted_until) : "")],
 				["expected saving", H((dp.expected_saving === undefined ? "–" : "<b>" + num(dp.expected_saving, "€", 2) + "</b>") +
@@ -954,7 +961,7 @@ function renderSolar() {
 					dayTime(dpn.predicted_until) + '. Estimated highest ' + eur(pp.max) + ' at ' + dayTime(pp.max_at) +
 					', lowest ' + eur(pp.min) + ' at ' + dayTime(pp.min_at) + ' (mean ' + eur(pp.mean) + '). ' +
 					'At the end of the known prices the plan has ' + num(dpn.known_end_kwh, "kWh", 0) + ' of ' +
-					num(dpn.kwh_max, "kWh", 0) + ' above the reserve: it ' + keep + '.</p>';
+					num(dpn.kwh_max, "kWh", 0) + ' above ' + reserveText() + ': it ' + keep + '.</p>';
 			} else if (dpn) html += '<p class="muted"><b>Planner:</b> no estimated prices after the known ones ' +
 				(ned.fit ? '(no forecast after them)' : '(no price model yet)') + '.</p>';
 			html += '</div>';
@@ -1005,9 +1012,10 @@ function renderSolar() {
 					batFlow(soc.power))],
 				["extractable (worst case)", soc.kwh_extractable === undefined ? "–" :
 					H(num(soc.kwh_extractable, "kWh", 1) + " AC in " + num(soc.extract_hours, "h", 1) +
-					" at full power" + (soc.extract_limit === "voltage" ? " " + pill("voltage limits", "warn") : ""))],
+					" at full power, excluding " + reserveText() + (soc.extract_limit === "voltage" ? " " + pill("voltage limits", "warn") : ""))],
 				["cost price", soc.cost_price === undefined ? "–" : soc.cost_price === null ? "– (nothing extractable)" :
-					H(num(soc.cost_price, "€/kWh", 3) + ", value " + num(soc.cost_value, "€", 2))],
+					H(num(soc.cost_price, "€/kWh", 3) + " of the extractable energy (excluding " + reserveText() +
+						"), value " + num(soc.cost_value, "€", 2))],
 				["last full charge", soc.last_full ? dayTime(new Date(soc.last_full).getTime()/1000) : "never"],
 				["capacity", H(num(soc.cap_kwh, "kWh", 1) + ", " + num(soc.cap_ah, "Ah", 0) +
 					", state of health " + num(soc.soh, "%", 1))],
