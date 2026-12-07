@@ -106,13 +106,17 @@ a.ext { color: var(--accent); }
 	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; }
 @media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230;
 	--chg: #40c057; --dis: #e64980; --zero: #9775fa; } }
-/* the outlook: wind and sun stacked under the load (slots 1 and the soc's yellow) */
-.ned { --wind: #257de0; --sun: #d9a400; }
-@media (prefers-color-scheme: dark) { .ned { --wind: #338ced; --sun: #f2c230; } }
-.chart .wind { fill: var(--wind); stroke: none; opacity: .85; }
-.chart .sun { fill: var(--sun); stroke: none; opacity: .85; }
+/* the outlook: wind and sun as lines over their sum, the load; below it
+ * the price, known (solid) and estimated (dashed) */
+.ned { --wind: #257de0; --sun: #d9a400; --price: #c2255c; }
+@media (prefers-color-scheme: dark) { .ned { --wind: #338ced; --sun: #f2c230; --price: #e64980; } }
+.chart .wind { fill: none; stroke: var(--wind); stroke-width: 2; stroke-linejoin: round; }
+.chart .sun { fill: none; stroke: var(--sun); stroke-width: 2; stroke-linejoin: round; }
+.chart .ws { fill: var(--muted); stroke: none; opacity: .16; }
 .chart .load { fill: none; stroke: var(--fg); stroke-width: 2; stroke-linejoin: round; }
-.chart.ned svg { height: 220px; }
+.chart .pknown { fill: none; stroke: var(--price); stroke-width: 2; stroke-linejoin: round; }
+.chart .pest { fill: none; stroke: var(--price); stroke-width: 2; stroke-dasharray: 5 4; stroke-linejoin: round; }
+.chart .unit { fill: var(--muted); font-size: 11px; }
 .chart .day line { stroke: var(--muted); stroke-width: 1; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
@@ -949,8 +953,12 @@ function renderSolar() {
 					'<p class="muted">no forecast</p>') +
 				(ned.hours && ned.hours.length ? '<div class="legend" style="margin-top:10px"><span><span class="sw" style="background:var(--wind)"></span>wind</span>' +
 					'<span><span class="sw" style="background:var(--sun)"></span>sun</span>' +
+					'<span><span class="sw" style="background:var(--muted);opacity:.35;height:10px"></span>wind + sun</span>' +
 					'<span><span class="sw" style="background:var(--fg)"></span>load</span>' +
-					'<span class="muted">the Netherlands, per hour (GW)</span></div><div class="chart ned" id="ned_chart"></div>' +
+					'<span><span class="sw" style="background:var(--price)"></span>price, known (buy)</span>' +
+					'<span><svg width="18" height="10" style="vertical-align:middle;margin-right:6px"><line x1="0" y1="5" x2="18" y2="5" ' +
+					'stroke="var(--price)" stroke-width="2" stroke-dasharray="5 4"/></svg>price, estimated from NED</span>' +
+					'<span class="muted">the Netherlands, per hour</span></div><div class="chart ned" id="ned_chart"></div>' +
 					nedHourTable(ned.hours) : "");
 			// what the planner concludes from it
 			if (dpn && dpn.predicted_until && dpn.predicted_price) {
@@ -1049,57 +1057,85 @@ function nedHourTable(hours) {
 		'<th class="num">DE wind</th><th class="num">DE sun</th><th class="num">est. price</th></tr>' + rows + '</table></details>';
 }
 
-// the outlook per hour: wind and sun stacked under the load; kept as it
-// is when the hours didn't change (the page renders every few seconds,
+// the outlook per hour: wind, sun and their sum against the load (GW),
+// below it the price: known (buy, per quarter) and estimated (per hour);
+// kept as it is when nothing changed (the page renders every few seconds,
 // a hover would flicker)
 let nedNode = null, nedKey = "";
 function nedChart(hours) {
 	const box = $("ned_chart");
 	if (!box || !hours || !hours.length) return;
-	const key = JSON.stringify(hours) + "|" + box.clientWidth;
+	const t0 = hours[0][0], t1 = hours[hours.length - 1][0] + 3600, now = S.time;
+	// the known prices (prices.json, millicent/kWh), the last row a sentinel
+	const pr = P && P.prices ? P.prices : [];
+	const known = [];
+	for (let i = 0; i < pr.length; i++) {
+		const end = i + 1 < pr.length ? pr[i + 1][0] : pr[i][0] + 900;
+		if (pr[i][1] !== null && end > t0 && pr[i][0] < t1) known.push([Math.max(pr[i][0], t0), Math.min(end, t1), pr[i][1]/1000]);
+	}
+	const key = JSON.stringify(hours) + "|" + JSON.stringify(known) + "|" + box.clientWidth;
 	if (nedNode && key === nedKey) {
 		box.replaceWith(nedNode);
 		return;
 	}
 	nedKey = key;
 	nedNode = box;
-	const t0 = hours[0][0], t1 = hours[hours.length - 1][0] + 3600, now = S.time;
-	const hi0 = Math.max(1, ...hours.map(h => Math.max(h[3] || 0, (h[1] || 0) + (h[2] || 0))));
-	const step = niceStep(hi0, 5), hi = Math.ceil(hi0/step)*step;
-	const W = Math.max(box.clientWidth - 28, 320), H = 220, ml = 44, mr = 16, mt = 14, mb = 30;
-	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr), y = v => mt + (hi - v)/hi*(H - mt - mb);
-	// a band per hour (stepped), lo and hi of each hour
-	const band = (lo, up) => {
-		let top = "", bot = "";
-		hours.forEach(h => {
-			const a = x(h[0]).toFixed(1), b = x(h[0] + 3600).toFixed(1);
-			top += (top ? "L" : "M") + a + "," + y(up(h)).toFixed(1) + "L" + b + "," + y(up(h)).toFixed(1);
-			bot = "L" + b + "," + y(lo(h)).toFixed(1) + "L" + a + "," + y(lo(h)).toFixed(1) + bot;
-		});
-		return top + bot + "Z";
+	const est = hours.filter(h => h[7] !== null).map(h => [h[0], h[0] + 3600, 100*h[7]]);
+	const W = Math.max(box.clientWidth - 28, 320), ml = 44, mr = 16;
+	const a0 = 16, a1 = 196, b0 = 222, b1 = 312, H = 340;	/* the two panels, top and bottom */
+	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr);
+	const scale = (vals, n, zero) => {
+		let lo = zero ? 0 : Math.min(0, ...vals), hi = Math.max(1, ...vals);
+		const st = niceStep(hi - lo, n);
+		return { lo: Math.floor(lo/st)*st, hi: Math.ceil(hi/st)*st, st: st };
 	};
-	let g = '<g class="grid axis">';
-	for (let v = 0; v <= hi + 1e-9; v += step)
-		g += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '"/>' +
-			'<text x="' + (ml - 6) + '" y="' + (y(v) + 4).toFixed(1) + '" text-anchor="end">' + +v.toFixed(2) + '</text>';
-	g += '</g><g class="day axis">';
+	const g1 = scale(hours.flatMap(h => [h[3] || 0, (h[1] || 0) + (h[2] || 0)]), 5, true);
+	const g2 = scale(known.map(k => k[2]).concat(est.map(e => e[2])), 3, false);
+	const y1 = v => a1 - (v - g1.lo)/(g1.hi - g1.lo)*(a1 - a0), y2 = v => b1 - (v - g2.lo)/(g2.hi - g2.lo)*(b1 - b0);
+	const steps = (segs, y) => {	/* [from, to, value]: a stepped line, broken at gaps */
+		let d = "", last = null;
+		for (const [f, t, v] of segs) {
+			d += (last === f ? "L" : "M") + x(f).toFixed(1) + "," + y(v).toFixed(1) + "L" + x(t).toFixed(1) + "," + y(v).toFixed(1);
+			last = t;
+		}
+		return d;
+	};
+	const per = k => hours.filter(h => h[k] !== null).map(h => [h[0], h[0] + 3600, h[k]]);
+	let g = "";
+	const axis = (sc, y, unit, top) => {
+		let s = '<g class="grid axis">';
+		for (let v = sc.lo; v <= sc.hi + 1e-9; v += sc.st)
+			s += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '"/>' +
+				'<text x="' + (ml - 6) + '" y="' + (y(v) + 4).toFixed(1) + '" text-anchor="end">' + +v.toFixed(2) + '</text>';
+		return s + '<text class="unit" x="' + (ml + 4) + '" y="' + (top - 4) + '">' + unit + '</text></g>';
+	};
+	g += axis(g1, y1, "GW", a0) + axis(g2, y2, "ct/kWh", b0);
+	g += '<g class="day axis">';
 	for (const h of hours) {
 		const d = new Date(h[0]*1000);
-		if (d.getHours() === 0) g += '<line x1="' + x(h[0]).toFixed(1) + '" x2="' + x(h[0]).toFixed(1) + '" y1="' + mt + '" y2="' + (H - mb + 4) + '"/>';
-		if (d.getHours() === 12) g += '<text x="' + x(h[0]).toFixed(1) + '" y="' + (H - mb + 18) + '" text-anchor="middle">' + dayName(h[0]) + '</text>';
+		if (d.getHours() === 0) g += '<line x1="' + x(h[0]).toFixed(1) + '" x2="' + x(h[0]).toFixed(1) + '" y1="' + a0 + '" y2="' + (b1 + 4) + '"/>';
+		if (d.getHours() === 12) g += '<text x="' + x(h[0]).toFixed(1) + '" y="' + (b1 + 18) + '" text-anchor="middle">' + dayName(h[0]) + '</text>';
 	}
 	g += '</g>';
-	if (now > t0 && now < t1) g += '<rect class="past" x="' + ml + '" y="' + mt + '" width="' + (x(now) - ml).toFixed(1) + '" height="' + (H - mt - mb) + '"/>';
-	g += '<path class="wind" d="' + band(h => 0, h => h[1] || 0) + '"/>' +
-		'<path class="sun" d="' + band(h => h[1] || 0, h => (h[1] || 0) + (h[2] || 0)) + '"/>';
-	let load = "";
-	hours.forEach(h => { if (h[3] !== null) load += (load ? "L" : "M") + x(h[0]).toFixed(1) + "," + y(h[3]).toFixed(1) + "L" + x(h[0] + 3600).toFixed(1) + "," + y(h[3]).toFixed(1); });
-	g += '<path class="load" d="' + load + '"/>';
-	if (now > t0 && now < t1) g += '<g class="now"><line x1="' + x(now).toFixed(1) + '" x2="' + x(now).toFixed(1) + '" y1="' + mt + '" y2="' + (H - mb) + '"/></g>';
-	g += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
+	if (now > t0 && now < t1) for (const [p0, p1] of [[a0, a1], [b0, b1]])
+		g += '<rect class="past" x="' + ml + '" y="' + p0 + '" width="' + (x(now) - ml).toFixed(1) + '" height="' + (p1 - p0) + '"/>';
+	// wind + sun: an area under the lines
+	let ws = "";
+	hours.forEach(h => { const v = y1((h[1] || 0) + (h[2] || 0)).toFixed(1);
+		ws += (ws ? "L" : "M") + x(h[0]).toFixed(1) + "," + v + "L" + x(h[0] + 3600).toFixed(1) + "," + v; });
+	g += '<path class="ws" d="' + ws + "L" + x(t1).toFixed(1) + "," + y1(0).toFixed(1) + "L" + x(t0).toFixed(1) + "," + y1(0).toFixed(1) + 'Z"/>' +
+		'<path class="load" d="' + steps(per(3), y1) + '"/>' +
+		'<path class="wind" d="' + steps(per(1), y1) + '"/>' +
+		'<path class="sun" d="' + steps(per(2), y1) + '"/>';
+	if (g2.lo < 0) g += '<line class="zero" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y2(0).toFixed(1) + '" y2="' + y2(0).toFixed(1) + '"/>';
+	g += '<path class="pest" d="' + steps(est, y2) + '"/><path class="pknown" d="' + steps(known, y2) + '"/>';
+	if (!est.length) g += '<text class="unit" x="' + ((ml + W - mr)/2) + '" y="' + ((b0 + b1)/2) + '" text-anchor="middle">' +
+		'no estimated prices (no price model yet)</text>';
+	if (now > t0 && now < t1) g += '<g class="now"><line x1="' + x(now).toFixed(1) + '" x2="' + x(now).toFixed(1) + '" y1="' + a0 + '" y2="' + b1 + '"/></g>';
+	g += '<line class="cross" y1="' + a0 + '" y2="' + b1 + '" style="display:none"/>' +
 		'<rect class="hit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/>';
 	box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="wind, sun and load ' +
-		'of the Netherlands per hour, the coming days">' + g + '</svg><div class="tip"></div>';
+		'of the Netherlands per hour, and the electricity price known and estimated, the coming days">' + g + '</svg><div class="tip"></div>';
 	const svgEl = box.querySelector("svg"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip");
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	const pc = v => v === null ? "–" : num(100*v, "%", 0);
@@ -1107,12 +1143,16 @@ function nedChart(hours) {
 		const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse()).x;
 		const t = t0 + (sx - ml)/(W - ml - mr)*(t1 - t0), h = hours.find(h => h[0] <= t && t < h[0] + 3600);
 		if (!h) return;
+		const kq = known.filter(k => k[0] < h[0] + 3600 && k[1] > h[0]);
+		const kv = kq.length ? kq.reduce((s, k) => s + k[2]*(Math.min(k[1], h[0] + 3600) - Math.max(k[0], h[0])), 0)/
+			kq.reduce((s, k) => s + Math.min(k[1], h[0] + 3600) - Math.max(k[0], h[0]), 0) : null;
 		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
 		tip.innerHTML = '<b>' + dayName(h[0]) + ' ' + hhmm(h[0]) + '–' + hhmm(h[0] + 3600) + '</b>' +
 			'<br>' + sw("wind") + 'wind ' + num(h[1], "GW", 2) + '<br>' + sw("sun") + 'sun ' + num(h[2], "GW", 2) +
 			'<br>' + sw("fg") + 'load ' + num(h[3], "GW", 2) + '<br>wind + sun ' + pc(h[4]) + ' of the load' +
 			(h[5] !== null ? '<br>Germany: wind ' + pc(h[5]) + ', sun ' + pc(h[6]) : "") +
-			(h[7] !== null ? '<br>est. price ' + num(100*h[7], "ct", 1) : "");
+			(kv !== null ? '<br>' + sw("price") + 'price ' + num(kv, "ct", 1) + (kq.length > 1 ? ' (mean of the quarters)' : '') : "") +
+			(h[7] !== null ? '<br>' + sw("price") + 'estimated ' + num(100*h[7], "ct", 1) : "");
 		tip.style.display = "block";
 		const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;
 		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
