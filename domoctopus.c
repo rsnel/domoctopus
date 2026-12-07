@@ -5649,6 +5649,42 @@ typedef struct ned_day_s {
 static ned_day_t ned_days[NED_DAYS + 2];
 static int ned_ndays;
 
+/* the same per hour, for the chart and the table of the status page */
+typedef struct ned_hour_s {
+	long long start;
+	int n, dn, pn;
+	double wind, solar, load, share, dew, des, psum;
+} ned_hour_t;
+
+static ned_hour_t ned_hourly[(NED_DAYS + 2)*24];
+static int ned_nhourly;
+
+static void ned_hour_add(const ned_row_t *r, double share, double p) {
+	long long h = r->start - r->start%3600;
+	ned_hour_t *x;
+
+	if (!ned_nhourly || ned_hourly[ned_nhourly - 1].start != h) {
+		if (ned_nhourly == (NED_DAYS + 2)*24) return;
+		x = &ned_hourly[ned_nhourly++];
+		memset(x, 0, sizeof(*x));
+		x->start = h;
+	} else x = &ned_hourly[ned_nhourly - 1];
+	x->n++;
+	x->wind += r->wind;
+	x->solar += r->solar;
+	x->load += r->load;
+	x->share += share;
+	if (!r->dew_null && !r->des_null) {
+		x->dew += r->dew;
+		x->des += r->des;
+		x->dn++;
+	}
+	if (isfinite(p)) {
+		x->psum += p;
+		x->pn++;
+	}
+}
+
 static void ned_forecast_row(void *priv) {
 	ned_row_t *r = priv;
 	time_t t = r->start;
@@ -5682,14 +5718,16 @@ static void ned_forecast_row(void *priv) {
 		day->des += r->des;
 		day->dn++;
 	}
+	double p = NAN;
 	if (dayplan.fit.n) {
-		double p = dayplan_predict(r->start, share, r->dew_null ? NAN : r->dew,
+		p = dayplan_predict(r->start, share, r->dew_null ? NAN : r->dew,
 				r->des_null ? NAN : r->des);
 		day->psum += p;
 		day->pn++;
 		if (p < day->pmin) { day->pmin = p; day->pmin_at = r->start; }
 		if (p > day->pmax) { day->pmax = p; day->pmax_at = r->start; }
 	}
+	ned_hour_add(r, share, p);
 }
 
 static json_t *ned_num(double x, double scale) {
@@ -5844,7 +5882,7 @@ static void ned_status(data_t *d, long long q) {
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.dew, .is_null = &r.dew_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.des, .is_null = &r.des_null },
 	};
-	json_t *j, *days = json_array();
+	json_t *j, *days = json_array(), *hours = json_array();
 	char *text;
 
 	ned_series = json_array();
@@ -5853,9 +5891,10 @@ static void ned_status(data_t *d, long long q) {
 				"ORDER BY ned_classification, ned_type", NULL, ned_series_row, &r)) {
 		json_decref(ned_series);
 		json_decref(days);
+		json_decref(hours);
 		return;
 	}
-	ned_ndays = 0;
+	ned_ndays = ned_nhourly = 0;
 	if (!do_mysql_query_rows(d, fres, "SELECT ned_start, "
 				"SUM(IF(ned_type IN (1, 51), ned_volume, 0)), "
 				"SUM(IF(ned_type = 2, ned_volume, 0)), SUM(IF(ned_type = 59, ned_volume, 0)), "
@@ -5886,8 +5925,21 @@ static void ned_status(data_t *d, long long q) {
 			json_object_set_new(dj, "de_wind", x->dn ? ned_num(x->dew/x->dn, 1000) : json_null());
 			json_object_set_new(dj, "de_solar", x->dn ? ned_num(x->des/x->dn, 1000) : json_null());
 		}
-	j = json_pack("{s: I, s: o, s: o, s: i, s: i}", "time", (json_int_t)time(NULL),
-			"series", ned_series, "days", days,
+	// per hour: [ start, wind, sun, load (GW, the mean of the quarters),
+	// share of wind and sun in the load, German wind and sun index,
+	// estimated price (EUR/kWh) ]
+	for (int i = 0; i < ned_nhourly; i++) {
+		ned_hour_t *x = &ned_hourly[i];
+		double q = 4.0/x->n/1e6;	/* kWh per quarter -> GW */
+		json_array_append_new(hours, json_pack("[I, o, o, o, o, o, o, o]", (json_int_t)x->start,
+				ned_num(x->wind*q, 100), ned_num(x->solar*q, 100), ned_num(x->load*q, 100),
+				ned_num(x->share/x->n, 1000),
+				x->dn ? ned_num(x->dew/x->dn, 1000) : json_null(),
+				x->dn ? ned_num(x->des/x->dn, 1000) : json_null(),
+				x->pn ? ned_num(x->psum/x->pn, 10000) : json_null()));
+	}
+	j = json_pack("{s: I, s: o, s: o, s: o, s: i, s: i}", "time", (json_int_t)time(NULL),
+			"series", ned_series, "days", days, "hours", hours,
 			"fit_quarters", dayplan.fit_quarters, "fit_needed", 7*96);
 	if (dayplan.fit.n) json_object_set_new(j, "fit", json_pack("{s: f, s: f, s: f}",
 				"slope", round(10000*dayplan.fit.slope)/10000, "rms", round(10000*dayplan.fit.rms)/10000,

@@ -106,6 +106,14 @@ a.ext { color: var(--accent); }
 	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; }
 @media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230;
 	--chg: #40c057; --dis: #e64980; --zero: #9775fa; } }
+/* the outlook: wind and sun stacked under the load (slots 1 and the soc's yellow) */
+.ned { --wind: #257de0; --sun: #d9a400; }
+@media (prefers-color-scheme: dark) { .ned { --wind: #338ced; --sun: #f2c230; } }
+.chart .wind { fill: var(--wind); stroke: none; opacity: .85; }
+.chart .sun { fill: var(--sun); stroke: none; opacity: .85; }
+.chart .load { fill: none; stroke: var(--fg); stroke-width: 2; stroke-linejoin: round; }
+.chart.ned svg { height: 220px; }
+.chart .day line { stroke: var(--muted); stroke-width: 1; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
 .chart .grid line { stroke: var(--line); stroke-width: 1; }
@@ -892,7 +900,7 @@ function renderSolar() {
 			const ok = age < 3*3600 && fc && fc > now + 86400 && until("load", "current");
 			const pc = v => v === null ? "–" : num(100*v, "%", 0);
 			const eur = v => v === null ? "–" : num(100*v, "ct", 1);
-			html += '<div class="card" style="grid-column: 1 / -1"><h3>Outlook (wind, sun, power stations) ' + (ok ? pill("ok", "on") : pill(!until("load", "current") ? "load missing" : age >= 3*3600 ?
+			html += '<div class="card ned" style="grid-column: 1 / -1"><h3>Outlook (wind, sun, power stations) ' + (ok ? pill("ok", "on") : pill(!until("load", "current") ? "load missing" : age >= 3*3600 ?
 				"fetched " + Math.round(age/3600) + " h ago" : "short forecast", "warn")) + '</h3>' +
 				'<p>' + [["wind", "wind on land"], ["wind_offshore", "wind at sea"], ["solar", "solar"], ["load", "load"]].map(([k, name]) =>
 					'<b>' + name + '</b> measured until ' + (until(k, "current") ? dayTime(until(k, "current")) : "–") +
@@ -931,7 +939,12 @@ function renderSolar() {
 					'German wind below 15 %, when known); ' + (ned.fr_nuclear ? 'FR nuclear out: unavailable ' +
 					'at noon (REMIT); ' : '') + 'est. price: buy, from the price model (the known prices ' +
 					'are in the chart above)</p>' :
-					'<p class="muted">no forecast</p>');
+					'<p class="muted">no forecast</p>') +
+				(ned.hours && ned.hours.length ? '<div class="legend" style="margin-top:10px"><span><span class="sw" style="background:var(--wind)"></span>wind</span>' +
+					'<span><span class="sw" style="background:var(--sun)"></span>sun</span>' +
+					'<span><span class="sw" style="background:var(--fg)"></span>load</span>' +
+					'<span class="muted">the Netherlands, per hour (GW)</span></div><div class="chart ned" id="ned_chart"></div>' +
+					nedHourTable(ned.hours) : "");
 			// what the planner concludes from it
 			if (dpn && dpn.predicted_until && dpn.predicted_price) {
 				const pp = dpn.predicted_price, full = dpn.kwh_max ? dpn.known_end_kwh/dpn.kwh_max : 0;
@@ -1006,6 +1019,98 @@ function renderSolar() {
 		html += '</div>';
 	}
 	$("solar_g").innerHTML = html;
+	nedChart(S.ned && S.ned.hours);
+}
+
+// the outlook per hour: a table, by day
+function nedHourTable(hours) {
+	const pc = v => v === null ? "–" : num(100*v, "%", 0), gw = v => v === null ? "–" : num(v, "", 2);
+	let day = null, rows = "";
+	for (const h of hours) {
+		const d = new Date(h[0]*1000).toDateString();
+		if (d !== day) {
+			day = d;
+			rows += '<tr><td colspan="8"><b>' + dayName(h[0]) + '</b></td></tr>';
+		}
+		rows += '<tr><td>' + hhmm(h[0]) + '</td><td class="num">' + gw(h[1]) + '</td><td class="num">' + gw(h[2]) +
+			'</td><td class="num">' + gw(h[3]) + '</td><td class="num">' + pc(h[4]) + '</td><td class="num">' + pc(h[5]) +
+			'</td><td class="num">' + pc(h[6]) + '</td><td class="num">' + (h[7] === null ? "–" : num(100*h[7], "ct", 1)) + '</td></tr>';
+	}
+	return '<details><summary>per hour (' + hours.length + ' hours)</summary><table><tr><th>Hour</th>' +
+		'<th class="num">wind GW</th><th class="num">sun GW</th><th class="num">load GW</th><th class="num">wind + sun</th>' +
+		'<th class="num">DE wind</th><th class="num">DE sun</th><th class="num">est. price</th></tr>' + rows + '</table></details>';
+}
+
+// the outlook per hour: wind and sun stacked under the load; kept as it
+// is when the hours didn't change (the page renders every few seconds,
+// a hover would flicker)
+let nedNode = null, nedKey = "";
+function nedChart(hours) {
+	const box = $("ned_chart");
+	if (!box || !hours || !hours.length) return;
+	const key = JSON.stringify(hours) + "|" + box.clientWidth;
+	if (nedNode && key === nedKey) {
+		box.replaceWith(nedNode);
+		return;
+	}
+	nedKey = key;
+	nedNode = box;
+	const t0 = hours[0][0], t1 = hours[hours.length - 1][0] + 3600, now = S.time;
+	const hi0 = Math.max(1, ...hours.map(h => Math.max(h[3] || 0, (h[1] || 0) + (h[2] || 0))));
+	const step = niceStep(hi0, 5), hi = Math.ceil(hi0/step)*step;
+	const W = Math.max(box.clientWidth - 28, 320), H = 220, ml = 44, mr = 16, mt = 14, mb = 30;
+	const x = t => ml + (t - t0)/(t1 - t0)*(W - ml - mr), y = v => mt + (hi - v)/hi*(H - mt - mb);
+	// a band per hour (stepped), lo and hi of each hour
+	const band = (lo, up) => {
+		let top = "", bot = "";
+		hours.forEach(h => {
+			const a = x(h[0]).toFixed(1), b = x(h[0] + 3600).toFixed(1);
+			top += (top ? "L" : "M") + a + "," + y(up(h)).toFixed(1) + "L" + b + "," + y(up(h)).toFixed(1);
+			bot = "L" + b + "," + y(lo(h)).toFixed(1) + "L" + a + "," + y(lo(h)).toFixed(1) + bot;
+		});
+		return top + bot + "Z";
+	};
+	let g = '<g class="grid axis">';
+	for (let v = 0; v <= hi + 1e-9; v += step)
+		g += '<line x1="' + ml + '" x2="' + (W - mr) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '"/>' +
+			'<text x="' + (ml - 6) + '" y="' + (y(v) + 4).toFixed(1) + '" text-anchor="end">' + +v.toFixed(2) + '</text>';
+	g += '</g><g class="day axis">';
+	for (const h of hours) {
+		const d = new Date(h[0]*1000);
+		if (d.getHours() === 0) g += '<line x1="' + x(h[0]).toFixed(1) + '" x2="' + x(h[0]).toFixed(1) + '" y1="' + mt + '" y2="' + (H - mb + 4) + '"/>';
+		if (d.getHours() === 12) g += '<text x="' + x(h[0]).toFixed(1) + '" y="' + (H - mb + 18) + '" text-anchor="middle">' + dayName(h[0]) + '</text>';
+	}
+	g += '</g>';
+	if (now > t0 && now < t1) g += '<rect class="past" x="' + ml + '" y="' + mt + '" width="' + (x(now) - ml).toFixed(1) + '" height="' + (H - mt - mb) + '"/>';
+	g += '<path class="wind" d="' + band(h => 0, h => h[1] || 0) + '"/>' +
+		'<path class="sun" d="' + band(h => h[1] || 0, h => (h[1] || 0) + (h[2] || 0)) + '"/>';
+	let load = "";
+	hours.forEach(h => { if (h[3] !== null) load += (load ? "L" : "M") + x(h[0]).toFixed(1) + "," + y(h[3]).toFixed(1) + "L" + x(h[0] + 3600).toFixed(1) + "," + y(h[3]).toFixed(1); });
+	g += '<path class="load" d="' + load + '"/>';
+	if (now > t0 && now < t1) g += '<g class="now"><line x1="' + x(now).toFixed(1) + '" x2="' + x(now).toFixed(1) + '" y1="' + mt + '" y2="' + (H - mb) + '"/></g>';
+	g += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
+		'<rect class="hit" x="' + ml + '" y="0" width="' + (W - ml - mr) + '" height="' + H + '" fill="transparent"/>';
+	box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="wind, sun and load ' +
+		'of the Netherlands per hour, the coming days">' + g + '</svg><div class="tip"></div>';
+	const svgEl = box.querySelector("svg"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip");
+	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
+	const pc = v => v === null ? "–" : num(100*v, "%", 0);
+	box.querySelector(".hit").addEventListener("mousemove", e => {
+		const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse()).x;
+		const t = t0 + (sx - ml)/(W - ml - mr)*(t1 - t0), h = hours.find(h => h[0] <= t && t < h[0] + 3600);
+		if (!h) return;
+		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
+		tip.innerHTML = '<b>' + dayName(h[0]) + ' ' + hhmm(h[0]) + '–' + hhmm(h[0] + 3600) + '</b>' +
+			'<br>' + sw("wind") + 'wind ' + num(h[1], "GW", 2) + '<br>' + sw("sun") + 'sun ' + num(h[2], "GW", 2) +
+			'<br>' + sw("fg") + 'load ' + num(h[3], "GW", 2) + '<br>wind + sun ' + pc(h[4]) + ' of the load' +
+			(h[5] !== null ? '<br>Germany: wind ' + pc(h[5]) + ', sun ' + pc(h[6]) : "") +
+			(h[7] !== null ? '<br>est. price ' + num(100*h[7], "ct", 1) : "");
+		tip.style.display = "block";
+		const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;
+		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
+		tip.style.top = "10px";
+	});
+	box.querySelector(".hit").addEventListener("mouseleave", () => { tip.style.display = cross.style.display = "none"; });
 }
 
 // re-rendering would close the <details> that are open, so remember them
@@ -1509,13 +1614,13 @@ function renderTrafo() {
 			g += '<text x="' + x(t).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="11" fill="var(--muted)">' +
 				(new Date(t*1000).getHours() === 0 ? esc(dayName(t)) : hhmm(t)) + '</text>';
 		// the readings: a stroke per minute from lowest to highest
-		let raw = "", pl = "", il = "", ml = "", pen = false, ipen = false, mpen = false, ilast = null;
+		let raw = "", pl = "", il = "", mdl = "", pen = false, ipen = false, mpen = false, ilast = null;
 		const iv = u.inverter || [], mv = u.model || [];
 		for (let i = 0; i < n; i++) {
 			const xm = x(t0 + i*st + st/2).toFixed(1);
 			if (u.raw_min[i] !== null) raw += "M" + xm + "," + y(u.raw_max[i]).toFixed(1) + "V" + y(u.raw_min[i]).toFixed(1);
 			if (mv[i] === null || mv[i] === undefined) mpen = false;
-			else { ml += (mpen ? "L" : "M") + xm + "," + y(mv[i]).toFixed(1); mpen = true; }
+			else { mdl += (mpen ? "L" : "M") + xm + "," + y(mv[i]).toFixed(1); mpen = true; }
 			if (iv[i] === null || iv[i] === undefined) ipen = false;
 			else { il += (ipen ? "L" : "M") + xm + "," + y(iv[i]).toFixed(1); ipen = true; ilast = i; }
 			if (u.value[i] === null) { pen = false; continue; }
@@ -1523,7 +1628,7 @@ function renderTrafo() {
 			pen = true;
 		}
 		g += '<path class="raw" d="' + raw + '"/><path class="invl" d="' + il + '"/><path class="plaus" d="' + pl + '"/>' +
-			'<path class="modl" d="' + ml + '"/>';
+			'<path class="modl" d="' + mdl + '"/>';
 		for (const j of jumps)
 			g += '<line class="jump" x1="' + x(j.t).toFixed(1) + '" x2="' + x(j.t).toFixed(1) + '" y1="' + y(j.from).toFixed(1) +
 				'" y2="' + y(j.to).toFixed(1) + '"/><circle class="jumpdot" cx="' + x(j.t).toFixed(1) + '" cy="' + y(j.to).toFixed(1) + '" r="4"/>' +
