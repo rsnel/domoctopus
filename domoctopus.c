@@ -5002,6 +5002,12 @@ static struct {
 	int cmd_full;			/* with its power level (dayplan.h) */
 	double cmd_power;		/* W AC of CHARGE and DISCHARGE, NAN: others */
 	double cmd_e;
+	/* the command planned for the next quarter, from the energy the plan
+	 * expects then: used at its start until the planner made the real one
+	 * (that takes seconds: prices, the fit of NED); without it the battery
+	 * plan fell back to the table commands for those seconds */
+	int cmd_next, cmd_next_valid;
+	double cmd_next_power;
 	/* the gas price per gas day, EUR/m3 */
 	int gn;
 	long long gstart[DAYPLAN_GAS_MAX];
@@ -7498,6 +7504,16 @@ static void dayplan_manage(data_t *d) {
 				dayplan.q[0].net, dayplan.plan_until);
 		dayplan_store(d, soc);
 	} else VERBOSE("day planner: new prices, planned until %lld", dayplan.plan_until);
+	// the next quarter, for its first seconds (dayplan_which): from the
+	// energy at the end of this one, as planned
+	dayplan.cmd_next_valid = 0;
+	if (dayplan.plan.n > 1 && total > 1) {
+		double g, e1 = dp_step(&p, dayplan.cmd_full, newq ? e : dayplan.cmd_e, dayplan.q[0].net, &g);
+		int full = dp_command_qfull(&p, &dayplan.plan, dayplan.q, 1, fmin(emax, fmax(0, e1)));
+		dayplan.cmd_next = DP_CMD(full);
+		dayplan.cmd_next_power = dayplan_power_of(c, &p, full);
+		dayplan.cmd_next_valid = 1;
+	}
 
 	char *text = dayplan_json(d, e, emax, soc, known);
 	if (!text) return;
@@ -7816,21 +7832,39 @@ static void airco_manage(data_t *d) {
 	pthread_mutex_unlock(&d->solar_mutex);
 }
 
+/* the start of a quarter, the planner hasn't made its command yet: the
+ * one it planned for it a quarter ago is used, for at most this long */
+#define DAYPLAN_NEXT_GRACE	300	/* s */
+
+/* 1: the command of this quarter, 2: the planned one of the next quarter
+ * (it just started), 0: none */
+static int dayplan_which_at(time_t t) {
+	long long q = t - t%DAYPLAN_QUARTER;
+
+	if (!dayplan.cmd_start) return 0;
+	if (dayplan.cmd_start == q) return 1;
+	if (dayplan.cmd_start == q - DAYPLAN_QUARTER && dayplan.cmd_next_valid && t - q < DAYPLAN_NEXT_GRACE)
+		return 2;
+	return 0;
+}
+
+static int dayplan_which(void) {
+	return dayplan_which_at(time(NULL));
+}
+
 /* the power (W) of the command of the planner for this quarter, NAN: none
  * (full power, or not CHARGE/DISCHARGE) */
 static double dayplan_command_power(void) {
-	time_t t = time(NULL);
+	int w = dayplan_which();
 
-	if (!dayplan.cmd_start || dayplan.cmd_start != t - t%DAYPLAN_QUARTER) return NAN;
-	return dayplan.cmd_power;
+	return w == 1 ? dayplan.cmd_power : w == 2 ? dayplan.cmd_next_power : NAN;
 }
 
 /* the command of the planner for this quarter, -1: none */
 static int dayplan_command(void) {
-	time_t t = time(NULL);
+	int w = dayplan_which();
 
-	if (!dayplan.cmd_start || dayplan.cmd_start != t - t%DAYPLAN_QUARTER) return -1;
-	return dayplan.cmd;
+	return w == 1 ? dayplan.cmd : w == 2 ? dayplan.cmd_next : -1;
 }
 
 /* the commands of the battery from the database (table commands, each
