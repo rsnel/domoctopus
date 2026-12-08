@@ -208,7 +208,8 @@ static int parse_relay(json_t *j, const char *where, json_t *boards,
 	if (!(b = json_object_get(boards, board)))
 		return fail(where, "unknown relay board \"%s\"", board);
 
-	if (unpack(b, "relay_boards", "{s: s, s?: o}", "topic", &btopic, "notes", &notes)) return -1;
+	if (unpack(b, "relay_boards", "{s: s, s?: o, s?: s}", "topic", &btopic, "notes", &notes,
+				"host", &(const char *){ NULL })) return -1;
 
 	if (channel < 1) return fail(where, "channel must be 1 or more");
 
@@ -239,7 +240,8 @@ static int parse_boards(config_t *c, json_t *j) {
 		const char *ch;
 
 		snprintf(where, sizeof(where), "relay_boards.%s", id);
-		if (unpack(b, where, "{s: s, s?: o}", "topic", &board->topic, "notes", &notes)) return -1;
+		if (unpack(b, where, "{s: s, s?: o, s?: s}", "topic", &board->topic, "notes", &notes,
+					"host", &board->host)) return -1;
 		board->id = id;
 		board->out_topic = xasprintf("%s/out/#", board->topic);
 		if (!notes) continue;
@@ -414,13 +416,13 @@ static int parse_supply(config_t *c, json_t *j) {
 static int parse_boiler(config_t *c, json_t *j) {
 	json_t *t, *supply = NULL;
 
-	if (unpack(j, "boiler", "{s: s, s: s, s: F, s: F, s?: o, s: o}",
+	if (unpack(j, "boiler", "{s: s, s: s, s: F, s: F, s?: o, s: o, s?: s}",
 				"data_topic", &c->boiler_topic,
 				"heatingtemp_topic", &c->heatingtemp_topic,
 				"min_supply_temp", &c->min_supply_temp,
 				"max_supply_temp", &c->max_supply_temp,
 				"supply", &supply,
-				"thermostat", &t)) return -1;
+				"thermostat", &t, "host", &c->boiler_host)) return -1;
 
 	if (c->min_supply_temp > c->max_supply_temp)
 		return fail("boiler", "min_supply_temp is above max_supply_temp");

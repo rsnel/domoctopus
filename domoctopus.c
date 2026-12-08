@@ -12432,6 +12432,9 @@ void *netwatch_thread(void *priv) {
 	}
 	for (int i = 0; i < c->no_aircos; i++) if (c->aircos[i].host && !nw_local(c->aircos[i].host))
 		nw_add(w, c->aircos[i].id, nw_url_host(c->aircos[i].host, host, sizeof(host)));
+	for (int i = 0; i < c->no_boards; i++)
+		if (c->boards[i].host) nw_add(w, c->boards[i].id, c->boards[i].host);
+	if (c->boiler_host) nw_add(w, "ems-esp", c->boiler_host);
 	if (!nw_local(c->mqtt_host)) nw_add(w, "mqtt", c->mqtt_host);
 	if (!nw_local(c->db_host)) nw_add(w, "database", c->db_host);
 	for (int i = 0; i < c->netwatch_n; i++) nw_add(w, c->netwatch_names[i], c->netwatch_hosts[i]);

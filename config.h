@@ -47,6 +47,7 @@ typedef struct board_value_s {
 typedef struct board_s {
 	const char *id;
 	const char *topic;		/* /dingtian/relay1234 */
+	const char *host;		/* for netwatch, NULL: not pinged */
 	char *out_topic;		/* <topic>/out/#, subscribed */
 	/* notes: what a channel that domoctopus does not use is for (the
 	 * status page) */
@@ -315,6 +316,7 @@ typedef struct config_s {
 
 	/* boiler and thermostat */
 	const char *boiler_topic, *heatingtemp_topic;
+	const char *boiler_host;	/* the EMS gateway (ems-esp), for netwatch, NULL: not pinged */
 	double min_supply_temp, max_supply_temp;
 	/* boiler.supply: how the supply temperature (heatingtemp, the
 	 * boiler's own cap on the flow temperature) is chosen; ONOFF:

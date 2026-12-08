@@ -1085,7 +1085,9 @@ Watching the network ("netwatch", netwatch.c)
 To find out where the energy meter goes missing (its datagrams stopped
 for 16 or 30 s a dozen times a night, the Sunny Island logged
 "Communication with meter faulty" at the same moments), domoctopus pings
-every second (ICMP echo) the inverters, the aircos, the MQTT broker and
+every second (ICMP echo) the inverters, the aircos, the relay boards and
+the EMS gateway (when they have a "host": relay_boards.<id>.host,
+boiler.host), the MQTT broker and
 the database (when not on this machine), the energy meter itself (the
 address its datagrams come from) and the "targets" of "netwatch" (the
 switches and the router on the way: name: host). An answer slower than

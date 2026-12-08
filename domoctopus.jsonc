@@ -259,11 +259,11 @@
 	// relay boards; a relay is { "board": <id>, "channel": <n> },
 	// command topic <topic>/in/r<n>, state topic <topic>/out/r<n>;
 	// notes: what the channels that domoctopus doesn't use are for (the
-	// status page shows it)
+	// status page shows it); host (optional): netwatch pings the board
 	"relay_boards": {
 		"dingtian01": { "topic": "/dingtian/relay1234",
 			"notes": { "6": "garden lights (switched by hand)", "7": "spare, wired to the attic" } },
-		"dingtian02": { "topic": "/dingtian/relay5678" }	// TODO leading / like relay1234?
+		"dingtian02": { "topic": "/dingtian/relay5678", "host": "dingtian02.example.org" }	// TODO leading / like relay1234?
 	},
 
 	// the heat source that everything hangs on
@@ -273,6 +273,7 @@
 	// get more, up to max_supply_temp, the value set in HA (number
 	// max_heatingtemp), see "supply"
 	"boiler": {
+		"host": "ems-esp.example.org",			// optional: netwatch pings it
 		"data_topic": "ems-esp/boiler_data",		// tapwateractive, heatingpump, heatingtemp
 		"heatingtemp_topic": "ems-esp/boiler/heatingtemp",
 		"min_supply_temp": 45,				// floor heating
