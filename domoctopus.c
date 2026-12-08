@@ -275,6 +275,8 @@ typedef struct mysql_s {
 	pthread_cond_t cond;
 	int stopped; /* set by mysql thread on exit, protected by mutex */
 	int stop; /* set by main at shutdown, protected by mutex */
+	int down; /* no connection: requests fail at once (not queued for the
+		     minute the reconnect may take); protected by mutex */
 } mysql_t;
 
 typedef struct version_s {
@@ -1531,8 +1533,10 @@ static int mysql_query_common(data_t *d, MYSQL_BIND *bind_result, const char *qu
 
 	pthread_mutex_lock(&c.mutex);
 	pthread_mutex_lock(&d->sql.mutex);
-	if (d->sql.stopped) {
-		// the mysql thread is gone, nobody would ever answer
+	if (d->sql.stopped || d->sql.down) {
+		// the mysql thread is gone, nobody would ever answer; or the
+		// database is away: fail now, the callers carry on with what
+		// they have (the battery control may not wait for a reconnect)
 		pthread_mutex_unlock(&d->sql.mutex);
 		pthread_mutex_unlock(&c.mutex);
 		return -1;
@@ -3518,12 +3522,32 @@ typedef struct stmt_s {
 	unsigned int field_count;
 } stmt_t;
 
+/* the connection is gone (not an error of the query): reconnect */
+static int mysql_lost(unsigned int err) {
+	return err == CR_SERVER_GONE_ERROR || err == CR_SERVER_LOST || err == CR_CONNECTION_ERROR ||
+		err == CR_CONN_HOST_ERROR || err == CR_SERVER_LOST_EXTENDED;
+}
+
+/* fail the requests in the queue (the connection is gone), with m->mutex */
+static void mysql_fail_queue(mysql_t *m) {
+	while (m->first) {
+		mysql_command_t *c = m->first;
+		m->first = c->next;
+		pthread_mutex_lock(&c->mutex);
+		c->ret = -1;
+		c->done = 1;
+		pthread_cond_signal(&c->cond);
+		pthread_mutex_unlock(&c->mutex);
+	}
+	m->last = &m->first;
+}
+
 void mysql_loop(data_t *d) {
 	mysql_t *m = &d->sql;
 	struct timeval now;
         struct timespec timeout;
 	mysql_command_t *c;
-	int ret;
+	int ret, lost = 0;
 
 	pthread_mutex_lock(&m->mutex);
 
@@ -3553,6 +3577,7 @@ void mysql_loop(data_t *d) {
 
 				if (mysql_stmt_prepare(stmt->stmt, c->query, strlen(c->query))) {
 					WARNING("mysql_stmt_prepare(\"%s\"): %s", c->query, mysql_stmt_error(stmt->stmt));
+					lost = mysql_lost(mysql_stmt_errno(stmt->stmt));
 					// remove it, otherwise every later request with this
 					// query would execute an unprepared statement
 					shashtbl_del_elt(&m->stmts, stmt);
@@ -3573,6 +3598,7 @@ void mysql_loop(data_t *d) {
 
 			if (mysql_stmt_execute(stmt->stmt)) {
 				WARNING("mysql_stmt_execute: %s", mysql_stmt_error(stmt->stmt));
+				lost = mysql_lost(mysql_stmt_errno(stmt->stmt));
 				goto end;
 			}
 
@@ -3637,6 +3663,18 @@ end:
 			c->done = 1;
 			pthread_cond_signal(&c->cond);
 			pthread_mutex_unlock(&c->mutex);
+			if (lost) {
+				// before: every request in the queue failed on the
+				// dead connection, and the reconnect only came when
+				// the queue was empty: with the meters inserting all
+				// the time, never (5 minutes of "Server has gone
+				// away", then a lookup that failed was fatal)
+				WARNING("the connection to the database is lost, reconnecting");
+				m->down = 1;
+				mysql_fail_queue(m);
+				pthread_mutex_unlock(&m->mutex);
+				return;
+			}
 		}
 		m->last = &m->first;
 
@@ -3651,6 +3689,10 @@ end:
 			else if (ret != 0) {
 				// we deal with other errors by trying to reconnect
 				WARNING("mysql_ping:ERR%u:%s", mysql_errno(m->mysql), mysql_error(m->mysql));
+				pthread_mutex_lock(&m->mutex);
+				m->down = 1;
+				mysql_fail_queue(m);
+				pthread_mutex_unlock(&m->mutex);
 				// loop to reconnect without calling close!
 				return;
 			}
@@ -3827,6 +3869,9 @@ void *mysql_thread(void *priv) {
 		if (!keep_running) break;
 
 		VERBOSE("connected as %s to database %s", d->cfg.db_user, d->cfg.db_name);
+		pthread_mutex_lock(&m->mutex);
+		m->down = 0;
+		pthread_mutex_unlock(&m->mutex);
 
 		// once, before the queries of the others are served
 		if (!migrated) {
@@ -7397,9 +7442,12 @@ static void dayplan_manage(data_t *d) {
 
 	if (dayplan_energy(d, &e, &emax, &soc)) {
 		if (!dayplan.warned_soc) WARNING("day planner: no estimate of the state of charge, "
-				"no plan");
+				"no plan%s", newq ? "" : " (the command of this quarter stays)");
 		dayplan.warned_soc = 1;
-		dayplan.cmd_start = 0;
+		// during a quarter the command made at its start stays (the
+		// database away for a moment made it Idle in the middle of a
+		// charge); a new quarter without an estimate: none
+		if (newq) dayplan.cmd_start = 0;
 		return;
 	}
 	dayplan.warned_soc = 0;
@@ -7410,6 +7458,7 @@ static void dayplan_manage(data_t *d) {
 	if (!known) {
 		if (!dayplan.warned_prices) WARNING("day planner: no prices for this quarter, no plan");
 		dayplan.warned_prices = 1;
+		if (!newq) return;	/* the plan and command of this quarter stay */
 		dp_free(&dayplan.plan);
 		dayplan.plan_start = 0;
 		dayplan.cmd_start = 0;
@@ -9019,6 +9068,20 @@ start:
 	return NULL;
 }
 
+/* a lookup the program can't do without: when the database is away it is
+ * tried again (every 5 s) instead of taking "not found" for an answer;
+ * only a real "not found" is fatal (in the caller) */
+static void db_lookup(data_t *d, MYSQL_BIND *res, const char *query, MYSQL_BIND *param,
+		const char *what, const char *name) {
+	int warned = 0;
+
+	while (do_mysql_query(d, res, query, param) < 0 && keep_running) {
+		if (!warned++) WARNING("looking up %s %s in the database failed, trying again every 5 s", what, name);
+		if (interruptible_sleep(5000)) break;
+	}
+	if (warned) VERBOSE("looking up %s %s in the database: done", what, name);
+}
+
 int get_source_id(data_t *d, char *source) {
 	int source_id = 0;
 	unsigned long length = strlen(source);
@@ -9037,7 +9100,7 @@ int get_source_id(data_t *d, char *source) {
 		.is_unsigned = 0
 	};
 
-	do_mysql_query(d, &bind_result, "SELECT source_id FROM sources WHERE source_uid = ?", &bind_param);
+	db_lookup(d, &bind_result, "SELECT source_id FROM sources WHERE source_uid = ?", &bind_param, "source", source);
 
 	SUBVERBOSE(LOG_DATABASE, "source_id query done %d %d", source_id, is_null);
 
@@ -9063,7 +9126,7 @@ int get_unit_id(data_t *d, const char *unit) {
 		.is_unsigned = 0
 	};
 
-	do_mysql_query(d, &bind_result, "SELECT unit_id FROM units WHERE unit = ?", &bind_param);
+	db_lookup(d, &bind_result, "SELECT unit_id FROM units WHERE unit = ?", &bind_param, "unit", unit);
 
 	SUBVERBOSE(LOG_DATABASE, "unit_id query done %d", unit_id);
 
@@ -9095,7 +9158,8 @@ int get_quantity_id(data_t *d, const char *quantity, int unit_id) {
 		.buffer = &quantity_id,
 	};
 
-	do_mysql_query(d, &bind_result, "SELECT quantity_id FROM quantities WHERE quantity = ? AND unit_id = ?", bind_param);
+	db_lookup(d, &bind_result, "SELECT quantity_id FROM quantities WHERE quantity = ? AND unit_id = ?", bind_param,
+			"quantity", quantity);
 
 	SUBVERBOSE(LOG_DATABASE, "quantity_id query done %d", quantity_id);
 
