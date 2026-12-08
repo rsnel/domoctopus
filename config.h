@@ -445,6 +445,12 @@ typedef struct config_s {
 	int airco_keep_floor;
 	double airco_cool_from;		/* C outside, auto: cool from here on, below heat */
 	double airco_cool_margin;	/* C, auto: cool a room this much above its setpoint */
+	/* netwatch.h: ping the devices every second, log around an outage */
+	int netwatch;			/* on (default) */
+	double netwatch_rtt_warn;	/* ms */
+	int netwatch_summary;		/* s between the summaries */
+	const char *netwatch_names[16], *netwatch_hosts[16];	/* more targets */
+	int netwatch_n;
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

@@ -54,6 +54,10 @@
 #include "batsoc.h"
 #include "trafo.h"
 #include "schema.h"
+#include "netwatch.h"
+#include <netdb.h>
+#include <netinet/ip.h>
+#include <netinet/ip_icmp.h>
 #include "dayplan.h"
 #include "heatloss.h"
 #include "sky.h"
@@ -651,6 +655,9 @@ typedef struct data_s {
 	fuse_t fuse[3];
 	double fuse_heard;		/* monotonic s (fraction), 0: never */
 	double emeter_heard;		/* monotonic s, last valid datagram, 0: never */
+	nw_t nw;			/* netwatch.h, under nw_mutex */
+	pthread_mutex_t nw_mutex;
+	int nw_on;
 	/* the last complete P1 telegram, the fallback for the grid and the
 	 * fuses when the energy meter is gone (under e.mutex) */
 	struct {
@@ -9615,6 +9622,17 @@ start:
 			analyze_buffer(buf, buf_len);
 
 			// the fuses heat with the currents of the phases
+			// netwatch: the datagrams of the energy meter (not the
+			// other SMA multicast)
+			if (d->nw_on && data.e.valid == 1) {
+				struct timespec rt;
+				char from[48];
+				clock_gettime(CLOCK_REALTIME, &rt);
+				inet_ntop(AF_INET, &addr.sin_addr, from, sizeof(from));
+				pthread_mutex_lock(&d->nw_mutex);
+				nw_emeter(&d->nw, rt.tv_sec + rt.tv_nsec/1e9, from);
+				pthread_mutex_unlock(&d->nw_mutex);
+			}
 			if (data.e.valid == 1) {
 				const double cur[3] = { data.e.l1.va.current.number,
 					data.e.l2.va.current.number, data.e.l3.va.current.number };
@@ -12034,6 +12052,168 @@ static void usage(const char *argv0) {
 			"  -h  show this help\n", argv0);
 }
 
+/* netwatch (netwatch.h): every second an ICMP echo to the devices we talk
+ * to (the inverters, the aircos, the broker, the database, the energy
+ * meter as soon as a datagram told its address, the "targets" of
+ * "netwatch"), the log around every outage and every gap in the
+ * datagrams of the energy meter, and a summary every netwatch_summary s */
+static void nw_log(void *priv, int warn, const char *line) {
+	if (warn) WARNING("%s", line);
+	else VERBOSE("%s", line);
+}
+
+static int nw_local(const char *h) {
+	return !h || !*h || !strcmp(h, "localhost") || !strncmp(h, "127.", 4) || !strcmp(h, "::1");
+}
+
+static void nw_resolve(nw_target_t *t) {
+	struct addrinfo hints = { .ai_family = AF_INET }, *ai;
+
+	if (t->addr[0]) return;
+	if (getaddrinfo(t->host, NULL, &hints, &ai)) return;
+	inet_ntop(AF_INET, &((struct sockaddr_in*)ai->ai_addr)->sin_addr, t->addr, sizeof(t->addr));
+	freeaddrinfo(ai);
+}
+
+static uint16_t nw_cksum(const void *p, int len) {
+	const uint16_t *w = p;
+	uint32_t sum = 0;
+
+	for (; len > 1; len -= 2) sum += *w++;
+	if (len) sum += *(const uint8_t*)w;
+	sum = (sum >> 16) + (sum & 0xffff);
+	sum += sum >> 16;
+	return ~sum;
+}
+
+#define NW_MAGIC 0x6e77	/* "nw": our id (raw sockets) */
+
+void *netwatch_thread(void *priv) {
+	data_t *d = priv;
+	config_t *c = &d->cfg;
+	nw_t *w = &d->nw;
+	int fd, raw = 0, emeter_added = 0;
+	char host[128];
+	double next_summary, sent[NW_TARGETS], rtt[NW_TARGETS];
+	struct timespec rt;
+
+	verbose_set_thread_name("netwatch");
+	pthread_mutex_lock(&d->nw_mutex);
+	for (int i = 0; i < c->no_inverters; i++) {
+		const char *h = c->inverters[i].modbus_host;
+		if (!h && c->inverters[i].url) h = nw_url_host(c->inverters[i].url, host, sizeof(host));
+		if (!nw_local(h)) nw_add(w, c->inverters[i].name, h);
+	}
+	for (int i = 0; i < c->no_aircos; i++) if (c->aircos[i].host && !nw_local(c->aircos[i].host))
+		nw_add(w, c->aircos[i].id, nw_url_host(c->aircos[i].host, host, sizeof(host)));
+	if (!nw_local(c->mqtt_host)) nw_add(w, "mqtt", c->mqtt_host);
+	if (!nw_local(c->db_host)) nw_add(w, "database", c->db_host);
+	for (int i = 0; i < c->netwatch_n; i++) nw_add(w, c->netwatch_names[i], c->netwatch_hosts[i]);
+	for (int i = 0; i < w->n; i++) nw_resolve(&w->t[i]);
+	pthread_mutex_unlock(&d->nw_mutex);
+
+	// an ICMP socket without privileges (net.ipv4.ping_group_range), else raw
+	if ((fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)) < 0) {
+		if ((fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)) >= 0) raw = 1;
+		else WARNING("netwatch: no ICMP socket (%s): no pings, only the gaps of the energy meter; "
+				"allow it with: sysctl net.ipv4.ping_group_range=\"0 2147483647\" (in "
+				"/etc/sysctl.d to keep it), or setcap cap_net_raw+ep on domoctopus", strerror(errno));
+	}
+	{
+		char list[1024] = "";
+		for (int i = 0; i < w->n; i++) snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s %s (%s)",
+				i ? ", " : "", w->t[i].name, w->t[i].host, w->t[i].addr[0] ? w->t[i].addr : "not resolved");
+		VERBOSE("netwatch: %s, every second: %s; the energy meter once it sends", fd < 0 ? "no pings" :
+				raw ? "pings (raw socket)" : "pings", list);
+	}
+	clock_gettime(CLOCK_REALTIME, &rt);
+	next_summary = rt.tv_sec + c->netwatch_summary;
+
+	for (long tick = 0; keep_running; tick++) {
+		double t0, now;
+		struct timespec ts;
+
+		// the start of the second
+		clock_gettime(CLOCK_REALTIME, &rt);
+		ts.tv_sec = 0;
+		ts.tv_nsec = 1000000000L - rt.tv_nsec;
+		while (nanosleep(&ts, &ts) && errno == EINTR && keep_running);
+		if (!keep_running) break;
+		clock_gettime(CLOCK_REALTIME, &rt);
+		t0 = rt.tv_sec + rt.tv_nsec/1e9;
+
+		pthread_mutex_lock(&d->nw_mutex);
+		if (!emeter_added && w->em_from[0]) {
+			if (!nw_add(w, "emeter", w->em_from)) {
+				snprintf(w->t[w->n - 1].addr, sizeof(w->t[w->n - 1].addr), "%s", w->em_from);
+				VERBOSE("netwatch: the energy meter sends from %s, pinged from now on", w->em_from);
+			}
+			emeter_added = 1;
+		}
+		if (tick%600 == 599) for (int i = 0; i < w->n; i++) nw_resolve(&w->t[i]);
+		pthread_mutex_unlock(&d->nw_mutex);
+
+		for (int i = 0; i < w->n; i++) {
+			rtt[i] = NW_NONE;
+			sent[i] = 0;
+			if (fd < 0 || !w->t[i].addr[0]) continue;
+			struct sockaddr_in to = { .sin_family = AF_INET };
+			struct icmphdr h = { .type = ICMP_ECHO };
+			inet_pton(AF_INET, w->t[i].addr, &to.sin_addr);
+			h.un.echo.id = htons(NW_MAGIC);
+			h.un.echo.sequence = htons((uint16_t)(tick*NW_TARGETS + i));
+			h.checksum = nw_cksum(&h, sizeof(h));
+			clock_gettime(CLOCK_REALTIME, &rt);
+			if (sendto(fd, &h, sizeof(h), 0, (struct sockaddr*)&to, sizeof(to)) == sizeof(h)) {
+				sent[i] = rt.tv_sec + rt.tv_nsec/1e9;
+				rtt[i] = NW_LOST;
+			}
+		}
+		// the answers until 0.9 s into the second
+		while (fd >= 0 && keep_running) {
+			unsigned char buf[512];
+			struct pollfd pfd = { .fd = fd, .events = POLLIN };
+			clock_gettime(CLOCK_REALTIME, &rt);
+			now = rt.tv_sec + rt.tv_nsec/1e9;
+			int left = (int)((t0 + 0.9 - now)*1000);
+			if (left <= 0 || poll(&pfd, 1, left) <= 0) break;
+			struct sockaddr_in from;
+			socklen_t fl = sizeof(from);
+			ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr*)&from, &fl);
+			clock_gettime(CLOCK_REALTIME, &rt);
+			now = rt.tv_sec + rt.tv_nsec/1e9;
+			if (n <= 0) continue;
+			unsigned char *p = buf;
+			if (raw) {	/* the IP header first */
+				int hl = (buf[0] & 0x0f)*4;
+				if (n < hl + (ssize_t)sizeof(struct icmphdr)) continue;
+				p += hl;
+				n -= hl;
+			}
+			if (n < (ssize_t)sizeof(struct icmphdr)) continue;
+			struct icmphdr *h = (struct icmphdr*)p;
+			if (h->type != ICMP_ECHOREPLY || (raw && ntohs(h->un.echo.id) != NW_MAGIC)) continue;
+			int seq = ntohs(h->un.echo.sequence), i = seq%NW_TARGETS;
+			if (seq != (uint16_t)(tick*NW_TARGETS + i) || i >= w->n || !sent[i]) continue;
+			char a[48];
+			inet_ntop(AF_INET, &from.sin_addr, a, sizeof(a));
+			if (strcmp(a, w->t[i].addr)) continue;
+			rtt[i] = 1000*(now - sent[i]);
+		}
+		clock_gettime(CLOCK_REALTIME, &rt);
+		now = rt.tv_sec + rt.tv_nsec/1e9;
+		pthread_mutex_lock(&d->nw_mutex);
+		nw_tick(w, now, rtt);
+		if (now >= next_summary) {
+			nw_summary(w, now);
+			next_summary += c->netwatch_summary;
+		}
+		pthread_mutex_unlock(&d->nw_mutex);
+	}
+	if (fd >= 0) close(fd);
+	return NULL;
+}
+
 int main(int argc, char *argv[]) {
 	pthread_t modbus;
 	pthread_t arduino;
@@ -12041,7 +12221,7 @@ int main(int argc, char *argv[]) {
 	pthread_t mqtt;
 	http_t *http = NULL;
 	pthread_t mysql;
-	pthread_t emeter;
+	pthread_t emeter, netwatch;
 	pthread_t mangrid; //, hitachi;
 	pthread_t soc;
 	pthread_t *inverter_threads, *modbus_io;
@@ -12215,6 +12395,15 @@ int main(int argc, char *argv[]) {
 
 	pthread_create(&emeter, NULL, &emeter_thread, &data);
 
+	if (data.cfg.netwatch) {
+		struct timespec rt;
+		clock_gettime(CLOCK_REALTIME, &rt);
+		pthread_mutex_init(&data.nw_mutex, NULL);
+		nw_init(&data.nw, data.cfg.netwatch_rtt_warn, nw_log, &data, rt.tv_sec + rt.tv_nsec/1e9);
+		data.nw_on = 1;
+		pthread_create(&netwatch, NULL, &netwatch_thread, &data);
+	}
+
 	pthread_create(&mysql, NULL, &mysql_thread, &data);
 
 	if (data.cfg.soc_mode != SOC_MODE_OFF)
@@ -12286,6 +12475,11 @@ int main(int argc, char *argv[]) {
 	VERBOSE("waiting on emeter thread");
 	pthread_join(emeter, NULL);
 	VERBOSE("emeter thread exited");
+
+	if (data.nw_on) {
+		pthread_join(netwatch, NULL);
+		VERBOSE("netwatch thread exited");
+	}
 
 	VERBOSE("waiting on mangrid thread");
 	pthread_mutex_lock(&data.g.mutex);

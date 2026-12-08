@@ -23,3 +23,4 @@ test_heatloss
 test_sky
 schema_sql.c
 test_schema
+test_netwatch

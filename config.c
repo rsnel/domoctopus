@@ -1320,7 +1320,7 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL;
+	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1364,12 +1364,15 @@ int config_load(config_t *c, const char *path) {
 	c->db_host = "localhost";
 	c->db_port = 0;
 	c->db_migrate = 1;
+	c->netwatch = 1;
+	c->netwatch_rtt_warn = 100;
+	c->netwatch_summary = 600;
 
 	// aircos, airco_defaults, fans and heat_price are checked and used
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1382,7 +1385,26 @@ int config_load(config_t *c, const char *path) {
 				"http", &http, "floor_maintenance", &maint,
 				"fuses", &fuses, "solar_control", &solar,
 				"battery_control", &battery, "battery_plan", &plan,
-				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo)) return -1;
+				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
+				"netwatch", &netwatch)) return -1;
+	if (netwatch) {
+		json_t *targets = NULL, *v;
+		const char *k;
+		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o}", "enabled", &c->netwatch,
+					"rtt_warn", &c->netwatch_rtt_warn, "summary", &c->netwatch_summary,
+					"targets", &targets)) return -1;
+		if (c->netwatch_rtt_warn < 1 || c->netwatch_rtt_warn > 10000)
+			return fail("netwatch", "rtt_warn must be between 1 and 10000 ms");
+		if (c->netwatch_summary < 60 || c->netwatch_summary > 86400)
+			return fail("netwatch", "summary must be between 60 and 86400 s");
+		if (targets && !json_is_object(targets)) return fail("netwatch", "targets must be an object of name: host");
+		if (targets) json_object_foreach(targets, k, v) {
+			if (!json_is_string(v)) return fail("netwatch", "targets: %s must be a host name or address", k);
+			if (c->netwatch_n == 16) return fail("netwatch", "targets: at most 16");
+			c->netwatch_names[c->netwatch_n] = k;
+			c->netwatch_hosts[c->netwatch_n++] = json_string_value(v);
+		}
+	}
 
 	if (unpack(mqtt, "mqtt", "{s?: s, s?: i, s?: i}", "host", &c->mqtt_host,
 				"port", &c->mqtt_port, "keepalive", &c->mqtt_keepalive) ||

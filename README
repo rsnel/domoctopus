@@ -1061,6 +1061,46 @@ the status JSON: "emeter", "p1" or "none"). P1 gives the current in whole
 A, so the fuse model gets the larger of that and P/U; P1 counts for 15 s
 (a DSMR 4 meter sends every 10 s).
 
+Watching the network ("netwatch", netwatch.c)
+---------------------------------------------
+
+To find out where the energy meter goes missing (its datagrams stopped
+for 16 or 30 s a dozen times a night, the Sunny Island logged
+"Communication with meter faulty" at the same moments), domoctopus pings
+every second (ICMP echo) the inverters, the aircos, the MQTT broker and
+the database (when not on this machine), the energy meter itself (the
+address its datagrams come from) and the "targets" of "netwatch" (the
+switches and the router on the way: name: host). In the log (journald):
+
+  net: si60 (10.0.0.20) not answering since 03:08:21.900 (2 pings lost)
+  net: si60 (10.0.0.20) answers again at 03:08:37.900, after 16.0 s
+    without (16 pings lost), 1.2 ms
+  net: si60 (10.0.0.20) slow: 250.0 ms            (above rtt_warn)
+  net: energy meter: no datagram since 03:08:20.300 (from 10.0.0.10)
+  net: energy meter: datagrams again at 03:08:37.300 (from 10.0.0.10),
+    after 17.0 s without
+
+and around each of those (an incident) the 10 s before it and every
+second until 10 s after it, all targets on one line:
+
+  net 03:08:24.900: emeter 4.6s GAP | si60 1.1 | emeter LOST | switch 0.6
+
+so you can see whether the pings to the meter, to the switch between it
+and us, to the other devices are lost at the same time (a link or a
+switch) or not (only the multicast: IGMP snooping without a querier, or
+the meter itself). Every summary (600) s per target: pings, lost, round
+trip min/avg/max, outages, slow answers; the energy meter: datagrams,
+gaps, the longest. A target that never answered (ICMP blocked) is said
+in the summary and isn't an incident.
+
+The pings need an ICMP socket: unprivileged when the group of
+domoctopus is in net.ipv4.ping_group_range (sysctl
+net.ipv4.ping_group_range="0 2147483647", in /etc/sysctl.d to keep it),
+else a raw socket (root, or setcap cap_net_raw+ep). Without either, a
+warning says so and only the gaps of the energy meter are watched.
+
+  journalctl -u domoctopus --since yesterday | grep "net[: ]"
+
 State of charge of the battery ("battery_soc", batsoc.c)
 ---------------------------------------------------------
 

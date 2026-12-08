@@ -1,0 +1,215 @@
+/* netwatch.c - watch the network (netwatch.h)
+ *
+ * Copyright (C) 2026  Rik Snel <rik@snel.it>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <math.h>
+#include "netwatch.h"
+
+void nw_init(nw_t *w, double rtt_warn, void (*log)(void*, int, const char*), void *priv, double now) {
+	memset(w, 0, sizeof(*w));
+	w->rtt_warn = rtt_warn;
+	w->log = log;
+	w->priv = priv;
+	w->summary_from = now;
+	for (int k = 0; k < NW_RING; k++) w->em_ring[k] = NAN;
+}
+
+int nw_add(nw_t *w, const char *name, const char *host) {
+	nw_target_t *t;
+
+	if (w->n == NW_TARGETS || !host || !*host) return -1;
+	for (int i = 0; i < w->n; i++) if (!strcmp(w->t[i].host, host)) return -1;
+	t = &w->t[w->n++];
+	snprintf(t->name, sizeof(t->name), "%s", name);
+	snprintf(t->host, sizeof(t->host), "%s", host);
+	for (int k = 0; k < NW_RING; k++) t->ring[k] = NW_NONE;
+	t->rtt_min = INFINITY;
+	return 0;
+}
+
+static void logf_(nw_t *w, int warn, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+#include <stdarg.h>
+static void logf_(nw_t *w, int warn, const char *fmt, ...) {
+	char line[1024];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	if (w->log) w->log(w->priv, warn, line);
+}
+
+/* local time with ms */
+static const char *hms(double t, char *buf) {
+	time_t s = (time_t)t;
+	struct tm tm;
+	int ms = (int)((t - s)*1000 + 0.5);
+
+	if (ms > 999) ms = 999;
+	localtime_r(&s, &tm);
+	snprintf(buf, 48, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec, ms);
+	return buf;
+}
+
+/* the line of a tick: the age of the last datagram of the energy meter and
+ * every ping */
+static void tick_line(nw_t *w, long tick, double t) {
+	char line[1024], b[48];
+	int k = tick%NW_RING, o;
+	double em = w->em_ring[k];
+
+	o = snprintf(line, sizeof(line), "net %s: emeter %s", hms(t, b), isnan(em) ? "-" : "");
+	if (!isnan(em)) o += snprintf(line + o, sizeof(line) - o, "%.1fs%s", em, em > NW_GAP ? " GAP" : "");
+	for (int i = 0; i < w->n && o < (int)sizeof(line); i++) {
+		double r = w->t[i].ring[k];
+		if (r == NW_NONE) continue;
+		if (r == NW_LOST) o += snprintf(line + o, sizeof(line) - o, " | %s LOST", w->t[i].name);
+		else o += snprintf(line + o, sizeof(line) - o, " | %s %.1f", w->t[i].name, r);
+	}
+	logf_(w, 0, "%s", line);
+}
+
+static double tick_time[NW_RING];
+
+void nw_emeter(nw_t *w, double now, const char *addr) {
+	char b[48];
+
+	if (addr) snprintf(w->em_from, sizeof(w->em_from), "%s", addr);
+	if (w->em_gap_since) {
+		double gap = now - w->em_gap_since;
+		logf_(w, 1, "net: energy meter: datagrams again at %s (from %s), after %.1f s without",
+				hms(now, b), w->em_from, gap);
+		if (gap > w->em_gap_max) w->em_gap_max = gap;
+		w->em_gap_since = 0;
+		if (w->incident_until < w->tick + NW_AFTER) w->incident_until = w->tick + NW_AFTER;
+	}
+	w->em_last = now;
+	w->em_datagrams++;
+}
+
+void nw_tick(nw_t *w, double now, const double *rtt) {
+	long tick = w->tick++;
+	int k = tick%NW_RING, sign = 0;
+	char b[48], c[48];
+
+	tick_time[k] = now;
+	w->em_ring[k] = w->em_last ? now - w->em_last : NAN;
+	for (int i = 0; i < w->n; i++) {
+		nw_target_t *t = &w->t[i];
+		double r = rtt[i];
+		t->ring[k] = r;
+		if (r == NW_NONE) continue;
+		t->sent++;
+		if (r >= 0) {
+			if (!t->answered) logf_(w, 0, "net: %s (%s) answers, %.1f ms", t->name, t->addr, r);
+			t->answered = 1;
+			if (r < t->rtt_min) t->rtt_min = r;
+			if (r > t->rtt_max) t->rtt_max = r;
+			t->rtt_sum += r;
+			if (r > w->rtt_warn) {
+				t->spikes++;
+				logf_(w, 0, "net: %s (%s) slow: %.1f ms", t->name, t->addr, r);
+				sign = 1;
+			}
+			if (t->down_since) {
+				logf_(w, 1, "net: %s (%s) answers again at %s, after %.1f s without (%ld pings lost), %.1f ms",
+						t->name, t->addr, hms(now, b), now - t->down_since, t->lost_down, r);
+				t->down_since = 0;
+				sign = 1;
+			}
+			t->lost_row = 0;
+		} else {
+			t->lost++;
+			if (!t->answered) continue;	/* never answered: not an incident */
+			if (!t->lost_row++) t->lost_down = 0;
+			t->lost_down++;
+			sign = 1;
+			if (t->lost_row == NW_DOWN) {
+				// since the first ping it lost
+				double since = tick_time[(tick - NW_DOWN + 1 + NW_RING)%NW_RING];
+				t->down_since = since;
+				t->outages++;
+				logf_(w, 1, "net: %s (%s) not answering since %s (%d pings lost)", t->name, t->addr,
+						hms(since, b), NW_DOWN);
+			}
+		}
+	}
+	if (w->em_last && now - w->em_last > NW_GAP) {
+		if (!w->em_gap_since) {
+			w->em_gap_since = w->em_last;
+			w->em_gaps++;
+			logf_(w, 1, "net: energy meter: no datagram since %s (from %s), now %s", hms(w->em_last, b),
+					w->em_from, hms(now, c));
+		}
+		sign = 1;
+	}
+	if (sign) {
+		if (w->incident_until < tick) {
+			// a new one: what came before it
+			w->incidents++;
+			logf_(w, 1, "net: incident %ld at %s; the %d s before it, then every second until %d s after it:",
+					w->incidents, hms(now, b), NW_BEFORE, NW_AFTER);
+			for (long p = tick - NW_BEFORE; p < tick; p++) if (p >= 0) tick_line(w, p, tick_time[p%NW_RING]);
+		}
+		w->incident_until = tick + NW_AFTER;
+	}
+	if (tick <= w->incident_until && w->incidents) {
+		tick_line(w, tick, now);
+		if (tick == w->incident_until) logf_(w, 0, "net: incident %ld over", w->incidents);
+	}
+}
+
+void nw_summary(nw_t *w, double now) {
+	char b[48], c[48];
+
+	logf_(w, 0, "net: summary %s - %s: energy meter %ld datagrams, %ld gaps (longest %.1f s), %ld incidents since the start",
+			hms(w->summary_from, b), hms(now, c), w->em_datagrams, w->em_gaps, w->em_gap_max, w->incidents);
+	for (int i = 0; i < w->n; i++) {
+		nw_target_t *t = &w->t[i];
+		long ok = t->sent - t->lost;
+		if (!t->sent) logf_(w, 0, "net: summary %s (%s): not pinged%s", t->name, t->host,
+				t->addr[0] ? "" : " (no address)");
+		else if (!t->answered) logf_(w, 0, "net: summary %s (%s): never answered (%ld pings; ICMP blocked?)",
+				t->name, t->addr, t->sent);
+		else logf_(w, 0, "net: summary %s (%s): %ld pings, %ld lost (%.2f %%), rtt %.1f/%.1f/%.1f ms "
+				"(min/avg/max), %ld outages, %ld slow", t->name, t->addr, t->sent, t->lost,
+				100.0*t->lost/t->sent, ok ? t->rtt_min : 0, ok ? t->rtt_sum/ok : 0, t->rtt_max, t->outages,
+				t->spikes);
+		t->sent = t->lost = t->outages = t->spikes = 0;
+		t->rtt_min = INFINITY;
+		t->rtt_max = t->rtt_sum = 0;
+	}
+	w->em_datagrams = w->em_gaps = 0;
+	w->em_gap_max = 0;
+	w->summary_from = now;
+}
+
+const char *nw_url_host(const char *url, char *buf, size_t size) {
+	const char *p = strstr(url, "://"), *e;
+
+	p = p ? p + 3 : url;
+	if (*p == '[') {	/* IPv6: not pinged */
+		buf[0] = 0;
+		return buf;
+	}
+	for (e = p; *e && *e != ':' && *e != '/'; e++);
+	snprintf(buf, size, "%.*s", (int)(e - p), p);
+	return buf;
+}

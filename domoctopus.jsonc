@@ -138,6 +138,20 @@
 		"quiet": 600, "rate": 1, "margin": 3, "resync": 21600, "stop": 80,
 		"mass": 40, "specific_heat": 450, "drift": 0.2, "model": true },
 
+	// netwatch: every second a ping (ICMP echo) to the inverters, the
+	// aircos, the MQTT broker and the database (not on this machine), the
+	// energy meter (its address from its datagrams) and the targets
+	// (name: host, e.g. the switches and the router on the way); logged:
+	// a target that stops answering (2 pings) and comes back, an answer
+	// slower than rtt_warn ms, every gap of more than 2.5 s in the
+	// datagrams of the energy meter, and around each of those every
+	// second of everything (10 s before, until 10 s after); a summary
+	// every summary s (lost, round trip min/avg/max); "enabled": false to
+	// switch it off. The pings need an ICMP socket: net.ipv4.ping_group_range
+	// including the group of domoctopus, or CAP_NET_RAW (root)
+	"netwatch": { "rtt_warn": 100, "summary": 600,
+		"targets": { "router": "router.example.org", "switch": "switch.example.org" } },
+
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
 	// the same tables batstate and batconsts, so the PHP can take over
 	// again at any moment): every interval s the new rows of batstats
