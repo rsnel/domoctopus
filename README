@@ -1106,8 +1106,13 @@ target its state, the last answer, lost and slow pings of the last 24
 hours, and a row per target with a column per minute of the last 24
 hours (all answered, slow, 1-2, 3-9, 10+ or all lost; the energy meter:
 the seconds of a gap), with the minute under the mouse for every row at
-once, and the last 50 events. The history is kept in memory (a restart
-starts it again; the log has it all).
+once, and the last 50 events. Every finished minute and every event go
+into the database (netwatch.sql: netwatch_minute, netwatch_event;
+domoctopus makes the tables itself), keep_days (30) days of minutes; at
+a start the last day and the last events come back from there, so the
+timeline goes on over a restart (the minute of a restart only has the
+part after it). A target of before that isn't configured any more keeps
+its row for the day ("not watched now").
 
 State of charge of the battery ("battery_soc", batsoc.c)
 ---------------------------------------------------------

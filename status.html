@@ -1853,7 +1853,8 @@ function renderNet() {
 		' gaps since the start' + (em.gaps ? ' (longest ' + num(em.longest, "s", 1) + ')' : '') + '.</p>';
 	// the table
 	const st = t => t.state === "up" ? pill("up", "on") : t.state === "down" ? pill("down since " + hhmmss(t.down_since), "bad") :
-		t.state === "never" ? pill("never answered", "warn") : pill("no address", "warn");
+		t.state === "never" ? pill("never answered", "warn") : t.state === "history" ?
+		'<span class="muted">not watched now</span>' : pill("no address", "warn");
 	html += '<div class="tablecard"><table><tr><th>Target</th><th>Address</th><th>State</th><th class="num">Last</th>' +
 		'<th class="num">Lost (24 h)</th><th class="num">Slow</th><th class="num">Slowest</th></tr>' +
 		w.targets.map(t => '<tr><td>' + esc(t.name) + '</td><td class="muted">' + esc(t.addr || t.host) +

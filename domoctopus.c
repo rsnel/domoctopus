@@ -12131,7 +12131,7 @@ static int nw_local(const char *h) {
 static void nw_resolve(nw_target_t *t) {
 	struct addrinfo hints = { .ai_family = AF_INET }, *ai;
 
-	if (t->addr[0]) return;
+	if (t->addr[0] || t->history) return;
 	if (getaddrinfo(t->host, NULL, &hints, &ai)) return;
 	inet_ntop(AF_INET, &((struct sockaddr_in*)ai->ai_addr)->sin_addr, t->addr, sizeof(t->addr));
 	freeaddrinfo(ai);
@@ -12149,6 +12149,147 @@ static uint16_t nw_cksum(const void *p, int len) {
 }
 
 #define NW_MAGIC 0x6e77	/* "nw": our id (raw sockets) */
+
+/* the database (netwatch.sql): the minutes of the last day and the last
+ * events at the start; every finished minute and every event stored */
+typedef struct nw_row_s {
+	long long minute;
+	char target[64];
+	unsigned long tlen;
+	long long sent, lost, slow;
+	double max, t;
+	char line[256];
+	unsigned long llen;
+	nw_t *w;
+	int n;
+	double et[NW_EVENTS];
+	char el[NW_EVENTS][200];
+} nw_row_t;
+
+static void nw_minute_row(void *priv) {
+	nw_row_t *r = priv;
+	r->target[r->tlen < sizeof(r->target) ? r->tlen : sizeof(r->target) - 1] = '\0';
+	nw_load_minute(r->w, r->target, r->minute, r->sent, r->lost, r->slow, r->max);
+	r->n++;
+}
+
+static void nw_event_row(void *priv) {
+	nw_row_t *r = priv;
+	if (r->n == NW_EVENTS) return;
+	r->line[r->llen < sizeof(r->line) ? r->llen : sizeof(r->line) - 1] = '\0';
+	r->et[r->n] = r->t;
+	snprintf(r->el[r->n++], sizeof(r->el[0]), "%.199s", r->line);
+}
+
+static void nw_db_load(data_t *d, double now) {
+	static nw_row_t r;
+	long long from = ((long long)now/60 - NW_MINUTES + 1)*60, to = (long long)now/60*60;
+	MYSQL_BIND p[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &to },
+	};
+	MYSQL_BIND res[6] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.minute },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.target, .buffer_length = sizeof(r.target), .length = &r.tlen },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.sent },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.lost },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.slow },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.max },
+	};
+	MYSQL_BIND eres[2] = {
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.line, .buffer_length = sizeof(r.line), .length = &r.llen },
+	};
+	int minutes;
+
+	memset(&r, 0, sizeof(r));
+	r.w = &d->nw;
+	// the current minute not: its pings of before the restart are added
+	// to the ones from now on when it is stored
+	pthread_mutex_lock(&d->nw_mutex);
+	if (do_mysql_query_rows(d, res, "SELECT nm_minute, nm_target, nm_sent, nm_lost, nm_slow, nm_max FROM "
+				"netwatch_minute WHERE nm_minute >= ? AND nm_minute < ? ORDER BY nm_minute", p,
+				nw_minute_row, &r)) {
+		pthread_mutex_unlock(&d->nw_mutex);
+		WARNING("netwatch: unable to read netwatch_minute (netwatch.sql), the history starts now");
+		return;
+	}
+	minutes = r.n;
+	r.n = 0;
+	if (!do_mysql_query_rows(d, eres, "SELECT ne_time, ne_line FROM netwatch_event ORDER BY ne_time DESC "
+				"LIMIT 50", NULL, nw_event_row, &r))
+		for (int k = r.n - 1; k >= 0; k--) nw_load_event(&d->nw, r.et[k], r.el[k]);
+	pthread_mutex_unlock(&d->nw_mutex);
+	VERBOSE("netwatch: the last day from the database: %d minutes of targets, %d events", minutes, r.n);
+}
+
+/* store minute m (unix minutes) of every target and of the energy meter */
+static void nw_db_minute(data_t *d, long m) {
+	nw_t *w = &d->nw;
+	int mk = m%NW_MINUTES, n = 0;
+	struct { char name[64]; long long sent, lost, slow; double max; } rows[NW_TARGETS + 1];
+	long long minute = (long long)m*60;
+
+	pthread_mutex_lock(&d->nw_mutex);
+	if (w->m_of[mk] == m) {
+		for (int i = 0; i < w->n; i++) if (w->t[i].m_sent[mk]) {
+			snprintf(rows[n].name, sizeof(rows[n].name), "%s", w->t[i].name);
+			rows[n].sent = w->t[i].m_sent[mk];
+			rows[n].lost = w->t[i].m_lost[mk];
+			rows[n].slow = w->t[i].m_slow[mk];
+			rows[n++].max = w->t[i].m_max[mk];
+		}
+		if (w->em_has[mk]) {
+			snprintf(rows[n].name, sizeof(rows[n].name), "@emeter");
+			rows[n].sent = 60;
+			rows[n].lost = w->em_gap_s[mk];
+			rows[n].slow = 0;
+			rows[n++].max = 0;
+		}
+	}
+	pthread_mutex_unlock(&d->nw_mutex);
+	for (int i = 0; i < n; i++) {
+		unsigned long len = strlen(rows[i].name);
+		MYSQL_BIND p[6] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &minute },
+			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = rows[i].name, .buffer_length = len, .length = &len },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &rows[i].sent },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &rows[i].lost },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &rows[i].slow },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &rows[i].max },
+		};
+		// a minute of before and after a restart: added up
+		if (do_mysql_query(d, NULL, "INSERT INTO netwatch_minute ( nm_minute, nm_target, nm_sent, nm_lost, "
+					"nm_slow, nm_max ) VALUES ( ?, ?, ?, ?, ?, ? ) ON DUPLICATE KEY UPDATE "
+					"nm_sent = nm_sent + VALUES(nm_sent), nm_lost = nm_lost + VALUES(nm_lost), "
+					"nm_slow = nm_slow + VALUES(nm_slow), nm_max = GREATEST(nm_max, VALUES(nm_max))", p) < 0)
+			break;
+	}
+}
+
+/* store the events since the last time; *done: how many are stored */
+static void nw_db_events(data_t *d, long *done) {
+	nw_t *w = &d->nw;
+	double t[NW_EVENTS];
+	char line[NW_EVENTS][200];
+	int n = 0;
+
+	pthread_mutex_lock(&d->nw_mutex);
+	if (w->n_ev - *done > NW_EVENTS) *done = w->n_ev - NW_EVENTS;
+	for (; *done < w->n_ev; (*done)++, n++) {
+		t[n] = w->ev[*done%NW_EVENTS].t;
+		snprintf(line[n], sizeof(line[n]), "%s", w->ev[*done%NW_EVENTS].line);
+	}
+	pthread_mutex_unlock(&d->nw_mutex);
+	for (int i = 0; i < n; i++) {
+		unsigned long len = strlen(line[i]);
+		MYSQL_BIND p[2] = {
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &t[i] },
+			{ .buffer_type = MYSQL_TYPE_STRING, .buffer = line[i], .buffer_length = len, .length = &len },
+		};
+		do_mysql_query(d, NULL, "INSERT INTO netwatch_event ( ne_time, ne_line ) VALUES ( ?, ? )", p);
+	}
+}
 
 void *netwatch_thread(void *priv) {
 	data_t *d = priv;
@@ -12193,6 +12334,9 @@ void *netwatch_thread(void *priv) {
 	}
 	clock_gettime(CLOCK_REALTIME, &rt);
 	next_summary = rt.tv_sec + c->netwatch_summary;
+	nw_db_load(d, rt.tv_sec + rt.tv_nsec/1e9);
+	long ev_done = w->n_ev, last_min = rt.tv_sec/60;
+	time_t pruned = 0;
 
 	for (long tick = 0; keep_running; tick++) {
 		double t0, now;
@@ -12209,8 +12353,13 @@ void *netwatch_thread(void *priv) {
 
 		pthread_mutex_lock(&d->nw_mutex);
 		if (!emeter_added && w->em_from[0]) {
-			if (!nw_add(w, "emeter", w->em_from)) {
-				snprintf(w->t[w->n - 1].addr, sizeof(w->t[w->n - 1].addr), "%s", w->em_from);
+			int i;
+			// (its history from the database: there without an address)
+			for (i = 0; i < w->n && strcmp(w->t[i].name, "emeter"); i++);
+			if (i < w->n || !nw_add(w, "emeter", w->em_from)) {
+				snprintf(w->t[i].host, sizeof(w->t[i].host), "%s", w->em_from);
+				snprintf(w->t[i].addr, sizeof(w->t[i].addr), "%s", w->em_from);
+				w->t[i].history = 0;
 				VERBOSE("netwatch: the energy meter sends from %s, pinged from now on", w->em_from);
 			}
 			emeter_added = 1;
@@ -12274,7 +12423,22 @@ void *netwatch_thread(void *priv) {
 			next_summary += c->netwatch_summary;
 		}
 		pthread_mutex_unlock(&d->nw_mutex);
+
+		// the database: a finished minute, the new events, the old minutes away
+		if ((long)(now/60) != last_min) {
+			nw_db_minute(d, last_min);
+			last_min = (long)(now/60);
+		}
+		nw_db_events(d, &ev_done);
+		if (now - pruned >= 3600) {
+			long long before = (long long)now - c->netwatch_keep_days*86400LL;
+			MYSQL_BIND p[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &before } };
+			if (do_mysql_query(d, NULL, "DELETE FROM netwatch_minute WHERE nm_minute < ?", p) >= 0)
+				pruned = now;
+		}
 	}
+	// (the minute of the shutdown isn't stored: the database is gone by
+	// now; the next start stores its part of the minute it starts in)
 	if (fd >= 0) close(fd);
 	return NULL;
 }

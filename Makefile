@@ -9,7 +9,7 @@ domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist
 
 # the tables and views, compiled in and applied by domoctopus when they
 # changed (schema.h); in this order: a view after what it uses
-SCHEMA_SQL = price_views.sql ned.sql plant_outage.sql gas_quote.sql transformer.sql dayplan.sql zonneplan_price.sql
+SCHEMA_SQL = price_views.sql ned.sql plant_outage.sql gas_quote.sql transformer.sql dayplan.sql zonneplan_price.sql netwatch.sql
 
 schema_sql.c: $(SCHEMA_SQL) Makefile
 	( echo '#include "schema.h"'; echo 'const schema_file_t schema_files[] = {'; \

@@ -38,6 +38,7 @@
 
 typedef struct nw_target_s {
 	char name[32], host[128], addr[48];	/* addr: the IPv4 address, "" not resolved */
+	int history;			/* only its history (from the database), not pinged */
 	int answered;			/* ever: a target that never answers (ICMP blocked) is
 					   not an incident */
 	int lost_row;			/* lost in a row */
@@ -68,6 +69,7 @@ typedef struct nw_s {
 	double em_gap_max;
 	double em_ring[NW_RING];	/* age of the last datagram per tick */
 	unsigned char em_gap_s[NW_MINUTES];	/* s of a gap in that minute */
+	unsigned char em_has[NW_MINUTES];	/* the energy meter was heard of in that minute */
 	long m_of[NW_MINUTES];		/* the minute (unix time / 60) each slot is of, 0: none */
 	struct { double t; char line[200]; } ev[NW_EVENTS];	/* the warnings, ev[n_ev % NW_EVENTS] next */
 	long n_ev;
@@ -96,7 +98,8 @@ void nw_summary(nw_t *w, double now);
 
 /* the status page: the history of the minutes from now - NW_MINUTES
  * minutes on; the state of a target: "up", "down", "never" (never
- * answered), "none" (not pinged: no address) */
+ * answered), "none" (not pinged: no address), "history" (only its
+ * history: not in the configuration (any more)) */
 const char *nw_state(const nw_target_t *t);
 
 /* a minute as a letter, for the status page: '.' nothing (no ping, before
@@ -105,6 +108,13 @@ const char *nw_state(const nw_target_t *t);
  * the same way ('o' none); into buf (NW_MINUTES + 1), the oldest first,
  * the last letter the minute of now */
 void nw_minutes(const nw_t *w, int target, double now, char *buf);
+
+/* the history from the database (a restart): a minute (unix time of its
+ * start) of the target name ("@emeter": the gap seconds in lost); a
+ * target that isn't there yet is added (host: the name, no address; the
+ * energy meter "emeter" gets its address when it sends) */
+void nw_load_minute(nw_t *w, const char *name, long long minute, int sent, int lost, int slow, double max);
+void nw_load_event(nw_t *w, double t, const char *line);
 
 /* the host of a URL ("https://h:443/x" -> "h") into buf */
 const char *nw_url_host(const char *url, char *buf, size_t size);

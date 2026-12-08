@@ -127,11 +127,13 @@ void nw_tick(nw_t *w, double now, const double *rtt) {
 	if (w->m_of[mk] != min) {	/* a new minute */
 		w->m_of[mk] = min;
 		w->em_gap_s[mk] = 0;
+		w->em_has[mk] = 0;
 		for (int i = 0; i < w->n; i++) {
 			w->t[i].m_sent[mk] = w->t[i].m_lost[mk] = w->t[i].m_slow[mk] = 0;
 			w->t[i].m_max[mk] = 0;
 		}
 	}
+	if (w->em_last) w->em_has[mk] = 1;
 	if (w->em_last && now - w->em_last > NW_GAP && w->em_gap_s[mk] < 255) w->em_gap_s[mk]++;
 	for (int i = 0; i < w->n; i++) {
 		nw_target_t *t = &w->t[i];
@@ -229,6 +231,7 @@ void nw_summary(nw_t *w, double now) {
 }
 
 const char *nw_state(const nw_target_t *t) {
+	if (t->history) return "history";
 	if (!t->addr[0]) return "none";
 	if (t->down_since) return "down";
 	if (!t->answered) return t->sent ? "never" : "none";
@@ -251,10 +254,44 @@ void nw_minutes(const nw_t *w, int target, double now, char *buf) {
 		long m = m1 - NW_MINUTES + 1 + k;
 		int mk = m%NW_MINUTES;
 		if (w->m_of[mk] != m) buf[k] = '.';
-		else if (target < 0) buf[k] = !w->em_last ? '.' : nw_letter(60, w->em_gap_s[mk], 0);
+		else if (target < 0) buf[k] = !w->em_has[mk] ? '.' : nw_letter(60, w->em_gap_s[mk], 0);
 		else buf[k] = nw_letter(w->t[target].m_sent[mk], w->t[target].m_lost[mk], w->t[target].m_slow[mk]);
 	}
 	buf[NW_MINUTES] = '\0';
+}
+
+void nw_load_minute(nw_t *w, const char *name, long long minute, int sent, int lost, int slow, double max) {
+	long m = minute/60;
+	int mk = m%NW_MINUTES, i;
+
+	if (w->m_of[mk] != m) {
+		w->m_of[mk] = m;
+		w->em_gap_s[mk] = w->em_has[mk] = 0;
+		for (int k = 0; k < w->n; k++) {
+			w->t[k].m_sent[mk] = w->t[k].m_lost[mk] = w->t[k].m_slow[mk] = 0;
+			w->t[k].m_max[mk] = 0;
+		}
+	}
+	if (!strcmp(name, "@emeter")) {
+		w->em_has[mk] = 1;
+		w->em_gap_s[mk] = lost > 255 ? 255 : lost;
+		return;
+	}
+	for (i = 0; i < w->n && strcmp(w->t[i].name, name); i++);
+	if (i == w->n) {
+		if (nw_add(w, name, name)) return;
+		w->t[i].history = 1;
+	}
+	w->t[i].m_sent[mk] = sent > 255 ? 255 : sent;
+	w->t[i].m_lost[mk] = lost > 255 ? 255 : lost;
+	w->t[i].m_slow[mk] = slow > 255 ? 255 : slow;
+	w->t[i].m_max[mk] = max;
+}
+
+void nw_load_event(nw_t *w, double t, const char *line) {
+	w->ev[w->n_ev%NW_EVENTS].t = t;
+	snprintf(w->ev[w->n_ev%NW_EVENTS].line, sizeof(w->ev[0].line), "%s", line);
+	w->n_ev++;
 }
 
 const char *nw_url_host(const char *url, char *buf, size_t size) {

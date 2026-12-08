@@ -449,6 +449,7 @@ typedef struct config_s {
 	int netwatch;			/* on (default) */
 	double netwatch_rtt_warn;	/* ms */
 	int netwatch_summary;		/* s between the summaries */
+	int netwatch_keep_days;		/* days of minutes in netwatch_minute */
 	const char *netwatch_names[16], *netwatch_hosts[16];	/* more targets */
 	int netwatch_n;
 } config_t;

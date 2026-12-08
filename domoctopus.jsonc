@@ -146,8 +146,10 @@
 	// slower than rtt_warn ms, every gap of more than 2.5 s in the
 	// datagrams of the energy meter, and around each of those every
 	// second of everything (10 s before, until 10 s after); a summary
-	// every summary s (lost, round trip min/avg/max); "enabled": false to
-	// switch it off. The pings need an ICMP socket: net.ipv4.ping_group_range
+	// every summary s (lost, round trip min/avg/max); every minute and
+	// every event in the database (netwatch.sql, applied by domoctopus;
+	// keep_days of minutes, default 30), so the timeline of the status
+	// page survives a restart; "enabled": false to switch it off. The pings need an ICMP socket: net.ipv4.ping_group_range
 	// including the group of domoctopus, or CAP_NET_RAW (root)
 	"netwatch": { "rtt_warn": 100, "summary": 600,
 		"targets": { "router": "router.example.org", "switch": "switch.example.org" } },

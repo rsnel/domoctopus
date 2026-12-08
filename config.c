@@ -1367,6 +1367,7 @@ int config_load(config_t *c, const char *path) {
 	c->netwatch = 1;
 	c->netwatch_rtt_warn = 100;
 	c->netwatch_summary = 600;
+	c->netwatch_keep_days = 30;
 
 	// aircos, airco_defaults, fans and heat_price are checked and used
 	// in a later version, the parts that refer to them in rooms too
@@ -1390,9 +1391,11 @@ int config_load(config_t *c, const char *path) {
 	if (netwatch) {
 		json_t *targets = NULL, *v;
 		const char *k;
-		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o}", "enabled", &c->netwatch,
+		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o, s?: i}", "enabled", &c->netwatch,
 					"rtt_warn", &c->netwatch_rtt_warn, "summary", &c->netwatch_summary,
-					"targets", &targets)) return -1;
+					"targets", &targets, "keep_days", &c->netwatch_keep_days)) return -1;
+		if (c->netwatch_keep_days < 1 || c->netwatch_keep_days > 3650)
+			return fail("netwatch", "keep_days must be between 1 and 3650");
 		if (c->netwatch_rtt_warn < 1 || c->netwatch_rtt_warn > 10000)
 			return fail("netwatch", "rtt_warn must be between 1 and 10000 ms");
 		if (c->netwatch_summary < 60 || c->netwatch_summary > 86400)
