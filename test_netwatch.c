@@ -109,6 +109,16 @@ int main(void) {
 			!strcmp(nw_url_host("http://10.0.0.5", b, sizeof(b)), "10.0.0.5") &&
 			!strcmp(nw_url_host("host", b, sizeof(b)), "host"), "the host of a URL");
 
+	// the sequence numbers: every target found back, also after 45 minutes
+	// (the 16 bits wrapped: from tick 2731 on every answer was dropped)
+	int ok = 1, uniq = 1;
+	for (long tick = 0; tick < 3*86400; tick++) for (int i = 0; i < NW_TARGETS; i++) {
+		unsigned short s = nw_seq(tick, i);
+		if (nw_seq_target(s) != i) ok = 0;
+		if (tick && s == nw_seq(tick - 1, i)) uniq = 0;
+	}
+	CHECK(ok && uniq, "the sequence numbers: the target of every answer, 3 days long; not the one of a second ago");
+
 	printf("test_netwatch: %d checks, %d failures\n", n_checks, n_failures);
 	return n_failures != 0;
 }

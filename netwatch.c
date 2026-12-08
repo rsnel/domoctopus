@@ -294,6 +294,16 @@ void nw_load_event(nw_t *w, double t, const char *line) {
 	w->n_ev++;
 }
 
+#define NW_SEQ_TICKS	(65536/NW_TARGETS)
+
+unsigned short nw_seq(long tick, int i) {
+	return (unsigned short)((tick%NW_SEQ_TICKS)*NW_TARGETS + i);
+}
+
+int nw_seq_target(unsigned short seq) {
+	return seq%NW_TARGETS;
+}
+
 const char *nw_url_host(const char *url, char *buf, size_t size) {
 	const char *p = strstr(url, "://"), *e;
 

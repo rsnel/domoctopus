@@ -12375,7 +12375,7 @@ void *netwatch_thread(void *priv) {
 			struct icmphdr h = { .type = ICMP_ECHO };
 			inet_pton(AF_INET, w->t[i].addr, &to.sin_addr);
 			h.un.echo.id = htons(NW_MAGIC);
-			h.un.echo.sequence = htons((uint16_t)(tick*NW_TARGETS + i));
+			h.un.echo.sequence = htons(nw_seq(tick, i));
 			h.checksum = nw_cksum(&h, sizeof(h));
 			clock_gettime(CLOCK_REALTIME, &rt);
 			if (sendto(fd, &h, sizeof(h), 0, (struct sockaddr*)&to, sizeof(to)) == sizeof(h)) {
@@ -12407,8 +12407,9 @@ void *netwatch_thread(void *priv) {
 			if (n < (ssize_t)sizeof(struct icmphdr)) continue;
 			struct icmphdr *h = (struct icmphdr*)p;
 			if (h->type != ICMP_ECHOREPLY || (raw && ntohs(h->un.echo.id) != NW_MAGIC)) continue;
-			int seq = ntohs(h->un.echo.sequence), i = seq%NW_TARGETS;
-			if (seq != (uint16_t)(tick*NW_TARGETS + i) || i >= w->n || !sent[i]) continue;
+			unsigned short seq = ntohs(h->un.echo.sequence);
+			int i = nw_seq_target(seq);
+			if (seq != nw_seq(tick, i) || i >= w->n || !sent[i]) continue;
 			char a[48];
 			inet_ntop(AF_INET, &from.sin_addr, a, sizeof(a));
 			if (strcmp(a, w->t[i].addr)) continue;

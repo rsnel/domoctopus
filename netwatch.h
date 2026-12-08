@@ -116,6 +116,13 @@ void nw_minutes(const nw_t *w, int target, double now, char *buf);
 void nw_load_minute(nw_t *w, const char *name, long long minute, int sent, int lost, int slow, double max);
 void nw_load_event(nw_t *w, double t, const char *line);
 
+/* the sequence number of the ping of target i in tick, and the target of
+ * a sequence number (the 16 bits wrap at a multiple of NW_TARGETS: before,
+ * tick*NW_TARGETS + i wrapped at 65536, after 45 minutes the target of an
+ * answer came out wrong and every answer was dropped) */
+unsigned short nw_seq(long tick, int i);
+int nw_seq_target(unsigned short seq);
+
 /* the host of a URL ("https://h:443/x" -> "h") into buf */
 const char *nw_url_host(const char *url, char *buf, size_t size);
 
