@@ -566,14 +566,28 @@ has not seen), it starts with the Dutch share alone and adds, one by one,
 the best of: the German weather (wind and solar index), the kind of day
 (Saturday, and Sunday or a Dutch public holiday: New Year, Easter Monday,
 King's Day, Liberation Day every five years, Ascension Day, Whit Monday,
-Christmas; the load is lower, the price too) and the gas price of the
+Christmas; the load is lower, the price too; by the hour of the day,
+see below) and the gas price of the
 gas day (v_gas_price; when there is little wind and sun the gas plants
 set the price); a group stays when it makes the holdout rms at least 2%
 lower. Then it is fitted on all quarters that have what it uses. A
 predicted quarter without the German index uses the same model without
 it; after the last known gas price the last one counts. The status page
-shows what is used, the slopes (e.g. Saturday -2 ct) and the holdout rms
-of every model tried (hover). fit_days (7..400, default 400) is the
+shows what is used, the slopes (e.g. Saturday -6 ct at 09:00) and the
+holdout rms of every model tried (hover).
+
+The kind of day is not a constant per day: that made the estimate jump
+at midnight (Friday to Saturday down, Sunday to Monday up, some 3-4 ct),
+while the prices don't. Over 2024-2026, against Tuesday-Thursday, the
+weekend is cheaper by day (Saturday -6 ct at 8:00, Sunday -8 ct) and
+hardly at night (Saturday 0 at midnight), Monday is still -1 ct until
+5:00 and Friday -2 ct in the evening. So it is a curve per kind of day,
+piecewise linear in the local hour with a point every 3 hours (dayplan.h,
+dp_day_vars): Saturday and Sunday/holiday all day, a working day after
+a Sunday/holiday until 9:00, a working day before a Saturday,
+Sunday/holiday from 12:00. On those prices the jumps at midnight went
+from 3.4 to 0.6 ct (the real ones: 0.6 ct on average) and the holdout
+got a little better. fit_days (7..400, default 400) is the
 history, weighted (least squares with a weight per quarter, seen from
 now): the last month fully (exp(-age/30 days)), a day of an earlier year
 by how close it is in the time of year (a Gauss of fit_season days,

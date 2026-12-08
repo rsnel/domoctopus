@@ -145,7 +145,7 @@ void dp_free(dp_plan_t *pl);
  * slope x share, fitted by least squares on the known prices (an offset
  * per hour, one slope); sell = buy - the mean of buy - sell; or with
  * more variables (the German wind and solar index): one slope each */
-#define DP_FIT_VARS	8
+#define DP_FIT_VARS	32
 typedef struct dp_pricefit_s {
 	double offset[24], slope, spread;	/* slope: slopes[0] */
 	double slopes[DP_FIT_VARS];
@@ -193,6 +193,23 @@ int dp_nl_holiday(int y, int month, int day);
 /* the kind of day for the prices: 0 a working day, 1 Saturday, 2 Sunday
  * or a holiday; wday 0 Sunday .. 6 Saturday */
 int dp_day_kind(int y, int month, int day, int wday);
+
+/* The kind of day as variables for the prices, by the time of day: the
+ * weekend is cheaper by day, hardly at night, and it starts on Friday
+ * evening and ends on Monday morning (on average over 2024-2026, ct/kWh
+ * against Tuesday-Thursday: Saturday 0 at midnight, -6 at 8:00, -4 in the
+ * evening; Sunday -1 at night, -8 at 8:00; Monday -1 until 5:00; Friday
+ * -2 in the evening). One variable as a constant per kind of day jumps at
+ * midnight; these are tents (piecewise linear, 1 at their hour) of the
+ * local hour, every 3 hours:
+ *   Saturday 0, 3, .., 24 (9), Sunday or holiday 0, .., 24 (9),
+ *   a working day after a Sunday or holiday 0, 3, 6 (to 0 at 9:00),
+ *   a working day before a Saturday, Sunday or holiday 15, 18, 21, 24
+ *   (from 0 at 12:00);
+ * kinds as dp_day_kind of the day before, the day itself and the day
+ * after, hour 0 .. 24 local */
+#define DP_DAY_VARS	25
+void dp_day_vars(int prev, int kind, int next, double hour, double *out);
 
 /* heat pump (1) or gas (0) for n quarters, with lookahead: the cheapest
  * sequence (sum of w[k] times the price of a kWh of heat, hp[k] or

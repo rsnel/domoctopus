@@ -336,6 +336,13 @@ int dp_fit_pricesw(const double *x, int k, const double *buy, const double *sell
 			a[j][k] += wi*d[j]*y;
 		}
 	}
+	// a variable that doesn't vary in these quarters (a kind of day that
+	// isn't there): slope 0
+	if (k > 1) for (int c = 0; c < k; c++) if (!(a[c][c] > 1e-12)) {
+		for (int l = 0; l <= k; l++) a[c][l] = 0;
+		for (int r = 0; r < k; r++) a[r][c] = 0;
+		a[c][c] = 1;
+	}
 	// Gauss-Jordan with partial pivoting; a variable without variation
 	// (or one that follows from the others) gets slope 0 when k is 1,
 	// else the fit fails
@@ -533,4 +540,32 @@ int dp_nl_holiday(int y, int month, int day) {
 int dp_day_kind(int y, int month, int day, int wday) {
 	if (wday == 0 || dp_nl_holiday(y, month, day)) return 2;
 	return wday == 6;
+}
+
+/* the tents of the knots k[0..n-1] at h (outside them: 0) into out */
+static void dp_tents(const double *k, int n, double h, double *out) {
+	for (int j = 0; j < n; j++) {
+		out[j] = 0;
+		if (j && h > k[j - 1] && h <= k[j]) out[j] = (h - k[j - 1])/(k[j] - k[j - 1]);
+		else if (j + 1 < n && h >= k[j] && h < k[j + 1]) out[j] = (k[j + 1] - h)/(k[j + 1] - k[j]);
+		else if (h == k[j]) out[j] = 1;
+	}
+}
+
+void dp_day_vars(int prev, int kind, int next, double hour, double *out) {
+	static const double day[] = { 0, 3, 6, 9, 12, 15, 18, 21, 24 },
+		mon[] = { 0, 3, 6, 9 }, fri[] = { 12, 15, 18, 21, 24 };
+	double t[9];
+
+	memset(out, 0, DP_DAY_VARS*sizeof(*out));
+	if (kind == 1) dp_tents(day, 9, hour, out);
+	if (kind == 2) dp_tents(day, 9, hour, out + 9);
+	if (kind == 0 && prev == 2) {		/* Monday: 0, 3, 6 (9 is 0) */
+		dp_tents(mon, 4, hour, t);
+		memcpy(out + 18, t, 3*sizeof(*t));
+	}
+	if (kind == 0 && next) {		/* Friday: 15 .. 24 (12 is 0) */
+		dp_tents(fri, 5, hour, t);
+		memcpy(out + 21, t + 1, 4*sizeof(*t));
+	}
 }

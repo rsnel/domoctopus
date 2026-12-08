@@ -470,7 +470,77 @@ static void test_holidays(void) {
 			"the kinds of day");
 }
 
+/* the kind of day by the hour: tents, and a fit of a weekend that is
+ * cheaper by day only, without a jump at midnight */
+static void test_day_vars(void) {
+	double v[DP_DAY_VARS], s;
+	int ok = 1;
+
+	for (double h = 0; h < 24; h += 0.25) {
+		dp_day_vars(0, 1, 2, h, v);
+		s = 0;
+		for (int j = 0; j < 9; j++) s += v[j];
+		for (int j = 9; j < DP_DAY_VARS; j++) if (v[j] != 0) ok = 0;
+		if (fabs(s - 1) > 1e-12) ok = 0;
+	}
+	CHECK(ok, "Saturday: its tents add up to 1 every hour, nothing else");
+	dp_day_vars(0, 1, 2, 7.5, v);
+	CHECK(v[2] == 0.5 && v[3] == 0.5, "between 6:00 and 9:00: half of each");
+	dp_day_vars(2, 0, 0, 1.5, v);
+	CHECK(v[18] == 0.5 && v[19] == 0.5 && v[20] == 0, "Monday 1:30");
+	dp_day_vars(2, 0, 0, 9, v);
+	s = 0;
+	for (int j = 0; j < DP_DAY_VARS; j++) s += fabs(v[j]);
+	CHECK(s == 0, "Monday from 9:00: an ordinary day");
+	dp_day_vars(0, 0, 1, 12, v);
+	s = 0;
+	for (int j = 0; j < DP_DAY_VARS; j++) s += fabs(v[j]);
+	CHECK(s == 0, "Friday until 12:00: an ordinary day");
+	dp_day_vars(0, 0, 1, 23.875, v);
+	CHECK(fabs(v[24] - 23.875/3 + 7) < 1e-12 && fabs(v[23] + v[24] - 1) < 1e-12, "Friday 23:52: towards midnight");
+	dp_day_vars(1, 2, 0, 5, v);
+	CHECK(fabs(v[9 + 1] + v[9 + 2] - 1) < 1e-12 && v[18] == 0, "Sunday 5:00");
+	dp_day_vars(2, 0, 1, 3, v);
+	CHECK(v[19] == 1 && v[21] == 0, "a working day between a holiday and a Saturday: Monday morning, Friday evening");
+
+	// four weeks of prices: an offset per hour, -6 ct by day (9:00-21:00)
+	// on Saturdays and Sundays, ramping in from midnight, 0 at night;
+	// the old model (one constant per kind of day) jumps at midnight
+	enum { N = 28*96 };
+	static double x[N*DP_DAY_VARS], x2[N*2], buy[N], sell[N];
+	static int hour[N];
+	for (int i = 0; i < N; i++) {
+		int d = i/96, wd = (d + 1)%7;	/* day 0 a Monday: wday 1 */
+		double h = (i%96)/4.0 + 0.125, we = 0;
+		int kind = wd == 0 ? 2 : wd == 6, prev = (wd + 6)%7 == 0 ? 2 : (wd + 6)%7 == 6, next = (wd + 1)%7 == 0 ? 2 : (wd + 1)%7 == 6;
+		if (kind) we = h < 9 ? -0.06*h/9 : h < 21 ? -0.06 : -0.06*(24 - h)/3;
+		hour[i] = (int)h;
+		buy[i] = 0.25 + 0.05*sin(hour[i]/24.0*2*M_PI) + we;	/* an offset per hour */
+		sell[i] = buy[i] - 0.1;
+		dp_day_vars(prev, kind, next, h, x + i*DP_DAY_VARS);
+		x2[2*i] = kind == 1;
+		x2[2*i + 1] = kind == 2;
+	}
+	dp_pricefit_t f, g;
+	CHECK(!dp_fit_pricesk(x, DP_DAY_VARS, buy, sell, hour, N, 7*96, &f), "fitted with the kind of day by the hour");
+	CHECK(!dp_fit_pricesk(x2, 2, buy, sell, hour, N, 7*96, &g), "and the old way");
+	// Friday 23:52 -> Saturday 0:07 (day 4 -> 5), Sunday -> Monday (6 -> 7)
+	double jn = 0, jo = 0;
+	for (int k = 0; k < 2; k++) {
+		int i = (k ? 7 : 5)*96;
+		double a = dp_fit_buyk(&f, hour[i - 1], x + (i - 1)*DP_DAY_VARS), b = dp_fit_buyk(&f, hour[i], x + i*DP_DAY_VARS);
+		double c = dp_fit_buyk(&g, hour[i - 1], x2 + 2*(i - 1)), e = dp_fit_buyk(&g, hour[i], x2 + 2*i);
+		double real = buy[i] - buy[i - 1];
+		jn = fmax(jn, fabs(b - a - real));
+		jo = fmax(jo, fabs(e - c - real));
+	}
+	CHECK(jn < 0.0005 && jo > 0.02, "at midnight: the step as in the prices (%.2f ct off; the old way %.1f ct)",
+			100*jn, 100*jo);
+	CHECK(f.rms < 0.0005 && g.rms > 0.005, "the fit: rms %.2f ct (the old way %.2f)", 100*f.rms, 100*g.rms);
+}
+
 int main(void) {
+	test_day_vars();
 	test_weighted();
 	test_holidays();
 	test_levels();

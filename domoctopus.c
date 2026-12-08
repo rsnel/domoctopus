@@ -5519,7 +5519,9 @@ typedef struct dayplan_fit_row_s {
 } dayplan_fit_row_t;
 
 /* the variables of the model of the prices */
-enum { DPF_SHARE, DPF_DEW, DPF_DES, DPF_SAT, DPF_SUN, DPF_GAS, DPF_N };
+enum { DPF_SHARE, DPF_DEW, DPF_DES, DPF_GAS, DPF_DAY, DPF_N = DPF_DAY + DP_DAY_VARS };
+/* DPF_DAY..: the kind of day by the hour (dp_day_vars), from the time;
+ * the others are kept per quarter (dayplan_F) */
 /* groups of them that are added when they help, bits of dayplan.mask */
 #define DPM_DE		1	/* the German wind and solar index */
 #define DPM_DAY		2	/* Saturday, Sunday or holiday */
@@ -5529,7 +5531,9 @@ static const char *dpm_names[] = { "German weather", "kind of day", "gas price" 
 static double dayplan_fx[DAYPLAN_FIT_MAX], dayplan_fb[DAYPLAN_FIT_MAX], dayplan_fs[DAYPLAN_FIT_MAX];
 static int dayplan_fh[DAYPLAN_FIT_MAX];
 static long long dayplan_ft[DAYPLAN_FIT_MAX];
-static double dayplan_F[DAYPLAN_FIT_MAX][DPF_N];	/* NAN: not known */
+static double dayplan_F[DAYPLAN_FIT_MAX][DPF_DAY];	/* NAN: not known */
+static unsigned char dayplan_fk[DAYPLAN_FIT_MAX][3];	/* the kinds of the day before, the day, after */
+static float dayplan_fhr[DAYPLAN_FIT_MAX];		/* the local hour (the middle of the quarter) */
 static double dayplan_fw[DAYPLAN_FIT_MAX];	/* the weight of a quarter, dayplan_weights */
 /* the variables of one model, its rows */
 static double dayplan_kx[DPF_N*DAYPLAN_FIT_MAX], dayplan_kb[DAYPLAN_FIT_MAX], dayplan_ks[DAYPLAN_FIT_MAX];
@@ -5558,13 +5562,25 @@ static void dayplan_weights(int n, long long now, int season) {
 	}
 }
 
-/* Saturday (1), Sunday or holiday (2) or a working day (0) at s, local */
-static int dayplan_day_kind(long long s) {
-	time_t t = s;
-	struct tm tm;
+/* the kinds of day (dp_day_kind) of the day before, the day and the day
+ * after the quarter that starts at s, and its local hour (its middle) */
+static double dayplan_day_kinds(long long s, unsigned char *k) {
+	time_t t = s + DAYPLAN_QUARTER/2;
+	struct tm tm, d;
 
 	localtime_r(&t, &tm);
-	return dp_day_kind(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_wday);
+	for (int i = -1; i <= 1; i++) {
+		time_t u;
+		d = tm;
+		d.tm_mday += i;
+		d.tm_hour = 12;
+		d.tm_min = d.tm_sec = 0;
+		d.tm_isdst = -1;
+		u = mktime(&d);
+		localtime_r(&u, &d);
+		k[i + 1] = dp_day_kind(d.tm_year + 1900, d.tm_mon + 1, d.tm_mday, d.tm_wday);
+	}
+	return tm.tm_hour + tm.tm_min/60.0 + tm.tm_sec/3600.0;
 }
 
 /* the variables of a mask in order: the share, then the groups */
@@ -5573,8 +5589,8 @@ static int dayplan_vars(int mask, int *v) {
 
 	v[k++] = DPF_SHARE;
 	if (mask & DPM_DE) { v[k++] = DPF_DEW; v[k++] = DPF_DES; }
-	if (mask & DPM_DAY) { v[k++] = DPF_SAT; v[k++] = DPF_SUN; }
-	if (mask & DPM_GAS) v[k++] = DPF_GAS;
+	if (mask & DPM_DAY) for (int j = 0; j < DP_DAY_VARS; j++) v[k++] = DPF_DAY + j;
+	if (mask & DPM_GAS) v[k++] = DPF_GAS;	/* the last: dayplan_predict */
 	return k;
 }
 
@@ -5586,9 +5602,13 @@ static int dayplan_rows(int n, int need, int mask, int *k) {
 	*k = dayplan_vars(mask, v);
 	for (int i = 0; i < n; i++) {
 		int ok = 1;
-		for (int j = 0; j < nn && ok; j++) ok = isfinite(dayplan_F[i][vn[j]]);
+		double F[DPF_N];
+		for (int j = 0; j < nn && ok; j++) ok = vn[j] >= DPF_DAY || isfinite(dayplan_F[i][vn[j]]);
 		if (!ok) continue;
-		for (int j = 0; j < *k; j++) dayplan_kx[m*(*k) + j] = dayplan_F[i][v[j]];
+		memcpy(F, dayplan_F[i], sizeof(dayplan_F[i]));
+		if (mask & DPM_DAY) dp_day_vars(dayplan_fk[i][0], dayplan_fk[i][1], dayplan_fk[i][2],
+				dayplan_fhr[i], F + DPF_DAY);
+		for (int j = 0; j < *k; j++) dayplan_kx[m*(*k) + j] = F[v[j]];
 		dayplan_kb[m] = dayplan_fb[i];
 		dayplan_ks[m] = dayplan_fs[i];
 		dayplan_kh[m] = dayplan_fh[i];
@@ -5600,7 +5620,6 @@ static int dayplan_rows(int n, int need, int mask, int *k) {
 
 static void dayplan_fit_row(void *priv) {
 	dayplan_fit_row_t *r = priv;
-	int kind;
 
 	if (r->n == DAYPLAN_FIT_MAX || r->buy_null || r->sell_null || r->share_null) return;
 	dayplan_fx[r->n] = r->share;
@@ -5608,12 +5627,10 @@ static void dayplan_fit_row(void *priv) {
 	dayplan_fs[r->n] = r->sell/1e5;
 	dayplan_fh[r->n] = r->start/3600%24;
 	dayplan_ft[r->n] = r->start;
-	kind = dayplan_day_kind(r->start);
+	dayplan_fhr[r->n] = dayplan_day_kinds(r->start, dayplan_fk[r->n]);
 	dayplan_F[r->n][DPF_SHARE] = r->share;
 	dayplan_F[r->n][DPF_DEW] = r->dew_null ? NAN : r->dew;
 	dayplan_F[r->n][DPF_DES] = r->des_null ? NAN : r->des;
-	dayplan_F[r->n][DPF_SAT] = kind == 1;
-	dayplan_F[r->n][DPF_SUN] = kind == 2;
 	dayplan_F[r->n][DPF_GAS] = NAN;		/* dayplan_fit_gas */
 	if (!r->dew_null && !r->des_null) r->m++;
 	r->n++;
@@ -5680,7 +5697,8 @@ static void dayplan_ned_row(void *priv) {
  * the model that was chosen; the gas price: of its gas day, after the
  * last known one the last one */
 static double dayplan_predict(long long s, double share, double dew, double des) {
-	int hour = s/3600%24, v[DPF_N], k, kind, mask = dayplan.mask;
+	int hour = s/3600%24, v[DPF_N], k, mask = dayplan.mask;
+	unsigned char kinds[3];
 	double F[DPF_N], x[DPF_N], g = dayplan_gas_price(s);
 	const dp_pricefit_t *f = &dayplan.fit_m;
 
@@ -5690,12 +5708,11 @@ static double dayplan_predict(long long s, double share, double dew, double des)
 		mask &= ~DPM_DE;
 		f = &dayplan.fit_m_nde;
 	}
-	kind = dayplan_day_kind(s);
 	F[DPF_SHARE] = share;
 	F[DPF_DEW] = dew;
 	F[DPF_DES] = des;
-	F[DPF_SAT] = kind == 1;
-	F[DPF_SUN] = kind == 2;
+	double hr = dayplan_day_kinds(s, kinds);
+	dp_day_vars(kinds[0], kinds[1], kinds[2], hr, F + DPF_DAY);
 	F[DPF_GAS] = isfinite(g) ? g : dayplan.gas_last;
 	k = dayplan_vars(mask, v);
 	for (int j = 0; j < k; j++) x[j] = F[v[j]];
@@ -5844,7 +5861,11 @@ static json_t *ned_num(double x, double scale) {
 static json_t *dayplan_de_json(void) {
 	json_t *o, *used = json_array(), *hold = json_object(), *sl = json_object();
 	int v[DPF_N], k = dayplan_vars(dayplan.mask, v);
-	static const char *vn[] = { "share", "de_wind", "de_solar", "saturday", "sunday", "gas" };
+	static const char *vn[] = { "share", "de_wind", "de_solar", "gas" };
+	// the kind of day by the hour: saturday_00 .. saturday_24, sunday_*
+	// (or holiday), monday_00 .. _06, friday_15 .. _24 (dp_day_vars)
+	static const struct { const char *name; int h0, n; } dv[] = {
+		{ "saturday", 0, 9 }, { "sunday", 0, 9 }, { "monday", 0, 3 }, { "friday", 15, 4 } };
 
 	for (int g = 0; g < 3; g++) if (dayplan.mask & 1 << g) json_array_append_new(used, json_string(dpm_names[g]));
 	for (int m = 0; m < 8; m++) if (isfinite(dayplan.hold[m])) {
@@ -5855,8 +5876,16 @@ static json_t *dayplan_de_json(void) {
 		}
 		json_object_set_new(hold, name, ned_num(dayplan.hold[m], 10000));
 	}
-	if (dayplan.fit_m.n) for (int j = 0; j < k && j < dayplan.fit_m.k; j++)
-		json_object_set_new(sl, vn[v[j]], ned_num(dayplan.fit_m.slopes[j], 10000));
+	if (dayplan.fit_m.n) for (int j = 0; j < k && j < dayplan.fit_m.k; j++) {
+		if (v[j] < DPF_DAY) json_object_set_new(sl, vn[v[j]], ned_num(dayplan.fit_m.slopes[j], 10000));
+		else {
+			int x = v[j] - DPF_DAY, g = 0;
+			char name[32];
+			while (x >= dv[g].n) x -= dv[g++].n;
+			snprintf(name, sizeof(name), "%s_%02d", dv[g].name, dv[g].h0 + 3*x);
+			json_object_set_new(sl, name, ned_num(dayplan.fit_m.slopes[j], 10000));
+		}
+	}
 	o = json_pack("{s: i, s: i, s: i, s: o, s: o, s: o, s: o}", "quarters", dayplan.de_quarters,
 			"gas_quarters", dayplan.gas_quarters, "selected_on", dayplan.sel_quarters,
 			"used", used, "holdout", hold, "slopes", sl,

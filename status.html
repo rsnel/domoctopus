@@ -409,7 +409,18 @@ function deModel(de) {
 	if (!de || !de.holdout || !Object.keys(de.holdout).length) return "";
 	const ct = (v, u) => (v > 0 ? "+" : "") + num(100*v, "ct", 1) + (u ? " " + u : "");
 	const sl = de.slopes || {}, parts = [];
-	if ("saturday" in sl) parts.push("Saturday " + ct(sl.saturday) + ", Sunday/holiday " + ct(sl.sunday));
+	// the kind of day by the hour (against Tuesday-Thursday): the deepest
+	// of each, and when
+	const dk = (w, label) => {
+		const e = Object.entries(sl).filter(([k]) => k.startsWith(w + "_"));
+		if (!e.length) return null;
+		const [k, v] = e.reduce((a, b) => b[1] < a[1] ? b : a);
+		return label + " " + ct(v) + " at " + k.slice(w.length + 1) + ":00";
+	};
+	const days = [dk("friday", "Friday evening"), dk("saturday", "Saturday"), dk("sunday", "Sunday/holiday"),
+		dk("monday", "Monday morning")].filter(x => x);
+	if (days.length) parts.push(days.join(", "));
+	else if ("saturday" in sl) parts.push("Saturday " + ct(sl.saturday) + ", Sunday/holiday " + ct(sl.sunday));
 	if ("gas" in sl) parts.push(ct(sl.gas, "per €/m³ gas"));
 	if ("de_wind" in sl) parts.push(ct(sl.de_wind, "per unit of German wind") + ", " + ct(sl.de_solar, "per unit of sun"));
 	const tried = Object.entries(de.holdout).map(([k, v]) => k + ": " + num(100*v, "ct", 2)).join("; ");
