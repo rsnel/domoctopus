@@ -203,7 +203,9 @@
 	// fully, earlier years by the time of year (a Gauss of fit_season
 	// days, x 0.7 per year back; 0: all equal); plus what helps on days it
 	// has not seen: the German weather, Saturday/Sunday/holiday, the gas
-	// price; only to value what is left at the end
+	// price; then shifted by what it was off on average on the last
+	// fit_level days (3; 0: not): the level of the prices moves (autumn
+	// 2026: 40 ct, a year before 26) faster than the weights follow; only to value what is left at the end
 	// of the known prices better, the commands of the known quarters are
 	// what counts; loss: instead of eta the loss per direction at P kW
 	// AC, c0 + c1 P + c2 P^2 W ([ c0, c1, c2 ], tools/battery_fit.py on
@@ -214,7 +216,7 @@
 	// chosen (without loss the power makes no difference)
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
 		"standby": 100, "levels": 121, "days": 7, "heat_pump": true,
-		"extend": 24, "fit_days": 400, "fit_season": 30, "heat_min_run": 3600,
+		"extend": 24, "fit_days": 400, "fit_season": 30, "fit_level": 3, "heat_min_run": 3600,
 		"loss": { "charge": [ 29, 0.0, 6.68 ], "discharge": [ 43, 1.5, 6.84 ] },
 		"power_steps": 20,
 		// our panels from a model (orientation, inverter, skyline) and the

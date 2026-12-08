@@ -425,6 +425,8 @@ typedef struct config_s {
 	int dayplan_fit_days;		/* days of prices and NED data to fit on */
 	int dayplan_fit_season;		/* days: the weight of a day of an earlier
 					   year, by its distance in the year; 0: all 1 */
+	int dayplan_fit_level;		/* days: the estimate shifted by what it was off
+					   (on average) on the last of them; 0: not */
 	int dayplan_heat_pump;		/* decide heat pump or gas per quarter (the rooms
 					   with an airco) */
 	int dayplan_heat_min_run;	/* s, a choice stays at least this long */

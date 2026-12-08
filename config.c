@@ -974,6 +974,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_extend = 24;
 	c->dayplan_fit_days = 400;
 	c->dayplan_fit_season = 30;
+	c->dayplan_fit_level = 3;
 	c->dayplan_heat_min_run = 3600;
 	double heat_margin = -1;
 	json_t *loss = NULL, *plev = NULL;
@@ -984,7 +985,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_nlev = 0;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b, s?: s}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b, s?: s, s?: i}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
@@ -995,7 +996,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 				"power_steps", &steps, "fit_season", &c->dayplan_fit_season,
 				"solar_model", &solar_map, "latitude", &c->dayplan_lat,
 				"longitude", &c->dayplan_lon, "solar_learn", &c->dayplan_sky_learn,
-				"solar_map", &old_map)) return -1;
+				"solar_map", &old_map, "fit_level", &c->dayplan_fit_level)) return -1;
 	if (old_map)
 		return fail("day_planner", "solar_map (the map of before) is replaced by solar_model: "
 				"make it with tools/solar_sky.py --model");
@@ -1062,6 +1063,8 @@ static int parse_day_planner(config_t *c, json_t *j) {
 		return fail("day_planner", "heat_min_run must be between 0 and 86400 (s)");
 	if (c->dayplan_extend < 0 || c->dayplan_extend > 48)
 		return fail("day_planner", "extend must be between 0 and 48 (h)");
+	if (c->dayplan_fit_level < 0 || c->dayplan_fit_level > 30)
+		return fail("day_planner", "fit_level must be between 0 (off) and 30 days");
 	if (c->dayplan_fit_season < 0 || c->dayplan_fit_season > 180)
 		return fail("day_planner", "fit_season must be between 0 (off) and 180 days");
 	if (c->dayplan_fit_days < 7 || c->dayplan_fit_days > 400)

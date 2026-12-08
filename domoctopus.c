@@ -5032,6 +5032,9 @@ static struct {
 	int mask, de_quarters, gas_quarters, sel_quarters;
 	double hold[8];			/* EUR/kWh per mask tried, NAN: not tried */
 	double gas_last;		/* EUR/m3, the last of the fit: after the known gas */
+	double level;			/* EUR/kWh, what the model was off on the last
+					 * fit_level days (known - estimated), added */
+	int level_n;			/* quarters it is from, 0: none */
 	int fit_quarters;		/* quarters of prices and NED there were to fit on */
 	int predicted;			/* quarters of the plan after the known prices */
 	long long plan_end;		/* the end of the plan, with the predicted ones */
@@ -5696,7 +5699,7 @@ static void dayplan_ned_row(void *priv) {
  * Dutch share and the German wind and solar index (NAN: not known), with
  * the model that was chosen; the gas price: of its gas day, after the
  * last known one the last one */
-static double dayplan_predict(long long s, double share, double dew, double des) {
+static double dayplan_predict_model(long long s, double share, double dew, double des) {
 	int hour = s/3600%24, v[DPF_N], k, mask = dayplan.mask;
 	unsigned char kinds[3];
 	double F[DPF_N], x[DPF_N], g = dayplan_gas_price(s);
@@ -5718,6 +5721,37 @@ static double dayplan_predict(long long s, double share, double dew, double des)
 	for (int j = 0; j < k; j++) x[j] = F[v[j]];
 	if (!isfinite(x[k - 1])) return dp_fit_buy(&dayplan.fit, hour, share);
 	return dp_fit_buyk(f, hour, x);
+}
+
+/* the estimate: the model, shifted by what it was off lately */
+static double dayplan_predict(long long s, double share, double dew, double des) {
+	return dayplan_predict_model(s, share, dew, des) + dayplan.level;
+}
+
+/* the level: the mean of known - estimated over the last fit_level days
+ * of the quarters of the fit (n, in the order of time). The weights of
+ * the fit (a year back counts) follow a change in the level of the
+ * prices slowly: autumn 2026 was 40 ct where the year before was 26; on
+ * the prices of 2024-2026 two days ahead: 7 ct too low on average over
+ * the last four months, with the level of the last 3 days 0.5 ct (rms
+ * 10.1 -> 6.7 ct, the model without the share) */
+static void dayplan_level(int n, int days) {
+	double sum = 0;
+	int m = 0;
+
+	dayplan.level = 0;
+	dayplan.level_n = 0;
+	if (!days || !n || !dayplan.fit.n) return;
+	for (int i = n - 1; i >= 0 && dayplan_ft[i] >= dayplan_ft[n - 1] - days*86400LL; i--) {
+		double e = dayplan_predict_model(dayplan_ft[i], dayplan_F[i][DPF_SHARE], dayplan_F[i][DPF_DEW],
+				dayplan_F[i][DPF_DES]);
+		if (!isfinite(e)) continue;
+		sum += dayplan_fb[i] - e;
+		m++;
+	}
+	if (m < 24) return;	/* less than 6 hours: not worth it */
+	dayplan.level = sum/m;
+	dayplan.level_n = m;
 }
 
 /* the share of wind (on land, at sea) and solar in the load of the
@@ -5891,6 +5925,8 @@ static json_t *dayplan_de_json(void) {
 			"used", used, "holdout", hold, "slopes", sl,
 			"holdout_rms", ned_num(dayplan.hold[dayplan.mask], 10000));
 	json_object_set_new(o, "holdout_rms_nl", ned_num(dayplan.hold[0], 10000));
+	json_object_set_new(o, "level", dayplan.level_n ? ned_num(dayplan.level, 10000) : json_null());
+	json_object_set_new(o, "level_quarters", json_integer(dayplan.level_n));
 	return o;
 }
 
@@ -6228,6 +6264,9 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 		dayplan.de_quarters = r.m;
 		dayplan.gas_quarters = dayplan_fit_gas(d, r.n, from);
 		dayplan_select(r.n);
+		dayplan_level(r.n, c->dayplan_fit_level);
+		if (dayplan.level_n) VERBOSE("day planner: the estimate %+.4f EUR/kWh (what it was off on the "
+				"last %d days, %d quarters)", dayplan.level, c->dayplan_fit_level, dayplan.level_n);
 		// the status page: the data, the coming days (with the new fit)
 		ned_status(d, q);
 	}

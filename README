@@ -587,7 +587,16 @@ dp_day_vars): Saturday and Sunday/holiday all day, a working day after
 a Sunday/holiday until 9:00, a working day before a Saturday,
 Sunday/holiday from 12:00. On those prices the jumps at midnight went
 from 3.4 to 0.6 ct (the real ones: 0.6 ct on average) and the holdout
-got a little better. fit_days (7..400, default 400) is the
+got a little better.
+
+The estimate is then shifted by what the model was off on average on the
+last fit_level days (default 3; 0: not; the status page shows it). The
+weights of the fit count last year's days of the same season, and the
+level of the prices moves faster than that: autumn 2026 was 40 ct where
+the year before was 26, and two days ahead the estimate was 7 ct too low
+on average over four months; with the level of the last 3 days 0.5 ct
+(on the prices of 2024-2026 with the time of day and the kind of day
+only; rms 10.1 -> 6.7 ct). fit_days (7..400, default 400) is the
 history, weighted (least squares with a weight per quarter, seen from
 now): the last month fully (exp(-age/30 days)), a day of an earlier year
 by how close it is in the time of year (a Gauss of fit_season days,
