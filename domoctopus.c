@@ -693,6 +693,9 @@ typedef struct data_s {
 	double soc_est_when;		/* monotonic, 0: none */
 	double soc_e_kwh;		/* DC kWh above the reserve (at rest), for the day planner */
 	double soc_emax_kwh;		/* DC kWh between the reserve and full, 0: unknown */
+	double soc_drain_w;		/* W DC, the drain the estimator learned (i_drain at
+					   the battery voltage), if soc_drain_ok */
+	int soc_drain_ok;		/* the estimator has calibrated */
 	double soc_cost_price;		/* EUR per extractable kWh AC, NAN: unknown */
 	/* day_planner: the last plan as JSON (mangrid writes, http reads) */
 	char *dayplan_json;
@@ -6385,6 +6388,10 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 	return dayplan.n != old_n || (dayplan.n && dayplan.start[dayplan.n - 1] != old_last);
 }
 
+static double dayplan_drain_w = -1;	/* W, from the soc thread, -1: none */
+/* keeping the reserve (battery_plan), for the projection */
+static int plan_keeping;
+
 /* the energy above the reserve and between the reserve and full (DC kWh),
  * from the soc thread; -1 if not fresh */
 static int dayplan_energy(data_t *d, double *e, double *emax, double *soc) {
@@ -6396,9 +6403,34 @@ static int dayplan_energy(data_t *d, double *e, double *emax, double *soc) {
 	*e = d->soc_e_kwh;
 	*emax = d->soc_emax_kwh;
 	*soc = d->soc_est;
+	dayplan_drain_w = d->soc_drain_ok ? d->soc_drain_w : -1;
 	pthread_mutex_unlock(&d->solar_mutex);
 
 	return ok ? 0 : -1;
+}
+
+/* W DC lost all the time: the drain learned by battery_soc, or standby */
+static double dayplan_standby_w(const config_t *c, int *learned) {
+	int l = c->dayplan_standby_learned && dayplan_drain_w >= 0;
+
+	if (learned) *learned = l;
+	return l ? dayplan_drain_w : c->dayplan_standby;
+}
+
+/* W AC to charge at when keeping the reserve: keep_power, or the power at
+ * which the loss per kWh is lowest: the day planner's loss model (c0 + c1 P
+ * + c2 P^2 W at P kW: sqrt(c0/c2) kW), else the one of battery_soc (per
+ * inverter a + b P + c P^2: sqrt(a/c) W each) */
+static double keep_power(const config_t *c) {
+	double w;
+
+	if (c->soc_keep_power > 0) return c->soc_keep_power;
+	if (c->dayplan_lossmodel && c->dayplan_lc[0] > 0 && c->dayplan_lc[2] > 0)
+		w = 1000*sqrt(c->dayplan_lc[0]/c->dayplan_lc[2]);
+	else if (c->soc_loss[0] > 0 && c->soc_loss[2] > 0)
+		w = c->soc_inverters*sqrt(c->soc_loss[0]/c->soc_loss[2]);
+	else w = 2000;
+	return round(fmax(500, w)/100)*100;
 }
 
 static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
@@ -6407,7 +6439,7 @@ static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
 	p->emax = emax;
 	p->eta = c->dayplan_eta;
 	p->pmax = c->dayplan_power/4000;
-	p->loss = c->dayplan_standby/4000;
+	p->loss = dayplan_standby_w(c, NULL)/4000;
 	p->margin = c->dayplan_margin;
 	p->levels = c->dayplan_levels;
 	p->modes = c->dayplan_modes;
@@ -6598,8 +6630,12 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	double rsum = 0, rmin = INFINITY, rmax = -INFINITY;
 	int rn = 0;
 	double per_kwh = emax > 0 ? (100 - c->soc_reserve)/emax : 0;
-	// the energy at 0 %, from the estimate now (e is 0 at and below the reserve)
+	// below the reserve the energy is negative (the estimator gives 0)
+	if (per_kwh > 0 && soc < c->soc_reserve) e = e0 = (soc - c->soc_reserve)/per_kwh;
+	// the energy at 0 %, and the band of keeping the reserve
 	double e_floor = per_kwh > 0 ? e - soc/per_kwh : 0;
+	double band = per_kwh > 0 ? c->soc_keep_band/per_kwh : 0;
+	int keeping = c->soc_keep && plan_keeping;
 #define DAYPLAN_PCT(x)	fmin(100, fmax(0, round(10*(soc + ((x) - e0)*per_kwh))/10))
 
 	pthread_mutex_lock(&d->solar_mutex);
@@ -6618,6 +6654,19 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		// sinks), down to 0 %
 		if (e2 < e_floor) e2 = e_floor;
 		if (e2 > emax) e2 = emax;
+		// battery_plan keeps the reserve: below reserve - band it charges
+		// at keep_power up to reserve + band (if it doesn't charge already)
+		if (c->soc_keep && per_kwh > 0) {
+			if (e < -band) keeping = 1;
+			if (keeping && e2 <= e) {
+				double a = keep_power(c)/4000, add = dp_dc_in(&p, a);
+				double f = add > 0 ? fmin(1, (band - e + p.loss)/add) : 0;
+				e2 = e + f*add - p.loss;
+				g += f*a;
+				cmd = BP_CHARGE;
+			}
+			if (e2 >= band) keeping = 0;
+		}
 		int predicted = k >= known;
 		if (k == known) known_end_kwh = e;
 		if (predicted) {
@@ -6677,6 +6726,13 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"forecast_unknown", unknown,
 			"runs", runs);
 	json_object_set_new(j, "soc_plan", soc_plan);
+	{
+		int learned;
+		double w = dayplan_standby_w(c, &learned);
+		json_object_set_new(j, "standby_w", json_real(round(10*w)/10));
+		json_object_set_new(j, "standby_learned", learned ? json_true() : json_false());
+		json_object_set_new(j, "keep_reserve", c->soc_keep ? json_true() : json_false());
+	}
 	// our panels from the map and the radiation at home, per local day
 	if (c->dayplan_sky) {
 		json_t *days = json_array();
@@ -8142,6 +8198,14 @@ static void plan_manage(data_t *d) {
 		}
 	}
 
+	// below the reserve by the drain: charge a little, at the most
+	// efficient power, from reserve - keep_band up to reserve + keep_band
+	if (!c->soc_keep || !in.est_valid) plan_keeping = 0;
+	else if (in.est_soc < c->soc_reserve - c->soc_keep_band) plan_keeping = 1;
+	else if (in.est_soc >= c->soc_reserve + c->soc_keep_band) plan_keeping = 0;
+	in.keep = plan_keeping;
+	in.keep_power = fmin(keep_power(c), p.max_power);
+
 	pthread_mutex_lock(&bat->mutex);
 	in.battery_valid = bat->data_when && now_d - bat->data_when < PLAN_BATTERY_FRESH;
 	in.battery[0] = bat->l1.power;
@@ -8179,7 +8243,7 @@ static void plan_manage(data_t *d) {
 	}
 
 	json_t *j = json_pack("{s: s, s: s, s: o, s: s, s: f, s: s, s: s, s: b, s: b, "
-			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: o, s: o, s: o, s: f, "
+			"s: o, s: o, s: s, s: b, s: s, s: b, s: o, s: f, s: b, s: b, s: f, s: b, s: f, s: o, s: o, s: o, s: f, "
 			"s: f, s: f}",
 			"mode", c->plan_mode == PLAN_MODE_DRY_RUN ? "dry_run" : active ? "active" : "standby",
 			"command", name,
@@ -8199,6 +8263,8 @@ static void plan_manage(data_t *d) {
 			"est_soc", in.est_valid ? json_real(round(100*in.est_soc)/100) : json_null(),
 			"reserve", c->soc_reserve,
 			"at_reserve", in.est_valid && in.est_low,
+			"keeping", o.keep,
+			"keep_power", in.keep_power,
 			"trafo_false_stop", false_stop,
 			"max_power", p.max_power,
 			"trafo_temp", isnan(trafo_temp) ? json_null() : json_real(round(10*trafo_temp)/10),
@@ -8768,6 +8834,8 @@ static void soc_tick(data_t *d) {
 	d->soc_est_when = monotonic_d();
 	d->soc_e_kwh = fmax(0, bs_energy_kwh(&consts, c->soc_reserve/100, st.soc));
 	d->soc_emax_kwh = bs_energy_kwh(&consts, c->soc_reserve/100, 1);
+	d->soc_drain_w = consts.i_drain*(st.v > 0 ? st.v : 3.25*consts.ncells);
+	d->soc_drain_ok = st.n_learn > 0;
 	pthread_mutex_unlock(&d->solar_mutex);
 	bs_extract_params_t xp = { .power = c->soc_worst_power, .soc_floor = c->soc_reserve/100,
 		.v_min = c->soc_vbat_cutoff, .i_max = c->soc_i_max, .units = c->soc_inverters,

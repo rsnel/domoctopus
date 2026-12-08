@@ -184,12 +184,16 @@
 	// temperatures as exp(t_coef (1/T - 1/298.15)), T the battery
 	// temperature of the battery inverter in K (3000: +40 % from 25 to
 	// 15 degrees C, fitted on the batstats of Oct/Nov 2026; 0: as
-	// batsoc.php)
+	// batsoc.php); keep_reserve: the drain (the BMSes, i_drain) takes an
+	// idle battery below the reserve: below reserve - keep_band %
+	// battery_plan charges at keep_power W AC up to reserve + keep_band
+	// (0: the most efficient power: sqrt(c0/c2) of the loss of
+	// day_planner, else inverters x sqrt(a/c) of loss here, 4.5 kW)
 	"battery_soc": { "mode": "follow", "interval": 10, "nominal_ah": 3140,
 		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300,
 		"reserve": 25, "worst_power": 13800, "vbat_cutoff": 44.8, "i_max": 456,
 		"inverters": 3, "loss": [ 25.8, 0.0094, 1.15e-5 ], "initial_price": 0.25,
-		"t_coef": 3000 },
+		"t_coef": 3000, "keep_reserve": true, "keep_band": 0.3, "keep_power": 0 },
 
 	// the day-ahead planner (dayplan.c): every quarter, and when new
 	// prices appear in v_electricity_price (every day between 13:00 and
@@ -200,7 +204,8 @@
 	// at most days back), from our own estimate of the state of charge
 	// above the reserve of battery_soc; moving energy through the battery
 	// must earn margin EUR/kWh (after the losses: eta AC <-> DC each way,
-	// standby W); CHARGE and DISCHARGE at power W in the model (0: the
+	// standby W, or with standby_learned (default) the drain that
+	// battery_soc learned, once it has calibrated); CHARGE and DISCHARGE at power W in the model (0: the
 	// max_power of battery_plan); modes: the commands it may use;
 	// "dry_run": the command of every quarter goes into the table dayplan
 	// (next to commands), the plan to domoctopus/battery/dayplan and the
@@ -236,7 +241,7 @@
 	// first): slower is more efficient, the most profitable one is
 	// chosen (without loss the power makes no difference)
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
-		"standby": 100, "levels": 121, "days": 7, "heat_pump": true,
+		"standby": 100, "standby_learned": true, "levels": 121, "days": 7, "heat_pump": true,
 		"extend": 24, "fit_days": 400, "fit_season": 30, "fit_level": 3, "heat_min_run": 3600,
 		"loss": { "charge": [ 29, 0.0, 6.68 ], "discharge": [ 43, 1.5, 6.84 ] },
 		"power_steps": 20,

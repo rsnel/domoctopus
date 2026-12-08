@@ -54,6 +54,9 @@ typedef struct bp_input_s {
 	int est_low;		/* the estimate is at or below the reserve (with
 				   hysteresis, decided by the caller) */
 	double est_soc;		/* %, the estimate */
+	int keep;		/* below the reserve (the drain): charge at keep_power
+				   (with hysteresis, decided by the caller) */
+	double keep_power;	/* W AC */
 } bp_input_t;
 
 typedef struct bp_params_s {
@@ -73,6 +76,7 @@ typedef struct bp_plan_s {
 	int fuse;		/* 1: the fuses changed the plan */
 	int conflict;		/* 1: the fuses can't be protected (lo > hi, or
 				   they ask a discharge of an empty battery) */
+	int keep;		/* 1: charging to keep the reserve */
 	char label[32];		/* like si60h/command of the script, e.g. "NODISC (ZERO)" */
 } bp_plan_t;
 
@@ -84,7 +88,9 @@ typedef struct bp_plan_s {
  * estimate loads_and_solar = grid + battery + bias; IDLE when it would
  * discharge with soc <= soc_min (the BMS, the Sunny Island misbehaves
  * below 11 %) or vbat <= vbat_min, and also when our own estimate of the
- * state of charge is at the reserve (est_low) or unknown.
+ * state of charge is at the reserve (est_low) or unknown. Below the
+ * reserve (keep: the drain took it there) a command that doesn't charge
+ * becomes CHARGE at keep_power (label "CHARGE (reserve)").
  *
  * Then the fuses: the cluster spreads its power evenly over the phases,
  * so with S the total of the cluster, phase k carries

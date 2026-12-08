@@ -967,6 +967,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_power = 0;
 	c->dayplan_eta = 0.926;		/* the counters of the cluster, Oct/Nov 2026 */
 	c->dayplan_standby = 100;
+	c->dayplan_standby_learned = 1;
 	c->dayplan_levels = 121;
 	c->dayplan_modes = DP_MODES_ALL;
 	c->dayplan_days = 7;
@@ -985,7 +986,7 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_nlev = 0;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b, s?: s, s?: i}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b, s?: s, s?: i, s?: b}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
@@ -996,7 +997,8 @@ static int parse_day_planner(config_t *c, json_t *j) {
 				"power_steps", &steps, "fit_season", &c->dayplan_fit_season,
 				"solar_model", &solar_map, "latitude", &c->dayplan_lat,
 				"longitude", &c->dayplan_lon, "solar_learn", &c->dayplan_sky_learn,
-				"solar_map", &old_map, "fit_level", &c->dayplan_fit_level)) return -1;
+				"solar_map", &old_map, "fit_level", &c->dayplan_fit_level,
+				"standby_learned", &c->dayplan_standby_learned)) return -1;
 	if (old_map)
 		return fail("day_planner", "solar_map (the map of before) is replaced by solar_model: "
 				"make it with tools/solar_sky.py --model");
@@ -1184,9 +1186,12 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 	c->soc_loss[2] = 1.15e-5;	/* the best at about 1.5 kW */
 	c->soc_initial_price = 0.25;
 	c->soc_t_coef = 3000;		/* fitted on the batstats of Oct/Nov 2026 */
+	c->soc_keep = 1;
+	c->soc_keep_band = 0.3;
+	c->soc_keep_power = 0;
 	if (!j) return 0;
 	if (unpack(j, "battery_soc", "{s?: s, s?: i, s?: F, s?: s, s?: s, s?: s, s?: i, s?: F, s?: F, "
-				"s?: F, s?: F, s?: i, s?: [F, F, F], s?: F, s?: F}",
+				"s?: F, s?: F, s?: i, s?: [F, F, F], s?: F, s?: F, s?: b, s?: F, s?: F}",
 				"mode", &mode, "interval", &c->soc_interval,
 				"nominal_ah", &c->soc_nominal_ah, "base", &c->soc_base,
 				"node", &c->soc_node, "device_name", &c->soc_device_name,
@@ -1194,7 +1199,9 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 				"worst_power", &c->soc_worst_power, "vbat_cutoff", &c->soc_vbat_cutoff,
 				"i_max", &c->soc_i_max, "inverters", &c->soc_inverters,
 				"loss", &c->soc_loss[0], &c->soc_loss[1], &c->soc_loss[2],
-				"initial_price", &c->soc_initial_price, "t_coef", &c->soc_t_coef)) return -1;
+				"initial_price", &c->soc_initial_price, "t_coef", &c->soc_t_coef,
+				"keep_reserve", &c->soc_keep, "keep_band", &c->soc_keep_band,
+				"keep_power", &c->soc_keep_power)) return -1;
 	if (!strcmp(mode, "off")) c->soc_mode = SOC_MODE_OFF;
 	else if (!strcmp(mode, "follow")) c->soc_mode = SOC_MODE_FOLLOW;
 	else if (!strcmp(mode, "log")) c->soc_mode = SOC_MODE_LOG;
@@ -1213,6 +1220,10 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 		return fail("battery_soc", "vbat_cutoff must be at least 0 (V), i_max above 0 (A)");
 	if (c->soc_inverters < 1 || c->soc_inverters > 12)
 		return fail("battery_soc", "inverters must be between 1 and 12");
+	if (c->soc_keep_band < 0.05 || c->soc_keep_band > 5)
+		return fail("battery_soc", "keep_band must be between 0.05 and 5 (%%)");
+	if (c->soc_keep_power < 0 || c->soc_keep_power > 100000)
+		return fail("battery_soc", "keep_power must be between 0 (the most efficient) and 100000 (W)");
 	if (c->soc_loss[0] < 0 || c->soc_loss[1] < 0 || c->soc_loss[2] < 0)
 		return fail("battery_soc", "loss: three numbers of at least 0 (W, -, 1/W)");
 	if (c->soc_t_coef < 0 || c->soc_t_coef > 20000)

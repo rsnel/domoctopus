@@ -119,6 +119,16 @@ void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 		eff = BP_IDLE;
 	}
 
+	// the drain took it below the reserve: charge a little, unless it
+	// charges already
+	if (in->keep && in->est_valid && in->keep_power > 0 && in->meter_valid &&
+			in->battery_valid && !(eff != BP_IDLE && req < 0)) {
+		add(reason, size, ", below the reserve (%.1f %%): CHARGE to keep it", in->est_soc);
+		eff = BP_CHARGE;
+		req = -in->keep_power;
+		out->keep = 1;
+	}
+
 	out->effective = eff;
 	if (eff == BP_ZERO) {
 		out->mode = BP_MODE_ZERO;
@@ -132,7 +142,8 @@ void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 	}
 	out->setpoint = req;
 
-	if (eff == BP_ZERO) {
+	if (out->keep) snprintf(out->label, sizeof(out->label), "CHARGE (reserve)");
+	else if (eff == BP_ZERO) {
 		if (in->command == BP_NODISC || in->command == BP_NOCHRG)
 			snprintf(out->label, sizeof(out->label), "%s (ZERO)", bp_names[in->command]);
 		else snprintf(out->label, sizeof(out->label), "ZERO");

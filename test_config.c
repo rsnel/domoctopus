@@ -113,6 +113,8 @@ static void test_good(const char *path) {
 			c.soc_loss[1] == 0.0094 && c.soc_loss[2] == 1.15e-5 && c.soc_initial_price == 0.25 &&
 			c.soc_t_coef == 3000,
 			"battery_soc: extractable and cost");
+	CHECK(c.soc_keep == 1 && c.soc_keep_band == 0.3 && c.soc_keep_power == 0 && c.dayplan_standby_learned == 1,
+			"battery_soc: keep the reserve; day_planner: the learned drain");
 	CHECK(c.dayplan_mode == PLAN_MODE_DRY_RUN && c.dayplan_margin == 0.05 &&
 			c.dayplan_power == 9000 && c.dayplan_eta == 0.926 && c.dayplan_standby == 100 &&
 			c.dayplan_levels == 121 && c.dayplan_days == 7 && c.dayplan_modes == 0x3f &&

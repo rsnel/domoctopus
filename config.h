@@ -400,6 +400,10 @@ typedef struct config_s {
 	double soc_loss[3];		/* W, -, 1/W: loss per inverter a + b P + c P^2 */
 	double soc_initial_price;	/* EUR/kWh, the first value of what is in it */
 	double soc_t_coef;		/* K, the resistances scale with exp(t_coef (1/T - 1/298.15)) */
+	int soc_keep;			/* 1: charge a little when the drain took the
+					   estimate below the reserve */
+	double soc_keep_band;		/* %, below reserve - band: charge up to reserve + band */
+	double soc_keep_power;		/* W AC, 0: the most efficient power (the loss model) */
 
 	/* day_planner: the commands of the battery planned from the
 	 * day-ahead prices and the net load of yesterday (dayplan.c);
@@ -414,6 +418,8 @@ typedef struct config_s {
 	int dayplan_nlev;		/* power levels of CHARGE and DISCHARGE */
 	double dayplan_frac[32];	/* of power, [0] = 1 (DP_LEVELS_MAX) */
 	double dayplan_standby;		/* W DC lost all the time */
+	int dayplan_standby_learned;	/* 1: the drain learned by battery_soc (once it
+					   has calibrated) instead of dayplan_standby */
 	int dayplan_levels;		/* of the state of charge in the planning */
 	unsigned dayplan_modes;		/* allowed commands, 1 << bp_command_t */
 	int dayplan_days;		/* look back at most this many days for the net load */

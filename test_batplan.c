@@ -186,6 +186,41 @@ static void test_low_battery(void) {
 	CHECK(o.mode == BP_MODE_ZERO && o.setpoint == -1480, "%s", r);
 }
 
+/* below the reserve by the drain: a command that doesn't charge becomes
+ * CHARGE at keep_power; one that charges stays */
+static void test_keep(void) {
+	bp_input_t in;
+	bp_plan_t o;
+	char r[256];
+
+	house(&in, BP_NODISC, 500, 500, 500, 0);
+	in.est_low = 1; in.est_soc = 19.6; in.keep = 1; in.keep_power = 4500;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_SETPOINT && o.setpoint == -4500 && o.keep && o.effective == BP_CHARGE,
+			"keep: NODISC without solar charges: %s", r);
+	CHECK(!strcmp(o.label, "CHARGE (reserve)") && strstr(r, "below the reserve (19.6 %)"), "%s %s", o.label, r);
+	house(&in, BP_DISCHARGE, 500, 500, 500, 0);
+	in.est_low = 1; in.keep = 1; in.keep_power = 4500;
+	plan(&in, &o, r);
+	CHECK(o.setpoint == -4500 && o.keep, "keep: DISCHARGE below the reserve charges: %s", r);
+	house(&in, BP_ZERO, -500, -500, -500, 0);
+	in.est_low = 1; in.keep = 1; in.keep_power = 4500;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_ZERO && !o.keep, "keep: charging from solar already: %s", r);
+	house(&in, BP_CHARGE, 500, 500, 500, 0);
+	in.keep = 1; in.keep_power = 4500;
+	plan(&in, &o, r);
+	CHECK(o.setpoint == -9000 && !o.keep, "keep: CHARGE stays at its power: %s", r);
+	house(&in, BP_NODISC, 500, 500, 500, 0);
+	in.keep = 1; in.keep_power = 4500; in.meter_valid = 0;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_IDLE && !o.keep, "keep: not without the meter: %s", r);
+	house(&in, BP_NODISC, 500, 500, 500, 0);
+	in.keep = 1; in.keep_power = 4500; in.est_valid = 0;
+	plan(&in, &o, r);
+	CHECK(o.mode == BP_MODE_IDLE && !o.keep, "keep: not without an estimate: %s", r);
+}
+
 /* the fuses: 230 V x 25 A = 5750 W per phase */
 static void test_fuse(void) {
 	bp_input_t in;
@@ -335,6 +370,7 @@ int main(void) {
 	test_names();
 	test_script();
 	test_low_battery();
+	test_keep();
 	test_fuse();
 	test_sim();
 	printf("test_batplan: %d checks, %d failures\n", checks, failures);

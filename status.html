@@ -871,7 +871,8 @@ function renderSolar() {
 				["the fuses allow", H(rng)],
 				["state of charge", H((bp.est_soc === null || bp.est_soc === undefined ? pill("no estimate: no discharge", "bad") :
 					num(bp.est_soc, "%", 1) + " (reserve " + num(bp.reserve, "%", 0) + ")" +
-					(bp.at_reserve ? " " + pill("at the reserve", "warn") : "")) +
+					(bp.keeping ? " " + pill("charging to keep the reserve, " + num(bp.keep_power, "W", 0), "warn") :
+						bp.at_reserve ? " " + pill("at the reserve", "warn") : "")) +
 					", BMS " + (bp.battery_valid ? num(bp.soc, "%", 0) + ", " + num(bp.vbat, "V", 2) : pill("no data", "bad")))],
 				["why", bp.reason]];
 			if ("max_power" in bp) rows.push(["max power", H(num(bp.max_power, "W", 0) +
@@ -907,7 +908,11 @@ function renderSolar() {
 						(dp.forecast_unknown_first ? ", from " + esc(dayTime(dp.forecast_unknown_first)) : "") + '">' +
 						pill(dp.forecast_unknown + (dp.forecast_unknown == 1 ? " quarter" : " quarters") + " without forecast", "warn") +
 						'</span>' : ""))],
-				["margin", H(num(dp.margin, "€/kWh", 2))]].concat(dp.solar ? [["our panels (map, radiation at home)",
+				["margin", H(num(dp.margin, "€/kWh", 2))],
+				["standby loss", dp.standby_w === undefined ? "–" : H(num(dp.standby_w, "W", 0) + " DC " +
+					(dp.standby_learned ? '<span class="muted">(the drain learned by the estimator)</span>' :
+						'<span class="muted">(standby in the config; learned once the estimator has calibrated)</span>') +
+					(dp.keep_reserve ? ", the reserve kept by charging a little" : ""))]].concat(dp.solar ? [["our panels (map, radiation at home)",
 					dp.solar.quarters ? H(dp.solar.days.map(x => esc(new Date(x.start*1000).toLocaleDateString(undefined,
 						{ weekday: "short", day: "numeric", month: "short" })) + " <b>" + num(x.kwh, "kWh", 1) + "</b>" +
 						(x.quarters < 96 ? ' <span class="muted">(' + x.quarters + " quarters)</span>" : "")).join(", ")) :
@@ -1121,7 +1126,8 @@ function renderSolar() {
 				["capacity", H(num(soc.cap_kwh, "kWh", 1) + ", " + num(soc.cap_ah, "Ah", 0) +
 					", state of health " + num(soc.soh, "%", 1))],
 				["learned", H(num(soc.r0, "mΩ", 3) + ", charge factor " + esc(String(soc.eta_chg)) +
-					", drain " + num(soc.i_drain, "A", 2) + ", " + soc.n_learn + " calibrations")],
+					", drain " + num(soc.i_drain, "A", 2) + (soc.voltage ? " (" + num(soc.i_drain*soc.voltage, "W", 0) + ")" : "") +
+					", " + soc.n_learn + " calibrations")],
 				["last row", H(age === null ? "–" : ago(Math.round(age)) +
 					(age > 120 ? " " + pill("old", "warn") : ""))]]);
 		}

@@ -386,7 +386,9 @@ eta.
 
 The model (as tools/backtest_mpc.py, test_dayplan checks it against the
 Python): eta AC <-> DC each way (0.926, from the counters of the
-cluster), standby W lost all the time, CHARGE and DISCHARGE at "power"
+cluster), standby W lost all the time (with standby_learned, the
+default, the drain battery_soc learned, i_drain at the battery voltage,
+once it has calibrated; the status page shows which), CHARGE and DISCHARGE at "power"
 W (0: max_power of battery_plan), ZERO/NODISC/NOCHRG at most that too;
 moving energy must earn "margin" EUR/kWh (half on buy, half on sell),
 against wear. Per quarter (one net load) ZERO is the same as NODISC
@@ -922,6 +924,18 @@ script writes 40149 := the estimate (or 9000) when the battery protection
 makes it IDLE (harmless, 40805 On), the plan says 0; and the script uses
 P1, domoctopus the SMA energy meter (faster, the fuse model uses it too)
 with P1 as fallback.
+
+Keeping the reserve: an idle battery still loses its drain (the BMSes,
+about 1 A; i_drain of battery_soc), so at the reserve it slowly sinks
+below it. With keep_reserve (battery_soc, default on) battery_plan
+charges a little when the estimate is below reserve - keep_band (0.3 %),
+up to reserve + keep_band, at keep_power W AC (0: the power with the
+lowest loss per kWh: sqrt(c0/c2) of the loss model of day_planner, else
+inverters x sqrt(a/c) of the loss of battery_soc, 3 x 1.5 kW). A command
+that charges already (CHARGE, or ZERO/NODISC with a surplus of the sun)
+stays; the label is "CHARGE (reserve)". The planned state of charge on
+the status page shows it too: below the reserve the drain goes on, and
+the top-ups appear as small steps.
 
 Then the fuses (the overcurrent protection). The cluster spreads its
 power evenly over the phases, so with S the total AC power of the
