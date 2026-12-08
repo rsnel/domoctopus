@@ -1072,8 +1072,12 @@ the database (when not on this machine), the energy meter itself (the
 address its datagrams come from) and the "targets" of "netwatch" (the
 switches and the router on the way: name: host). An answer slower than
 rtt_warn (100 ms) counts as slow; rtt_warn_for gives a target its own
-threshold by its name (e.g. "sb40": 1000 for an inverter on wifi). In
-the log (journald):
+threshold by its name (e.g. "sb40": 1000 for an inverter on wifi). An
+inverter that doesn't answer ICMP: put its name in "modbus" (a list):
+its modbus thread then reads the serial number every second (at .3 s
+into the second, its keepalive is otherwise once a minute) and the time
+of that read is its ping; no read for 2.5 s (the thread reconnecting)
+counts as lost. In the log (journald):
 
   net: si60 (10.0.0.20) not answering since 03:08:21.900 (2 pings lost)
   net: si60 (10.0.0.20) answers again at 03:08:37.900, after 16.0 s

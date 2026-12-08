@@ -152,8 +152,11 @@
 	// page survives a restart; "enabled": false to switch it off. The pings need an ICMP socket: net.ipv4.ping_group_range
 	// including the group of domoctopus, or CAP_NET_RAW (root)
 	// rtt_warn_for: a threshold of its own per target (its name: as above,
-	// the inverters by their name), e.g. a device on wifi
+	// the inverters by their name), e.g. a device on wifi; modbus: the
+	// inverters that don't answer ICMP: their modbus thread reads the
+	// serial number every second instead, its time is the ping
 	"netwatch": { "rtt_warn": 100, "summary": 600, "rtt_warn_for": { "sb40": 1000 },
+		"modbus": [ "si60", "sb15left", "sb15right" ],
 		"targets": { "router": "router.example.org", "switch": "switch.example.org" } },
 
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on

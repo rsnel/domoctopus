@@ -39,6 +39,10 @@
 typedef struct nw_target_s {
 	char name[32], host[128], addr[48];	/* addr: the IPv4 address, "" not resolved */
 	double rtt_warn;		/* ms: slower is slow; 0: the one of all (nw_t) */
+	int via_modbus;			/* reached by a modbus read every second, not ICMP */
+	double mb_result;		/* the last modbus result since the tick (ms, NW_LOST),
+					   NW_NONE: none */
+	double mb_when;			/* unix time of the last report */
 	int history;			/* only its history (from the database), not pinged */
 	int answered;			/* ever: a target that never answers (ICMP blocked) is
 					   not an incident */
@@ -86,6 +90,17 @@ typedef struct nw_s {
 
 void nw_init(nw_t *w, double rtt_warn, void (*log)(void*, int, const char*), void *priv, double now);
 int nw_add(nw_t *w, const char *name, const char *host);	/* -1: full or there */
+
+/* a target reached by modbus instead of ICMP (by name, case ignored): -1
+ * none; the modbus thread reports every read with nw_modbus_result (ms,
+ * or NW_LOST); a tick without a report: lost (the thread is busy
+ * reconnecting) */
+int nw_set_modbus(nw_t *w, const char *name);
+void nw_modbus_result(nw_t *w, const char *name, double ms, double now);
+/* the result of a modbus target for this tick, and reset: no report in
+ * this tick but one less than 2.5 s ago: NW_NONE (the reads drift against
+ * the ticks), none for longer: NW_LOST */
+double nw_modbus_take(nw_target_t *t, double now);
 
 /* the slowness of a target by its name (case ignored): -1 none */
 int nw_set_rtt_warn(nw_t *w, const char *name, double ms);

@@ -122,6 +122,22 @@ int main(void) {
 		CHECK(count("slow:") == before + 1 && has("SB40 (192.0.2.40) slow: 1500.0 ms"), "only above its own threshold");
 	}
 
+	// a target reached by modbus: its reports, the drift, a silence
+	{
+		nw_t v;
+		nw_init(&v, 100, lg, NULL, t0);
+		nw_add(&v, "si60", "192.0.2.60");
+		CHECK(!nw_set_modbus(&v, "SI60") && v.t[0].via_modbus && nw_set_modbus(&v, "x") == -1, "a modbus target");
+		nw_modbus_result(&v, "si60", 35, t0 + 0.3);
+		double a = nw_modbus_take(&v.t[0], t0 + 0.9);
+		double b = nw_modbus_take(&v.t[0], t0 + 1.9);	/* no report: the read drifted */
+		nw_modbus_result(&v, "si60", NW_LOST, t0 + 2.3);
+		nw_modbus_result(&v, "si60", 20, t0 + 2.4);	/* a loss in the tick stays */
+		double c = nw_modbus_take(&v.t[0], t0 + 2.9);
+		double e = nw_modbus_take(&v.t[0], t0 + 5.0);	/* 2.6 s since the last answer */
+		CHECK(a == 35 && b == NW_NONE && c == NW_LOST && e == NW_LOST, "the reports per tick: %g %g %g %g", a, b, c, e);
+	}
+
 	// the sequence numbers: every target found back, also after 45 minutes
 	// (the 16 bits wrapped: from tick 2731 on every answer was dropped)
 	int ok = 1, uniq = 1;

@@ -1389,12 +1389,19 @@ int config_load(config_t *c, const char *path) {
 				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
 				"netwatch", &netwatch)) return -1;
 	if (netwatch) {
-		json_t *targets = NULL, *slow = NULL, *v;
+		json_t *targets = NULL, *slow = NULL, *mb = NULL, *v;
+		size_t ix;
 		const char *k;
-		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o, s?: i, s?: o}", "enabled", &c->netwatch,
+		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o, s?: i, s?: o, s?: o}", "enabled", &c->netwatch,
 					"rtt_warn", &c->netwatch_rtt_warn, "summary", &c->netwatch_summary,
 					"targets", &targets, "keep_days", &c->netwatch_keep_days,
-					"rtt_warn_for", &slow)) return -1;
+					"rtt_warn_for", &slow, "modbus", &mb)) return -1;
+		if (mb && !json_is_array(mb)) return fail("netwatch", "modbus must be a list of inverters");
+		if (mb) json_array_foreach(mb, ix, v) {	/* checked after the inverters */
+			if (!json_is_string(v)) return fail("netwatch", "modbus: the names of inverters");
+			if (c->netwatch_modbus_n == 16) return fail("netwatch", "modbus: at most 16");
+			c->netwatch_modbus[c->netwatch_modbus_n++] = json_string_value(v);
+		}
 		if (slow && !json_is_object(slow)) return fail("netwatch", "rtt_warn_for must be an object of name: ms");
 		if (slow) json_object_foreach(slow, k, v) {
 			if (!json_is_number(v) || json_number_value(v) < 1 || json_number_value(v) > 60000)
@@ -1465,6 +1472,12 @@ int config_load(config_t *c, const char *path) {
 			parse_sensors(c, sensors) ||
 			parse_rooms(c, rooms) ||
 			parse_inverters(c, inverters, login)) return -1;
+	for (int k = 0; k < c->netwatch_modbus_n; k++) {
+		int found = 0;
+		for (int i = 0; i < c->no_inverters; i++)
+			if (!strcmp(c->inverters[i].name, c->netwatch_modbus[k]) && c->inverters[i].modbus_host) found = 1;
+		if (!found) return fail("netwatch", "modbus: %s is no inverter with a modbus_host", c->netwatch_modbus[k]);
+	}
 
 	link_aircos(c);
 

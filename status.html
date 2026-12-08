@@ -1874,7 +1874,8 @@ function renderNet() {
 		'<span class="muted">not watched now</span>' : pill("no address", "warn");
 	html += '<div class="tablecard"><table><tr><th>Target</th><th>Address</th><th>State</th><th class="num">Last</th>' +
 		'<th class="num">Lost (24 h)</th><th class="num">Slow</th><th class="num">Slowest</th></tr>' +
-		w.targets.map(t => '<tr><td>' + esc(t.name) + '</td><td class="muted">' + esc(t.addr || t.host) +
+		w.targets.map(t => '<tr><td>' + esc(t.name) + (t.via === "modbus" ? ' <span class="muted">(modbus)</span>' : '') +
+			'</td><td class="muted">' + esc(t.addr || t.host) +
 			(t.addr && t.addr !== t.host ? ' <span class="muted">(' + esc(t.host) + ')</span>' : '') + '</td><td>' + st(t) +
 			'</td><td class="num">' + (t.rtt === null ? "–" : num(t.rtt, "ms", 1)) + '</td><td class="num">' +
 			(t.sent ? t.lost + " of " + t.sent + " (" + num(100*t.lost/t.sent, "%", 2) + ")" : "–") +

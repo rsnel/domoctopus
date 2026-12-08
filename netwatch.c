@@ -99,6 +99,31 @@ static void tick_line(nw_t *w, long tick, double t) {
 
 static double tick_time[NW_RING];
 
+int nw_set_modbus(nw_t *w, const char *name) {
+	for (int i = 0; i < w->n; i++) if (!strcasecmp(w->t[i].name, name)) {
+		w->t[i].via_modbus = 1;
+		w->t[i].mb_result = NW_NONE;
+		return 0;
+	}
+	return -1;
+}
+
+void nw_modbus_result(nw_t *w, const char *name, double ms, double now) {
+	for (int i = 0; i < w->n; i++) if (w->t[i].via_modbus && !strcasecmp(w->t[i].name, name)) {
+		// a loss in the tick stays a loss
+		if (w->t[i].mb_result != NW_LOST) w->t[i].mb_result = ms;
+		if (ms >= 0) w->t[i].mb_when = now;
+		return;
+	}
+}
+
+double nw_modbus_take(nw_target_t *t, double now) {
+	double r = t->mb_result;
+	t->mb_result = NW_NONE;
+	if (r != NW_NONE) return r;
+	return t->mb_when && now - t->mb_when < 2.5 ? NW_NONE : NW_LOST;
+}
+
 int nw_set_rtt_warn(nw_t *w, const char *name, double ms) {
 	for (int i = 0; i < w->n; i++) if (!strcasecmp(w->t[i].name, name)) {
 		w->t[i].rtt_warn = ms;

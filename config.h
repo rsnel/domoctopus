@@ -455,6 +455,8 @@ typedef struct config_s {
 	const char *netwatch_slow_names[16];	/* rtt_warn per target (its name) */
 	double netwatch_slow_ms[16];
 	int netwatch_slow_n;
+	const char *netwatch_modbus[16];	/* inverters reached by modbus, not ICMP */
+	int netwatch_modbus_n;
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

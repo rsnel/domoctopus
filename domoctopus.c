@@ -385,6 +385,7 @@ typedef struct modbus_io_s {
 	uint8_t *warned;
 
 	char thread_name[24];
+	int nw_ping;			/* netwatch: read every second, report the time */
 } modbus_io_t;
 
 typedef struct emeter_s {
@@ -2890,6 +2891,8 @@ static void setup_inverters(data_t *d) {
 		pthread_cond_init(&inv->io.cond, NULL);
 		inv->io.host = ic->modbus_host;
 		inv->io.unit_id = ic->unit_id;
+		for (int k = 0; k < d->cfg.netwatch_modbus_n; k++)
+			if (d->cfg.netwatch && !strcmp(d->cfg.netwatch_modbus[k], ic->name)) inv->io.nw_ping = 1;
 		inv->io.first = NULL;
 		inv->io.last = &inv->io.first;
 		inv->io.down_since = monotonic_s();
@@ -8918,6 +8921,17 @@ static int modbus_io_write(inverter_t *i, modbus_cmd_t *c) {
 
 /* handles commands until the connection fails or shutdown, returns the
  * number of successful operations */
+/* netwatch: the time of a modbus read (ms, NW_LOST) */
+static void nw_modbus(const char *name, double ms) {
+	if (!data.nw_on) return;
+	struct timespec rt;
+
+	clock_gettime(CLOCK_REALTIME, &rt);
+	pthread_mutex_lock(&data.nw_mutex);
+	nw_modbus_result(&data.nw, name, ms, rt.tv_sec + rt.tv_nsec/1e9);
+	pthread_mutex_unlock(&data.nw_mutex);
+}
+
 static int modbus_io_loop(inverter_t *i) {
 	modbus_io_t *io = &i->io;
 	struct timeval now;
@@ -8931,20 +8945,30 @@ static int modbus_io_loop(inverter_t *i) {
 
 		if (!c) {
 			gettimeofday(&now, NULL);
-			timeout.tv_sec = now.tv_sec + MODBUS_KEEPALIVE_S;
-			timeout.tv_nsec = now.tv_usec*1000;
+			// netwatch: the keepalive every second, as a ping, at .3 s
+			// into the second (netwatch takes the results at .9)
+			if (io->nw_ping) {
+				timeout.tv_sec = now.tv_sec + 1;
+				timeout.tv_nsec = 300000000;
+			} else {
+				timeout.tv_sec = now.tv_sec + MODBUS_KEEPALIVE_S;
+				timeout.tv_nsec = now.tv_usec*1000;
+			}
 
 			int ret = pthread_cond_timedwait(&io->cond, &io->mutex, &timeout);
 
 			if (ret == ETIMEDOUT && keep_running && !io->first) {
 				uint32_t serial;
+				double t0 = monotonic_d();
 
 				// detect a dead connection before we need it
 				pthread_mutex_unlock(&io->mutex);
 				if (mb_read_uint32(io->mb, &serial, MODBUS_SMA_SERIAL)) {
 					WARNING("%s: modbus keepalive failed", i->name);
+					if (io->nw_ping) nw_modbus(i->name, NW_LOST);
 					return ok;
 				}
+				if (io->nw_ping) nw_modbus(i->name, 1000*(monotonic_d() - t0));
 				ok++;
 				pthread_mutex_lock(&io->mutex);
 			}
@@ -12094,8 +12118,9 @@ static json_t *netwatch_json(data_t *d) {
 			if (t->m_max[mk] > mx) mx = t->m_max[mk];
 		}
 		nw_minutes(w, i, now, buf);
-		json_array_append_new(ts, json_pack("{s: s, s: s, s: s, s: s, s: o, s: o, s: I, s: I, s: I, s: f, s: s}",
-				"name", t->name, "host", t->host, "addr", t->addr, "state", nw_state(t),
+		json_array_append_new(ts, json_pack("{s: s, s: s, s: s, s: s, s: s, s: o, s: o, s: I, s: I, s: I, s: f, s: s}",
+				"name", t->name, "host", t->host, "addr", t->addr, "via", t->via_modbus ? "modbus" : "ICMP",
+				"state", nw_state(t),
 				"down_since", t->down_since ? json_real(t->down_since) : json_null(),
 				"rtt", isnan(t->last_rtt) ? json_null() : json_real(round(10*t->last_rtt)/10),
 				"sent", (json_int_t)sent, "lost", (json_int_t)lost, "slow", (json_int_t)slow,
@@ -12313,6 +12338,7 @@ void *netwatch_thread(void *priv) {
 	if (!nw_local(c->db_host)) nw_add(w, "database", c->db_host);
 	for (int i = 0; i < c->netwatch_n; i++) nw_add(w, c->netwatch_names[i], c->netwatch_hosts[i]);
 	for (int i = 0; i < w->n; i++) nw_resolve(&w->t[i]);
+	for (int i = 0; i < c->netwatch_modbus_n; i++) nw_set_modbus(w, c->netwatch_modbus[i]);
 	for (int i = 0; i < c->netwatch_slow_n; i++) if (nw_set_rtt_warn(w, c->netwatch_slow_names[i], c->netwatch_slow_ms[i]))
 		WARNING("netwatch: rtt_warn_for: no target %s (the names are those of the inverters, the aircos, "
 				"mqtt, database, emeter and the targets)", c->netwatch_slow_names[i]);
@@ -12375,6 +12401,7 @@ void *netwatch_thread(void *priv) {
 		for (int i = 0; i < w->n; i++) {
 			rtt[i] = NW_NONE;
 			sent[i] = 0;
+			if (w->t[i].via_modbus) continue;	/* its modbus thread reports */
 			if (fd < 0 || !w->t[i].addr[0]) continue;
 			struct sockaddr_in to = { .sin_family = AF_INET };
 			struct icmphdr h = { .type = ICMP_ECHO };
@@ -12423,6 +12450,7 @@ void *netwatch_thread(void *priv) {
 		clock_gettime(CLOCK_REALTIME, &rt);
 		now = rt.tv_sec + rt.tv_nsec/1e9;
 		pthread_mutex_lock(&d->nw_mutex);
+		for (int i = 0; i < w->n; i++) if (w->t[i].via_modbus) rtt[i] = nw_modbus_take(&w->t[i], now);
 		nw_tick(w, now, rtt);
 		if (now >= next_summary) {
 			nw_summary(w, now);
