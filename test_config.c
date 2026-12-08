@@ -304,6 +304,8 @@ static void test_broken(void) {
 			"day_planner: solar_map (the map of before) is replaced by solar_model");
 	broken("dayplan fit_season", "\"fit_season\": 30", "\"fit_season\": 200",
 			"day_planner: fit_season must be between 0 (off) and 180 days");
+	broken("netwatch rtt_warn_for", "\"rtt_warn_for\": { \"sb40\": 1000 }", "\"rtt_warn_for\": { \"sb40\": 0 }",
+			"netwatch: rtt_warn_for: sb40 must be between 1 and 60000 ms");
 	broken("netwatch keep_days", "\"summary\": 600,", "\"summary\": 600, \"keep_days\": 0,",
 			"netwatch: keep_days must be between 1 and 3650");
 	broken("netwatch rtt_warn", "\"rtt_warn\": 100", "\"rtt_warn\": 0",

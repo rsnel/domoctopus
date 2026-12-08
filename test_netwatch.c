@@ -109,6 +109,19 @@ int main(void) {
 			!strcmp(nw_url_host("http://10.0.0.5", b, sizeof(b)), "10.0.0.5") &&
 			!strcmp(nw_url_host("host", b, sizeof(b)), "host"), "the host of a URL");
 
+	// a slow target: its own threshold
+	{
+		nw_t v;
+		nw_init(&v, 100, lg, NULL, t0);
+		nw_add(&v, "SB40", "192.0.2.40");
+		strcpy(v.t[0].addr, "192.0.2.40");
+		CHECK(!nw_set_rtt_warn(&v, "sb40", 1000) && nw_set_rtt_warn(&v, "nope", 5) == -1, "rtt_warn per target, case ignored");
+		int before = count("slow:");
+		nw_tick(&v, t0 + 1000.9, (double[]){ 600 });
+		nw_tick(&v, t0 + 1001.9, (double[]){ 1500 });
+		CHECK(count("slow:") == before + 1 && has("SB40 (192.0.2.40) slow: 1500.0 ms"), "only above its own threshold");
+	}
+
 	// the sequence numbers: every target found back, also after 45 minutes
 	// (the 16 bits wrapped: from tick 2731 on every answer was dropped)
 	int ok = 1, uniq = 1;

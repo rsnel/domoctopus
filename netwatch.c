@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <math.h>
 #include "netwatch.h"
@@ -98,6 +99,14 @@ static void tick_line(nw_t *w, long tick, double t) {
 
 static double tick_time[NW_RING];
 
+int nw_set_rtt_warn(nw_t *w, const char *name, double ms) {
+	for (int i = 0; i < w->n; i++) if (!strcasecmp(w->t[i].name, name)) {
+		w->t[i].rtt_warn = ms;
+		return 0;
+	}
+	return -1;
+}
+
 void nw_emeter(nw_t *w, double now, const char *addr) {
 	char b[48];
 
@@ -146,13 +155,14 @@ void nw_tick(nw_t *w, double now, const double *rtt) {
 		if (r >= 0) {
 			t->last_rtt = r;
 			if (r > t->m_max[mk]) t->m_max[mk] = r;
-			if (r > w->rtt_warn && t->m_slow[mk] < 255) t->m_slow[mk]++;
+			double warn = t->rtt_warn > 0 ? t->rtt_warn : w->rtt_warn;
+			if (r > warn && t->m_slow[mk] < 255) t->m_slow[mk]++;
 			if (!t->answered) logf_(w, 0, "net: %s (%s) answers, %.1f ms", t->name, t->addr, r);
 			t->answered = 1;
 			if (r < t->rtt_min) t->rtt_min = r;
 			if (r > t->rtt_max) t->rtt_max = r;
 			t->rtt_sum += r;
-			if (r > w->rtt_warn) {
+			if (r > warn) {
 				t->spikes++;
 				logf_(w, 0, "net: %s (%s) slow: %.1f ms", t->name, t->addr, r);
 				sign = 1;

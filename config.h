@@ -452,6 +452,9 @@ typedef struct config_s {
 	int netwatch_keep_days;		/* days of minutes in netwatch_minute */
 	const char *netwatch_names[16], *netwatch_hosts[16];	/* more targets */
 	int netwatch_n;
+	const char *netwatch_slow_names[16];	/* rtt_warn per target (its name) */
+	double netwatch_slow_ms[16];
+	int netwatch_slow_n;
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

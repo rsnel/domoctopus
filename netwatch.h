@@ -38,6 +38,7 @@
 
 typedef struct nw_target_s {
 	char name[32], host[128], addr[48];	/* addr: the IPv4 address, "" not resolved */
+	double rtt_warn;		/* ms: slower is slow; 0: the one of all (nw_t) */
 	int history;			/* only its history (from the database), not pinged */
 	int answered;			/* ever: a target that never answers (ICMP blocked) is
 					   not an incident */
@@ -85,6 +86,9 @@ typedef struct nw_s {
 
 void nw_init(nw_t *w, double rtt_warn, void (*log)(void*, int, const char*), void *priv, double now);
 int nw_add(nw_t *w, const char *name, const char *host);	/* -1: full or there */
+
+/* the slowness of a target by its name (case ignored): -1 none */
+int nw_set_rtt_warn(nw_t *w, const char *name, double ms);
 
 /* the energy meter: a datagram from addr at now */
 void nw_emeter(nw_t *w, double now, const char *addr);

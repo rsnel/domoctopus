@@ -1389,11 +1389,20 @@ int config_load(config_t *c, const char *path) {
 				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
 				"netwatch", &netwatch)) return -1;
 	if (netwatch) {
-		json_t *targets = NULL, *v;
+		json_t *targets = NULL, *slow = NULL, *v;
 		const char *k;
-		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o, s?: i}", "enabled", &c->netwatch,
+		if (unpack(netwatch, "netwatch", "{s?: b, s?: F, s?: i, s?: o, s?: i, s?: o}", "enabled", &c->netwatch,
 					"rtt_warn", &c->netwatch_rtt_warn, "summary", &c->netwatch_summary,
-					"targets", &targets, "keep_days", &c->netwatch_keep_days)) return -1;
+					"targets", &targets, "keep_days", &c->netwatch_keep_days,
+					"rtt_warn_for", &slow)) return -1;
+		if (slow && !json_is_object(slow)) return fail("netwatch", "rtt_warn_for must be an object of name: ms");
+		if (slow) json_object_foreach(slow, k, v) {
+			if (!json_is_number(v) || json_number_value(v) < 1 || json_number_value(v) > 60000)
+				return fail("netwatch", "rtt_warn_for: %s must be between 1 and 60000 ms", k);
+			if (c->netwatch_slow_n == 16) return fail("netwatch", "rtt_warn_for: at most 16");
+			c->netwatch_slow_names[c->netwatch_slow_n] = k;
+			c->netwatch_slow_ms[c->netwatch_slow_n++] = json_number_value(v);
+		}
 		if (c->netwatch_keep_days < 1 || c->netwatch_keep_days > 3650)
 			return fail("netwatch", "keep_days must be between 1 and 3650");
 		if (c->netwatch_rtt_warn < 1 || c->netwatch_rtt_warn > 10000)

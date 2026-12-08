@@ -12313,6 +12313,9 @@ void *netwatch_thread(void *priv) {
 	if (!nw_local(c->db_host)) nw_add(w, "database", c->db_host);
 	for (int i = 0; i < c->netwatch_n; i++) nw_add(w, c->netwatch_names[i], c->netwatch_hosts[i]);
 	for (int i = 0; i < w->n; i++) nw_resolve(&w->t[i]);
+	for (int i = 0; i < c->netwatch_slow_n; i++) if (nw_set_rtt_warn(w, c->netwatch_slow_names[i], c->netwatch_slow_ms[i]))
+		WARNING("netwatch: rtt_warn_for: no target %s (the names are those of the inverters, the aircos, "
+				"mqtt, database, emeter and the targets)", c->netwatch_slow_names[i]);
 	pthread_mutex_unlock(&d->nw_mutex);
 
 	// an ICMP socket without privileges (net.ipv4.ping_group_range), else raw
@@ -12360,6 +12363,8 @@ void *netwatch_thread(void *priv) {
 				snprintf(w->t[i].host, sizeof(w->t[i].host), "%s", w->em_from);
 				snprintf(w->t[i].addr, sizeof(w->t[i].addr), "%s", w->em_from);
 				w->t[i].history = 0;
+				for (int k = 0; k < c->netwatch_slow_n; k++)
+					if (!strcasecmp(c->netwatch_slow_names[k], "emeter")) w->t[i].rtt_warn = c->netwatch_slow_ms[k];
 				VERBOSE("netwatch: the energy meter sends from %s, pinged from now on", w->em_from);
 			}
 			emeter_added = 1;
