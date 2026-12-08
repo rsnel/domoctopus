@@ -6598,6 +6598,8 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	double rsum = 0, rmin = INFINITY, rmax = -INFINITY;
 	int rn = 0;
 	double per_kwh = emax > 0 ? (100 - c->soc_reserve)/emax : 0;
+	// the energy at 0 %, from the estimate now (e is 0 at and below the reserve)
+	double e_floor = per_kwh > 0 ? e - soc/per_kwh : 0;
 #define DAYPLAN_PCT(x)	fmin(100, fmax(0, round(10*(soc + ((x) - e0)*per_kwh))/10))
 
 	pthread_mutex_lock(&d->solar_mutex);
@@ -6607,11 +6609,14 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	json_array_append_new(soc_plan, json_pack("[I, f]", (json_int_t)time(NULL), DAYPLAN_PCT(e)));
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
-		int cmd = k == k0 ? dayplan.cmd_full : dp_command_qfull(&p, &dayplan.plan, dayplan.q, k, e);
+		int cmd = k == k0 ? dayplan.cmd_full : dp_command_qfull(&p, &dayplan.plan, dayplan.q, k, fmax(0, e));
 		int heat = k == k0 ? dayplan.cmd_heat : dayplan.heat[k];
 		double g, e2 = dp_step(&p, cmd, e, q->net, &g);
 
-		if (e2 < 0) e2 = 0;
+		// below the reserve nothing is discharged (dp_step: no energy),
+		// but the standby drain goes on (the battery idle at the reserve
+		// sinks), down to 0 %
+		if (e2 < e_floor) e2 = e_floor;
 		if (e2 > emax) e2 = emax;
 		int predicted = k >= known;
 		if (k == known) known_end_kwh = e;
