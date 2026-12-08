@@ -12118,8 +12118,8 @@ static json_t *netwatch_json(data_t *d) {
 			if (t->m_max[mk] > mx) mx = t->m_max[mk];
 		}
 		nw_minutes(w, i, now, buf);
-		json_array_append_new(ts, json_pack("{s: s, s: s, s: s, s: s, s: s, s: o, s: o, s: I, s: I, s: I, s: f, s: s}",
-				"name", t->name, "host", t->host, "addr", t->addr, "via", t->via_modbus ? "modbus" : "ICMP",
+		json_array_append_new(ts, json_pack("{s: s, s: s, s: s, s: s, s: s, s: s, s: o, s: o, s: I, s: I, s: I, s: f, s: s}",
+				"name", t->name, "host", t->ptr[0] ? t->ptr : t->host, "addr", t->addr, "ptr", t->ptr, "via", t->via_modbus ? "modbus" : "ICMP",
 				"state", nw_state(t),
 				"down_since", t->down_since ? json_real(t->down_since) : json_null(),
 				"rtt", isnan(t->last_rtt) ? json_null() : json_real(round(10*t->last_rtt)/10),
@@ -12129,9 +12129,11 @@ static json_t *netwatch_json(data_t *d) {
 	for (long k = w->n_ev - 1; k >= 0 && k >= w->n_ev - NW_EVENTS; k--)
 		json_array_append_new(ev, json_pack("[f, s]", w->ev[k%NW_EVENTS].t, w->ev[k%NW_EVENTS].line));
 	nw_minutes(w, -1, now, buf);
-	j = json_pack("{s: b, s: f, s: f, s: s, s: f, s: {s: s, s: o, s: o, s: I, s: f, s: s}, s: o, s: o}",
+	const char *em_name = "";
+	for (int i = 0; i < w->n; i++) if (!strcmp(w->t[i].name, "emeter")) em_name = w->t[i].ptr;
+	j = json_pack("{s: b, s: f, s: f, s: s, s: f, s: {s: s, s: s, s: o, s: o, s: I, s: f, s: s}, s: o, s: o}",
 			"on", 1, "now", now, "started", w->started, "pings", w->how, "rtt_warn", w->rtt_warn,
-			"emeter", "from", w->em_from, "age", w->em_last ? json_real(round(10*(now - w->em_last))/10) : json_null(),
+			"emeter", "from", w->em_from, "name", em_name, "age", w->em_last ? json_real(round(10*(now - w->em_last))/10) : json_null(),
 			"gap_since", w->em_gap_since ? json_real(w->em_gap_since) : json_null(),
 			"gaps", (json_int_t)w->em_gaps, "longest", round(10*w->em_gap_max)/10, "minutes", buf,
 			"targets", ts, "events", ev);
@@ -12160,6 +12162,19 @@ static void nw_resolve(nw_target_t *t) {
 	if (getaddrinfo(t->host, NULL, &hints, &ai)) return;
 	inet_ntop(AF_INET, &((struct sockaddr_in*)ai->ai_addr)->sin_addr, t->addr, sizeof(t->addr));
 	freeaddrinfo(ai);
+}
+
+/* a host given as an address (the energy meter, a target in the config)
+ * gets its name from a reverse lookup, for the status page */
+static void nw_reverse(nw_target_t *t) {
+	struct sockaddr_in sa = { .sin_family = AF_INET };
+	char name[sizeof(t->ptr)];
+
+	if (t->ptr[0] || !t->addr[0] || strcmp(t->host, t->addr)) return;
+	if (inet_pton(AF_INET, t->addr, &sa.sin_addr) != 1) return;
+	if (getnameinfo((struct sockaddr*)&sa, sizeof(sa), name, sizeof(name), NULL, 0, NI_NAMEREQD)) return;
+	memcpy(t->ptr, name, sizeof(t->ptr));
+	VERBOSE("netwatch: %s (%s) is %s", t->name, t->addr, t->ptr);
 }
 
 static uint16_t nw_cksum(const void *p, int len) {
@@ -12337,7 +12352,10 @@ void *netwatch_thread(void *priv) {
 	if (!nw_local(c->mqtt_host)) nw_add(w, "mqtt", c->mqtt_host);
 	if (!nw_local(c->db_host)) nw_add(w, "database", c->db_host);
 	for (int i = 0; i < c->netwatch_n; i++) nw_add(w, c->netwatch_names[i], c->netwatch_hosts[i]);
-	for (int i = 0; i < w->n; i++) nw_resolve(&w->t[i]);
+	for (int i = 0; i < w->n; i++) {
+		nw_resolve(&w->t[i]);
+		nw_reverse(&w->t[i]);
+	}
 	for (int i = 0; i < c->netwatch_modbus_n; i++) nw_set_modbus(w, c->netwatch_modbus[i]);
 	for (int i = 0; i < c->netwatch_slow_n; i++) if (nw_set_rtt_warn(w, c->netwatch_slow_names[i], c->netwatch_slow_ms[i]))
 		WARNING("netwatch: rtt_warn_for: no target %s (the names are those of the inverters, the aircos, "
@@ -12392,10 +12410,14 @@ void *netwatch_thread(void *priv) {
 				for (int k = 0; k < c->netwatch_slow_n; k++)
 					if (!strcasecmp(c->netwatch_slow_names[k], "emeter")) w->t[i].rtt_warn = c->netwatch_slow_ms[k];
 				VERBOSE("netwatch: the energy meter sends from %s, pinged from now on", w->em_from);
+				nw_reverse(&w->t[i]);
 			}
 			emeter_added = 1;
 		}
-		if (tick%600 == 599) for (int i = 0; i < w->n; i++) nw_resolve(&w->t[i]);
+		if (tick%600 == 599) for (int i = 0; i < w->n; i++) {
+			nw_resolve(&w->t[i]);
+			nw_reverse(&w->t[i]);	/* (no name yet: the DNS may have been down) */
+		}
 		pthread_mutex_unlock(&d->nw_mutex);
 
 		for (int i = 0; i < w->n; i++) {

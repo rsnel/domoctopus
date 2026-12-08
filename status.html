@@ -1866,7 +1866,7 @@ function renderNet() {
 		em.gap_since ? pill("no datagram since " + hhmmss(em.gap_since), "bad") :
 		'<span class="pill on">last datagram ' + num(em.age, "s", 1) + ' ago</span>';
 	let html = '<p>Pings every second (' + esc(w.pings) + '), since ' + dayName(w.started) + ' ' + hhmm(w.started) +
-		'. Energy meter' + (em.from ? ' (' + esc(em.from) + ')' : '') + ': ' + emState + ', ' + em.gaps +
+		'. Energy meter' + (em.from ? ' (' + (em.name ? esc(em.name) + ', ' : '') + esc(em.from) + ')' : '') + ': ' + emState + ', ' + em.gaps +
 		' gaps since the start' + (em.gaps ? ' (longest ' + num(em.longest, "s", 1) + ')' : '') + '.</p>';
 	// the table
 	const st = t => t.state === "up" ? pill("up", "on") : t.state === "down" ? pill("down since " + hhmmss(t.down_since), "bad") :

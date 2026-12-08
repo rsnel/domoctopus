@@ -38,6 +38,8 @@
 
 typedef struct nw_target_s {
 	char name[32], host[128], addr[48];	/* addr: the IPv4 address, "" not resolved */
+	char ptr[128];			/* the name of a host given as an address (reverse
+					   lookup), "": none (yet) */
 	double rtt_warn;		/* ms: slower is slow; 0: the one of all (nw_t) */
 	int via_modbus;			/* reached by a modbus read every second, not ICMP */
 	double mb_result;		/* the last modbus result since the tick (ms, NW_LOST),
