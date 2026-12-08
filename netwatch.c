@@ -28,6 +28,7 @@ void nw_init(nw_t *w, double rtt_warn, void (*log)(void*, int, const char*), voi
 	w->log = log;
 	w->priv = priv;
 	w->summary_from = now;
+	w->started = now;
 	for (int k = 0; k < NW_RING; k++) w->em_ring[k] = NAN;
 }
 
@@ -41,6 +42,7 @@ int nw_add(nw_t *w, const char *name, const char *host) {
 	snprintf(t->host, sizeof(t->host), "%s", host);
 	for (int k = 0; k < NW_RING; k++) t->ring[k] = NW_NONE;
 	t->rtt_min = INFINITY;
+	t->last_rtt = NAN;
 	return 0;
 }
 
@@ -54,6 +56,14 @@ static void logf_(nw_t *w, int warn, const char *fmt, ...) {
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
 	if (w->log) w->log(w->priv, warn, line);
+	if (warn && strncmp(line, "net: incident", 13)) {	/* the events of the status page */
+		struct timespec ts;
+		clock_gettime(CLOCK_REALTIME, &ts);
+		w->ev[w->n_ev%NW_EVENTS].t = ts.tv_sec + ts.tv_nsec/1e9;
+		snprintf(w->ev[w->n_ev%NW_EVENTS].line, sizeof(w->ev[0].line), "%.199s",
+				!strncmp(line, "net: ", 5) ? line + 5 : line);
+		w->n_ev++;
+	}
 }
 
 /* local time with ms */
@@ -109,15 +119,32 @@ void nw_tick(nw_t *w, double now, const double *rtt) {
 	int k = tick%NW_RING, sign = 0;
 	char b[48], c[48];
 
+	long min = (long)(now/60);
+	int mk = min%NW_MINUTES;
+
 	tick_time[k] = now;
 	w->em_ring[k] = w->em_last ? now - w->em_last : NAN;
+	if (w->m_of[mk] != min) {	/* a new minute */
+		w->m_of[mk] = min;
+		w->em_gap_s[mk] = 0;
+		for (int i = 0; i < w->n; i++) {
+			w->t[i].m_sent[mk] = w->t[i].m_lost[mk] = w->t[i].m_slow[mk] = 0;
+			w->t[i].m_max[mk] = 0;
+		}
+	}
+	if (w->em_last && now - w->em_last > NW_GAP && w->em_gap_s[mk] < 255) w->em_gap_s[mk]++;
 	for (int i = 0; i < w->n; i++) {
 		nw_target_t *t = &w->t[i];
 		double r = rtt[i];
 		t->ring[k] = r;
 		if (r == NW_NONE) continue;
 		t->sent++;
+		if (t->m_sent[mk] < 255) t->m_sent[mk]++;
+		if (r < 0 && t->m_lost[mk] < 255) t->m_lost[mk]++;
 		if (r >= 0) {
+			t->last_rtt = r;
+			if (r > t->m_max[mk]) t->m_max[mk] = r;
+			if (r > w->rtt_warn && t->m_slow[mk] < 255) t->m_slow[mk]++;
 			if (!t->answered) logf_(w, 0, "net: %s (%s) answers, %.1f ms", t->name, t->addr, r);
 			t->answered = 1;
 			if (r < t->rtt_min) t->rtt_min = r;
@@ -199,6 +226,35 @@ void nw_summary(nw_t *w, double now) {
 	w->em_datagrams = w->em_gaps = 0;
 	w->em_gap_max = 0;
 	w->summary_from = now;
+}
+
+const char *nw_state(const nw_target_t *t) {
+	if (!t->addr[0]) return "none";
+	if (t->down_since) return "down";
+	if (!t->answered) return t->sent ? "never" : "none";
+	return "up";
+}
+
+static char nw_letter(int sent, int lost, int slow) {
+	if (!sent) return '.';
+	if (lost >= sent) return 'X';
+	if (lost >= 10) return 'c';
+	if (lost >= 3) return 'b';
+	if (lost) return 'a';
+	return slow ? 's' : 'o';
+}
+
+void nw_minutes(const nw_t *w, int target, double now, char *buf) {
+	long m1 = (long)(now/60);
+
+	for (int k = 0; k < NW_MINUTES; k++) {
+		long m = m1 - NW_MINUTES + 1 + k;
+		int mk = m%NW_MINUTES;
+		if (w->m_of[mk] != m) buf[k] = '.';
+		else if (target < 0) buf[k] = !w->em_last ? '.' : nw_letter(60, w->em_gap_s[mk], 0);
+		else buf[k] = nw_letter(w->t[target].m_sent[mk], w->t[target].m_lost[mk], w->t[target].m_slow[mk]);
+	}
+	buf[NW_MINUTES] = '\0';
 }
 
 const char *nw_url_host(const char *url, char *buf, size_t size) {

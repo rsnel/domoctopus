@@ -119,6 +119,16 @@ a.ext { color: var(--accent); }
 .chart .pest { fill: none; stroke: var(--price); stroke-width: 2; stroke-dasharray: 5 4; stroke-linejoin: round; }
 .chart .unit { fill: var(--muted); font-size: 11px; }
 .chart .day line { stroke: var(--muted); stroke-width: 1; }
+/* the network: a minute per column, a row per target */
+.net { --n-ok: var(--on-bg); --n-slow: var(--warn-bg); }
+.net .m-o { fill: var(--n-ok); }
+.net .m-s { fill: var(--warn); opacity: .45; }
+.net .m-a { fill: var(--warn); }
+.net .m-b { fill: var(--bad); opacity: .55; }
+.net .m-c { fill: var(--bad); opacity: .8; }
+.net .m-X { fill: var(--bad); }
+.net .lbl { fill: var(--fg); font-size: 12px; }
+.net .events { font-family: var(--mono); font-size: 12px; max-height: 260px; overflow: auto; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: 260px; overflow: visible; }
 .chart .grid line { stroke: var(--line); stroke-width: 1; }
@@ -175,7 +185,7 @@ a.ext { color: var(--accent); }
 	<nav>
 		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
-		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">temperatures</a><a href="#solar">solar control</a><a href="status.json">json</a>
+		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">temperatures</a><a href="#solar">solar control</a><a href="#network">network</a><a href="status.json">json</a>
 	</nav>
 </header>
 <main>
@@ -211,6 +221,8 @@ a.ext { color: var(--accent); }
 	<div class="card" id="trafo_c"><p class="muted">loading…</p></div>
 	<h2 id="solar">Solar and battery control</h2>
 	<div class="grid" id="solar_g"></div>
+	<h2 id="network">Network</h2>
+	<div class="card" id="net_c"><p class="muted">loading…</p></div>
 </main>
 <script>
 "use strict";
@@ -1222,16 +1234,19 @@ function nedChart(hours) {
 }
 
 // re-rendering would close the <details> that are open, so remember them
+// a <details> by its card (its title, or its id) and its summary
+function detailsKey(d) {
+	const c = d.closest(".card"), t = c && c.querySelector("h3, b, .mono");
+	return (t ? t.textContent : c ? c.id : "") + "|" + d.querySelector("summary").textContent.replace(/\(.*/, "");
+}
+
 function openDetails() {
-	return new Set([...document.querySelectorAll("details[open]")].map(d =>
-		d.closest(".card").querySelector("h3, b, .mono").textContent + "|" + d.querySelector("summary").textContent.replace(/\(.*/, "")));
+	return new Set([...document.querySelectorAll("details[open]")].map(detailsKey));
 }
 
 function restoreDetails(open) {
 	for (const d of document.querySelectorAll("details")) {
-		const key = d.closest(".card").querySelector("h3, b, .mono").textContent + "|" +
-			d.querySelector("summary").textContent.replace(/\(.*/, "");
-		if (open.has(key)) d.open = true;
+		if (open.has(detailsKey(d))) d.open = true;
 	}
 }
 
@@ -1808,6 +1823,109 @@ function renderTrafo() {
 		c.querySelector(".hit").onmouseleave = () => { tip.style.display = cross.style.display = "none"; };
 	}
 }
+
+// the network (netwatch.json): every 10 s
+let NW = null;
+async function refreshNet() {
+	try {
+		const r = await fetch("netwatch.json", { cache: "no-store" });
+		NW = r.ok ? await r.json() : { error: "HTTP " + r.status };
+	} catch (e) {
+		NW = { error: "no connection with domoctopus: " + e.message };
+	}
+	renderNet();
+}
+
+const NW_WORD = { ".": "no data", o: "all answered", s: "slow", a: "1-2 lost", b: "3-9 lost", c: "10 or more lost", X: "all lost" };
+const NW_GAPW = { ".": "no data", o: "no gap", s: "", a: "a gap of 1-2 s", b: "a gap of 3-9 s", c: "a gap of 10-59 s", X: "a gap all minute" };
+
+function renderNet() {
+	const box = $("net_c"), w = NW;
+	if (!box) return;
+	if (!w || w.error) { box.morph = '<p class="muted">' + esc(w ? w.error : "loading…") + '</p>'; return; }
+	if (!w.on) { box.morph = '<p class="muted">netwatch is off ("netwatch": {"enabled": false})</p>'; return; }
+	const em = w.emeter;
+	const emState = !em.from ? '<span class="muted">no datagram of the energy meter yet</span>' :
+		em.gap_since ? pill("no datagram since " + hhmmss(em.gap_since), "bad") :
+		'<span class="pill on">last datagram ' + num(em.age, "s", 1) + ' ago</span>';
+	let html = '<p>Pings every second (' + esc(w.pings) + '), since ' + dayName(w.started) + ' ' + hhmm(w.started) +
+		'. Energy meter' + (em.from ? ' (' + esc(em.from) + ')' : '') + ': ' + emState + ', ' + em.gaps +
+		' gaps since the start' + (em.gaps ? ' (longest ' + num(em.longest, "s", 1) + ')' : '') + '.</p>';
+	// the table
+	const st = t => t.state === "up" ? pill("up", "on") : t.state === "down" ? pill("down since " + hhmmss(t.down_since), "bad") :
+		t.state === "never" ? pill("never answered", "warn") : pill("no address", "warn");
+	html += '<div class="tablecard"><table><tr><th>Target</th><th>Address</th><th>State</th><th class="num">Last</th>' +
+		'<th class="num">Lost (24 h)</th><th class="num">Slow</th><th class="num">Slowest</th></tr>' +
+		w.targets.map(t => '<tr><td>' + esc(t.name) + '</td><td class="muted">' + esc(t.addr || t.host) +
+			(t.addr && t.addr !== t.host ? ' <span class="muted">(' + esc(t.host) + ')</span>' : '') + '</td><td>' + st(t) +
+			'</td><td class="num">' + (t.rtt === null ? "–" : num(t.rtt, "ms", 1)) + '</td><td class="num">' +
+			(t.sent ? t.lost + " of " + t.sent + " (" + num(100*t.lost/t.sent, "%", 2) + ")" : "–") +
+			'</td><td class="num">' + t.slow + '</td><td class="num">' + (t.sent ? num(t.max, "ms", 1) : "–") + '</td></tr>').join("") +
+		'</table></div>';
+	html += '<div class="legend" style="margin-top:12px">' + ["o", "s", "a", "b", "c", "X"].map(k =>
+		'<span><svg width="12" height="10" style="vertical-align:middle;margin-right:4px" class="net"><rect class="m-' + k +
+		'" width="12" height="10"/></svg>' + NW_WORD[k] + '</span>').join("") +
+		'<span class="muted">a minute per column, the last 24 hours (hover)</span></div><div class="chart" id="net_chart"></div>';
+	html += '<details><summary>the last events (' + w.events.length + ')</summary><div class="events">' +
+		(w.events.length ? w.events.map(e => '<div>' + dayName(e[0]) + ' ' + hhmmss(e[0]) + ' ' + esc(e[1]) + '</div>').join("") :
+			'<span class="muted">none</span>') + '</div></details>';
+	box.morph = html;	/* keeps an open <details> open */
+	box.classList.add("net");
+	netChart();
+}
+
+function netChart() {
+	const box = $("net_chart"), w = NW;
+	if (!box || !w || !w.targets) return;
+	const rows = [{ name: "energy meter (datagrams)", minutes: w.emeter.minutes, em: 1 }].concat(w.targets);
+	const n = rows[0].minutes.length, W = Math.max(box.clientWidth - 28, 400), lw = 190, rh = 16, top = 4;
+	const H = top + rows.length*rh + 22, cw = (W - lw - 8)/n;
+	const m1 = Math.floor(w.now/60), x = k => lw + k*cw;
+	let g = "";
+	rows.forEach((r, i) => {
+		const y = top + i*rh;
+		g += '<text class="lbl" x="' + (lw - 8) + '" y="' + (y + 12) + '" text-anchor="end">' + esc(r.name) + '</text>';
+		for (let k = 0; k < n;) {
+			const c = r.minutes[k];
+			let e = k + 1;
+			while (e < n && r.minutes[e] === c) e++;
+			if (c !== ".") g += '<rect class="m-' + c + '" x="' + x(k).toFixed(1) + '" y="' + (y + 2) + '" width="' +
+				Math.max(1, (e - k)*cw).toFixed(1) + '" height="' + (rh - 4) + '"/>';
+			k = e;
+		}
+	});
+	// the hours
+	g += '<g class="axis">';
+	for (let k = 0; k < n; k++) {
+		const d = new Date((m1 - n + 1 + k)*60000);
+		if (d.getMinutes() === 0 && d.getHours()%3 === 0)
+			g += '<line x1="' + x(k).toFixed(1) + '" x2="' + x(k).toFixed(1) + '" y1="' + top + '" y2="' + (top + rows.length*rh + 3) +
+				'" stroke="var(--line)"/><text x="' + x(k).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' +
+				pad2(d.getHours()) + ':00</text>';
+	}
+	g += '</g><line class="cross" y1="' + top + '" y2="' + (top + rows.length*rh) + '" style="display:none" stroke="var(--fg)"/>' +
+		'<rect class="hit" x="' + lw + '" y="0" width="' + (W - lw - 8) + '" height="' + H + '" fill="transparent"/>';
+	box.morph = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="the network ' +
+		'per minute, the last 24 hours">' + g + '</svg><div class="tip"></div>';
+	const svgEl = box.querySelector("svg"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip");
+	box.querySelector(".hit").onmousemove = e => {
+		const sx = new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse()).x;
+		const k = Math.max(0, Math.min(n - 1, Math.floor((sx - lw)/cw)));
+		const t = (m1 - n + 1 + k)*60;
+		cross.setAttribute("x1", sx); cross.setAttribute("x2", sx); cross.style.display = "";
+		tip.innerHTML = '<b>' + dayName(t) + ' ' + hhmm(t) + '</b>' + rows.map(r => '<br>' + esc(r.name) + ': ' +
+			(r.em ? NW_GAPW : NW_WORD)[r.minutes[k]]).join("");
+		tip.style.display = "block";
+		const pt = svgEl.getBoundingClientRect(), px = e.clientX - pt.left;
+		tip.style.left = (px + 14 + tip.offsetWidth > pt.width ? px - tip.offsetWidth - 14 : px + 14) + "px";
+		tip.style.top = "10px";
+	};
+	box.querySelector(".hit").onmouseleave = () => { tip.style.display = cross.style.display = "none"; };
+}
+
+refreshNet();
+setInterval(refreshNet, 10000);
+window.addEventListener("resize", netChart);
 
 async function refreshTrafo() {
 	try {

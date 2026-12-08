@@ -8049,6 +8049,7 @@ static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 }
 
 static json_t *age_json(time_t now, time_t when);
+static json_t *netwatch_json(data_t *d);
 
 static json_t *plan_limit_json(double w) {
 	return isfinite(w) ? json_real(round(w)) : json_null();
@@ -11991,6 +11992,20 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		r->type = "application/json";
 		r->body = r->to_free = text;
 		r->len = strlen(text);
+	} else if (!strcmp(path, "/netwatch.json")) {
+		json_t *t = netwatch_json(d);
+		char *text = json_dumps(t, JSON_COMPACT|JSON_REAL_PRECISION(13));
+
+		json_decref(t);
+		if (!text) {
+			r->status = 500;
+			r->body = "unable to make netwatch.json\n";
+			return;
+		}
+		r->status = 200;
+		r->type = "application/json";
+		r->body = r->to_free = text;
+		r->len = strlen(text);
 	} else if (!strcmp(path, "/transformer.json")) {
 		json_t *t = trafo_hist_json(d);
 		char *text = json_dumps(t, JSON_COMPACT);
@@ -12050,6 +12065,53 @@ static void usage(const char *argv0) {
 			"      boiler, mqtt, inverters, mangrid, database, p1, arduino),\n"
 			"      without it each has a switch \"<name> debug\" in HA\n"
 			"  -h  show this help\n", argv0);
+}
+
+/* netwatch.json: the state, the last day per minute (letters, see
+ * nw_minutes), the last warnings (newest first) */
+static json_t *netwatch_json(data_t *d) {
+	static char buf[NW_MINUTES + 1];
+	nw_t *w = &d->nw;
+	json_t *j, *ts = json_array(), *ev = json_array();
+	struct timespec rt;
+	double now;
+
+	if (!d->nw_on) return json_pack("{s: b}", "on", 0);
+	clock_gettime(CLOCK_REALTIME, &rt);
+	now = rt.tv_sec + rt.tv_nsec/1e9;
+	pthread_mutex_lock(&d->nw_mutex);
+	for (int i = 0; i < w->n; i++) {
+		nw_target_t *t = &w->t[i];
+		long sent = 0, lost = 0, slow = 0;
+		double mx = 0;
+		long m1 = (long)(now/60);
+		for (int k = 0; k < NW_MINUTES; k++) {
+			int mk = (m1 - k)%NW_MINUTES;
+			if (w->m_of[mk] != m1 - k) continue;
+			sent += t->m_sent[mk];
+			lost += t->m_lost[mk];
+			slow += t->m_slow[mk];
+			if (t->m_max[mk] > mx) mx = t->m_max[mk];
+		}
+		nw_minutes(w, i, now, buf);
+		json_array_append_new(ts, json_pack("{s: s, s: s, s: s, s: s, s: o, s: o, s: I, s: I, s: I, s: f, s: s}",
+				"name", t->name, "host", t->host, "addr", t->addr, "state", nw_state(t),
+				"down_since", t->down_since ? json_real(t->down_since) : json_null(),
+				"rtt", isnan(t->last_rtt) ? json_null() : json_real(round(10*t->last_rtt)/10),
+				"sent", (json_int_t)sent, "lost", (json_int_t)lost, "slow", (json_int_t)slow,
+				"max", round(10*mx)/10, "minutes", buf));
+	}
+	for (long k = w->n_ev - 1; k >= 0 && k >= w->n_ev - NW_EVENTS; k--)
+		json_array_append_new(ev, json_pack("[f, s]", w->ev[k%NW_EVENTS].t, w->ev[k%NW_EVENTS].line));
+	nw_minutes(w, -1, now, buf);
+	j = json_pack("{s: b, s: f, s: f, s: s, s: f, s: {s: s, s: o, s: o, s: I, s: f, s: s}, s: o, s: o}",
+			"on", 1, "now", now, "started", w->started, "pings", w->how, "rtt_warn", w->rtt_warn,
+			"emeter", "from", w->em_from, "age", w->em_last ? json_real(round(10*(now - w->em_last))/10) : json_null(),
+			"gap_since", w->em_gap_since ? json_real(w->em_gap_since) : json_null(),
+			"gaps", (json_int_t)w->em_gaps, "longest", round(10*w->em_gap_max)/10, "minutes", buf,
+			"targets", ts, "events", ev);
+	pthread_mutex_unlock(&d->nw_mutex);
+	return j;
 }
 
 /* netwatch (netwatch.h): every second an ICMP echo to the devices we talk
@@ -12119,6 +12181,9 @@ void *netwatch_thread(void *priv) {
 				"allow it with: sysctl net.ipv4.ping_group_range=\"0 2147483647\" (in "
 				"/etc/sysctl.d to keep it), or setcap cap_net_raw+ep on domoctopus", strerror(errno));
 	}
+	pthread_mutex_lock(&d->nw_mutex);
+	snprintf(w->how, sizeof(w->how), "%s", fd < 0 ? "none (no ICMP socket)" : raw ? "raw socket" : "ICMP socket");
+	pthread_mutex_unlock(&d->nw_mutex);
 	{
 		char list[1024] = "";
 		for (int i = 0; i < w->n; i++) snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s %s (%s)",

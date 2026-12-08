@@ -28,6 +28,8 @@
 #define NW_AFTER	10	/* s logged after it */
 #define NW_DOWN		2	/* lost pings in a row: not answering */
 #define NW_GAP		2.5	/* s without a datagram of the energy meter: a gap (it sends every 1 s) */
+#define NW_MINUTES	1440	/* the history per minute: a day */
+#define NW_EVENTS	50	/* the last warnings, for the status page */
 
 /* a ping of one tick: the round trip in ms, or NW_LOST, or NW_NONE (not
  * sent: no address) */
@@ -42,6 +44,11 @@ typedef struct nw_target_s {
 	double down_since;		/* unix time, 0: up */
 	long lost_down;			/* lost in this outage */
 	double ring[NW_RING];		/* the last ticks, ring[tick % NW_RING] */
+	double last_rtt;		/* ms of the last answer, NAN: none */
+	/* per minute of the day (minute index m%NW_MINUTES): pings sent,
+	 * lost, slow, the slowest answer (ms); the minute it is of */
+	unsigned char m_sent[NW_MINUTES], m_lost[NW_MINUTES], m_slow[NW_MINUTES];
+	float m_max[NW_MINUTES];
 	/* the statistics of the summary period */
 	long sent, lost;
 	double rtt_min, rtt_max, rtt_sum;
@@ -60,6 +67,12 @@ typedef struct nw_s {
 	long em_datagrams, em_gaps;
 	double em_gap_max;
 	double em_ring[NW_RING];	/* age of the last datagram per tick */
+	unsigned char em_gap_s[NW_MINUTES];	/* s of a gap in that minute */
+	long m_of[NW_MINUTES];		/* the minute (unix time / 60) each slot is of, 0: none */
+	struct { double t; char line[200]; } ev[NW_EVENTS];	/* the warnings, ev[n_ev % NW_EVENTS] next */
+	long n_ev;
+	double started;
+	char how[32];			/* the pings: "ICMP socket", "raw socket", "none: ..." */
 	/* the incident: logging every tick until NW_AFTER s after the last sign */
 	long incident_until;		/* tick, 0: none */
 	long incidents;
@@ -80,6 +93,18 @@ void nw_tick(nw_t *w, double now, const double *rtt);
 
 /* the summary since the last one, logged, and the statistics reset */
 void nw_summary(nw_t *w, double now);
+
+/* the status page: the history of the minutes from now - NW_MINUTES
+ * minutes on; the state of a target: "up", "down", "never" (never
+ * answered), "none" (not pinged: no address) */
+const char *nw_state(const nw_target_t *t);
+
+/* a minute as a letter, for the status page: '.' nothing (no ping, before
+ * the start), 'o' all answered, 's' answered but slow, 'a' 1-2 lost, 'b'
+ * 3-9, 'c' 10 or more, 'X' all; the energy meter: the seconds of a gap
+ * the same way ('o' none); into buf (NW_MINUTES + 1), the oldest first,
+ * the last letter the minute of now */
+void nw_minutes(const nw_t *w, int target, double now, char *buf);
 
 /* the host of a URL ("https://h:443/x" -> "h") into buf */
 const char *nw_url_host(const char *url, char *buf, size_t size);

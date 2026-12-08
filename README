@@ -1101,6 +1101,14 @@ warning says so and only the gaps of the energy meter are watched.
 
   journalctl -u domoctopus --since yesterday | grep "net[: ]"
 
+The status page has a section Network (netwatch.json, every 10 s): per
+target its state, the last answer, lost and slow pings of the last 24
+hours, and a row per target with a column per minute of the last 24
+hours (all answered, slow, 1-2, 3-9, 10+ or all lost; the energy meter:
+the seconds of a gap), with the minute under the mouse for every row at
+once, and the last 50 events. The history is kept in memory (a restart
+starts it again; the log has it all).
+
 State of charge of the battery ("battery_soc", batsoc.c)
 ---------------------------------------------------------
 

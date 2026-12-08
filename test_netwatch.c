@@ -83,6 +83,23 @@ int main(void) {
 	CHECK(has("net: incident 1 over") && !has("net 01:02:37.900"), "and 10 s after it, then quiet again");
 	printf("      %d lines for the incident\n", nlines - before);
 
+	// the history per minute and the events, for the status page
+	long m = (long)((t0 + 120.9)/60);
+	int mk = m%NW_MINUTES;
+	CHECK(w.m_of[mk] == m && w.t[0].m_sent[mk] == 40 && w.t[0].m_lost[mk] == 5 && w.t[1].m_slow[mk] == 1 &&
+			w.t[1].m_max[mk] == 250 && w.em_gap_s[mk] > 10 && w.t[2].m_lost[mk] == 40,
+			"per minute: sent %d, lost %d, slow %d, gap %d s", w.t[0].m_sent[mk], w.t[0].m_lost[mk],
+			w.t[1].m_slow[mk], w.em_gap_s[mk]);
+	CHECK(w.n_ev == 4 && !strncmp(w.ev[0].line, "energy meter: no datagram", 25) &&
+			!strcmp(nw_state(&w.t[0]), "up") && !strcmp(nw_state(&w.t[2]), "never") && w.t[1].last_rtt == 1.1,
+			"the events (%ld) and the states", w.n_ev);
+	{
+		static char m0[NW_MINUTES + 1], me[NW_MINUTES + 1];
+		nw_minutes(&w, 0, t0 + 159.9, m0);
+		nw_minutes(&w, -1, t0 + 159.9, me);
+		CHECK(!strcmp(m0 + NW_MINUTES - 4, ".oob") && !strcmp(me + NW_MINUTES - 3, "ooc") && m0[0] == '.',
+				"the minutes as letters: [%s] [%s]", m0 + NW_MINUTES - 4, me + NW_MINUTES - 3);
+	}
 	nw_summary(&w, t0 + 600);
 	CHECK(has("summary meter (192.0.2.10): 160 pings, 5 lost (3.12 %), rtt 0.8/0.8/0.8 ms (min/avg/max), 1 outages, 0 slow"),
 			"the summary per target");
