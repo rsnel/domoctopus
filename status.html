@@ -340,13 +340,28 @@ function morphNode(a, b) {
 	morphChildren(a, b);
 }
 
+function morphSame(na, nb) {
+	return na.nodeType === nb.nodeType && (na.nodeType !== 1 || (na.tagName === nb.tagName && na.id === nb.id &&
+		na.className === nb.className));
+}
+
+/* by position, but a node that came or went doesn't make all after it new
+ * (a line that is there only sometimes replaced everything below it, and
+ * with it the node the browser keeps the page still by: the page jumped) */
 function morphChildren(a, b) {
 	const bn = [...b.childNodes];
 	bn.forEach((nb, i) => {
-		const na = a.childNodes[i];
+		let na = a.childNodes[i];
+		// gone: the old one isn't in the new, the one after it is
+		while (na && !morphSame(na, nb) && na.nextSibling && morphSame(na.nextSibling, nb) &&
+				!(bn[i + 1] && morphSame(na, bn[i + 1]))) {
+			const next = na.nextSibling;
+			a.removeChild(na);
+			na = next;
+		}
 		if (!na) a.appendChild(nb);
-		else if (na.nodeType === nb.nodeType && (na.nodeType !== 1 || (na.tagName === nb.tagName && na.id === nb.id)))
-			morphNode(na, nb);
+		else if (morphSame(na, nb)) morphNode(na, nb);
+		else if (bn[i + 1] && morphSame(na, bn[i + 1])) a.insertBefore(nb, na);	/* new: in front of it */
 		else a.replaceChild(nb, na);
 	});
 	while (a.childNodes.length > bn.length) a.removeChild(a.lastChild);
@@ -379,7 +394,9 @@ function energySaving() {
 function socAcLoss(dc) {
 	const m = S.mangrid;
 	if (!m || m.battery === null || m.battery === undefined || dc === null || dc === undefined ||
-			Math.abs(dc) < 500 || Math.sign(dc) !== Math.sign(m.battery)) return "";
+			Math.abs(dc) < 500 || Math.sign(dc) !== Math.sign(m.battery))
+		return '<div class="muted small">AC ' + (m && m.battery !== null && m.battery !== undefined ?
+			num(Math.abs(m.battery), "W", 0) : "–") + '</div>';	/* always a line: the card keeps its height */
 	const loss = dc - m.battery, big = Math.max(Math.abs(dc), Math.abs(m.battery));
 	return '<div class="muted small">AC ' + num(Math.abs(m.battery), "W", 0) + ': ' + num(loss, "W", 0) +
 		' (' + num(100*loss/big, "%", 1) + ') lost in the inverters</div>';
@@ -1472,7 +1489,7 @@ function renderPrices() {
 	const box = $("prices_c"), hbox = $("heat_c");
 	if (!P) return;
 	if (P.error || !P.prices || !P.prices.length) {
-		box.innerHTML = hbox.innerHTML = '<p class="muted">' + esc(P.error || "no prices in the database from today on") + '</p>';
+		box.morph = hbox.morph = '<p class="muted">' + esc(P.error || "no prices in the database from today on") + '</p>';
 		return;
 	}
 	const rows = P.prices.slice(), now = P.now;
@@ -1513,7 +1530,7 @@ function renderPrices() {
 	const h = P.heat || {};
 	const ht1 = gasEnd !== null ? Math.min(t1, gasEnd) : null;
 	if (!h.cop || !h.gas_efficiency || ht1 === null || ht1 <= t0) {
-		hbox.innerHTML = '<p class="muted">' + (!h.cop ? "no outdoor temperature for the COP of the aircos" :
+		hbox.morph = '<p class="muted">' + (!h.cop ? "no outdoor temperature for the COP of the aircos" :
 			"no gas price for today") + '</p>';
 		return;
 	}
@@ -1625,7 +1642,7 @@ const energyQuarters = { quarter: 1, hour: 4, day: 96 };
 function renderEnergy() {
 	const box = document.getElementById("energy_c");
 	if (!E || E.error) {
-		box.innerHTML = '<p class="muted">' + esc(E ? E.error : "loading…") +
+		box.morph = '<p class="muted">' + esc(E ? E.error : "loading…") +
 			(E && E.error ? ' (the view v_energy_quarter of dayplan.sql, the netload columns)' : '') + '</p>';
 		return;
 	}
@@ -1637,7 +1654,7 @@ function renderEnergy() {
 	const cells = r => kwh.map(k => '<td class="num">' + f(r[k], energyPeriod === "quarter" ? 2 : 1) + '</td>').join("") +
 		money.map(k => '<td class="num">' + f(r[k], 2) + '</td>').join("");
 	const partial = r => (energyQuarters[energyPeriod] && r.quarters < energyQuarters[energyPeriod]) || r.priced < r.quarters;
-	box.innerHTML = '<div class="periods">' + ["quarter", "hour", "day", "month", "year"].map(p =>
+	box.morph = '<div class="periods">' + ["quarter", "hour", "day", "month", "year"].map(p =>
 			'<button class="' + (p === energyPeriod ? "sel" : "") + '" data-p="' + p + '">' + p + '</button>').join("") + '</div>' +
 		(rows.length ? '<table><tr><th rowspan="2"></th><th class="grp" colspan="7">kWh</th><th class="grp" colspan="5">EUR</th></tr>' +
 		'<tr><th class="num">solar</th><th class="num">battery in</th><th class="num">battery loss</th>' +
@@ -1693,7 +1710,7 @@ let T = null;
 function renderTrafo() {
 	const box = $("trafo_c");
 	if (!T) return;
-	if (T.error) { box.innerHTML = '<p class="muted">' + esc(T.error) + '</p>'; return; }
+	if (T.error) { box.morph = '<p class="muted">' + esc(T.error) + '</p>'; return; }
 	const units = T.units || [], n = units.length ? units[0].value.length : 0, st = T.step;
 	const t0 = T.from, t1 = T.from + n*st;
 	let lo = Infinity, hi = -Infinity;
@@ -1703,7 +1720,7 @@ function renderTrafo() {
 	for (const u of units) for (let i = 0; i < n; i++)
 		for (const v of (u.suspect[i] ? [u.value[i]] : [u.raw_min[i], u.raw_max[i], u.value[i]]).concat([(u.inverter || [])[i], (u.model || [])[i]]))
 			if (v !== null && v !== undefined) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-	if (!isFinite(lo)) { box.innerHTML = '<p class="muted">no readings yet</p>'; return; }
+	if (!isFinite(lo)) { box.morph = '<p class="muted">no readings yet</p>'; return; }
 	const span = hi - lo, ys = span > 80 ? 20 : span > 30 ? 10 : 5;
 	lo = Math.floor((lo - 2)/ys)*ys; hi = Math.ceil((hi + 2)/ys)*ys;
 	// the temperatures from mt to tb, the blower (%) from f0 to f1 below it
@@ -1866,7 +1883,7 @@ function renderNet() {
 	html += '<div class="legend" style="margin-top:12px">' + ["o", "s", "a", "b", "c", "X"].map(k =>
 		'<span><svg width="12" height="10" style="vertical-align:middle;margin-right:4px" class="net"><rect class="m-' + k +
 		'" width="12" height="10"/></svg>' + NW_WORD[k] + '</span>').join("") +
-		'<span class="muted">a minute per column, the last 24 hours (hover)</span></div><div class="chart" id="net_chart"></div>';
+		'<span class="muted">a minute per column, the last 24 hours (hover)</span></div><div class="chart" id="net_chart" data-keep></div>';
 	html += '<details><summary>the last events (' + w.events.length + ')</summary><div class="events">' +
 		(w.events.length ? w.events.map(e => '<div>' + dayName(e[0]) + ' ' + hhmmss(e[0]) + ' ' + esc(e[1]) + '</div>').join("") :
 			'<span class="muted">none</span>') + '</div></details>';
