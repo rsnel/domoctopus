@@ -42,6 +42,11 @@
  * following the policy with the measured E is the same as planning
  * again every quarter (with the same forecast).
  *
+ * The drain (loss) takes an idle battery below the reserve; with deficit
+ * every DC kWh below it costs deficit EUR (more than charging it at any
+ * time would), so the plan charges ahead of it in the cheapest quarter it
+ * can, at the most efficient power level.
+ *
  * The margin makes moving energy look more expensive: half of it is
  * added to buy, half of it is taken off sell, so charging from the grid
  * to discharge later only happens if the spread (after the losses) is
@@ -62,6 +67,9 @@ typedef struct dp_params_s {
 	double frac[DP_LEVELS_MAX];	/* of pmax, frac[0] = 1 */
 	double pmax;		/* AC kWh per quarter, CHARGE and DISCHARGE and ZERO */
 	double loss;		/* DC kWh per quarter */
+	double deficit;		/* EUR per DC kWh below the reserve (E < 0: the
+				   drain of an idle battery), so the plan charges
+				   in time, at a good moment; 0: E is clipped at 0 */
 	double margin;		/* EUR/kWh */
 	int levels;		/* of the grid of E, >= 2 */
 	unsigned modes;		/* the allowed commands, bits 1 << bp_command_t */
@@ -104,6 +112,10 @@ double dp_step(const dp_params_t *p, int cmd, double e, double net, double *grid
 
 /* the cost of the grid in one quarter */
 double dp_cost(double grid, double buy, double sell);
+
+/* what a DC kWh below the reserve costs (deficit): twice the dearest buy
+ * price through the losses, more than charging it at any moment */
+double dp_deficit_price(const dp_quarter_t *q, int n, double eta);
 
 /* the median of buy x eta: what a kWh left at the end is worth */
 double dp_term_price(const dp_quarter_t *q, int n, double eta);

@@ -927,15 +927,19 @@ with P1 as fallback.
 
 Keeping the reserve: an idle battery still loses its drain (the BMSes,
 about 1 A; i_drain of battery_soc), so at the reserve it slowly sinks
-below it. With keep_reserve (battery_soc, default on) battery_plan
-charges a little when the estimate is below reserve - keep_band (0.3 %),
-up to reserve + keep_band, at keep_power W AC (0: the power with the
-lowest loss per kWh: sqrt(c0/c2) of the loss model of day_planner, else
-inverters x sqrt(a/c) of the loss of battery_soc, 3 x 1.5 kW). A command
-that charges already (CHARGE, or ZERO/NODISC with a surplus of the sun)
-stays; the label is "CHARGE (reserve)". The planned state of charge on
-the status page shows it too: below the reserve the drain goes on, and
-the top-ups appear as small steps.
+below it. With keep_reserve (battery_soc, default on) the day planner
+sees that coming: in its model every DC kWh below the reserve costs
+twice the dearest buy price through the losses (dp_deficit_price), more
+than charging it at any moment, so it charges ahead of it in the
+cheapest quarter it can, at a low (efficient) power level. When the
+planner is not in control (not "on", or no plan), battery_plan does it
+the simple way: below reserve - keep_band (0.3 %) it charges up to
+reserve + keep_band at keep_power W AC (0: the power with the lowest
+loss per kWh: sqrt(c0/c2) of the loss model of day_planner, else
+inverters x sqrt(a/c) of the loss of battery_soc, 3 x 1.5 kW), unless it
+charges already; the label is then "CHARGE (reserve)". The planned state
+of charge on the status page shows the drain below the reserve and the
+charging.
 
 Then the fuses (the overcurrent protection). The cluster spreads its
 power evenly over the phases, so with S the total AC power of the

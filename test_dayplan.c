@@ -172,6 +172,53 @@ static void test_arbitrage(void) {
 	CHECK(dp_plan(&p, q, 10, 0, &pl) == -1, "no modes");
 }
 
+/* the drain below the reserve: with deficit the plan charges ahead of it,
+ * in the cheapest quarter, at a low (efficient) power level; without, it
+ * lets the battery sink */
+static void test_deficit(void) {
+	dp_params_t p = params();
+	dp_quarter_t q[192];
+	dp_plan_t pl;
+
+	p.lossmodel = 1;
+	p.lc[0] = 29; p.lc[1] = 0; p.lc[2] = 6.68;
+	p.ld[0] = 43; p.ld[1] = 1.5; p.ld[2] = 6.84;
+	p.nlev = 20;
+	for (int l = 0; l < 20; l++) p.frac[l] = 1 - l/20.0;
+	// 30 ct, sell 11 ct lower (no arbitrage), 29 ct in quarter 80; idle house
+	for (int t = 0; t < 192; t++) {
+		q[t].buy = t == 80 ? 0.29 : 0.30;
+		q[t].sell = q[t].buy - 0.11;
+		q[t].net = 0;
+	}
+	for (int d = 0; d <= 1; d++) {
+		double e = 3, lo = e;	/* 3 kWh: empty after 120 quarters of drain */
+		int charged = 0, at80 = 0, lvl = -1, before = 0;
+		p.deficit = d ? dp_deficit_price(q, 192, p.eta) : 0;
+		dp_plan(&p, q, 192, dp_term_price(q, 192, p.eta), &pl);
+		for (int t = 0; t < 192; t++) {
+			int cmdl = dp_command_full(&pl, t, fmax(0, e));
+			double g;
+			if (DP_CMD(cmdl) == BP_CHARGE) {
+				charged++;
+				if (t == 80) { at80 = 1; lvl = DP_LEVEL(cmdl); }
+				if (t < 80) before++;
+			}
+			e = dp_step(&p, cmdl, e, q[t].net, &g);
+			if (e < lo) lo = e;
+		}
+		printf("  deficit %.3f: %d quarters CHARGE (quarter 80: %d, level %d), lowest %.3f kWh\n",
+				p.deficit, charged, at80, lvl, lo);
+		if (!d) CHECK(charged == 0 && lo < -1, "no deficit: no charging, the drain takes it below the reserve");
+		else {
+			CHECK(at80 && !before, "deficit: the first charge in the cheapest quarter before it runs out");
+			CHECK(lo > -0.3, "deficit: hardly below the reserve (%.3f kWh)", lo);
+			CHECK(lvl > 0, "deficit: not at full power (level %d)", lvl);
+		}
+		dp_free(&pl);
+	}
+}
+
 static void test_step(void) {
 	dp_params_t p = params();
 	double g, e;
@@ -544,6 +591,7 @@ int main(void) {
 	test_weighted();
 	test_holidays();
 	test_levels();
+	test_deficit();
 	test_heat_runs();
 	test_step();
 	test_fit();

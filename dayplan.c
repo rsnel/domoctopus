@@ -149,6 +149,13 @@ double dp_term_price(const dp_quarter_t *q, int n, double eta) {
 	return m*eta;
 }
 
+double dp_deficit_price(const dp_quarter_t *q, int n, double eta) {
+	double m = 0;
+
+	for (int i = 0; i < n; i++) if (q[i].buy > m) m = q[i].buy;
+	return eta > 0 ? 2*m/(eta*eta) : 2*m;
+}
+
 /* the value function at e, linear between the levels (as np.interp) */
 static double dp_interp(const double *v, int levels, double emax, double e) {
 	double x;
@@ -216,9 +223,13 @@ int dp_plan(const dp_params_t *p, const dp_quarter_t *q, int n, double term_pric
 					double g, e2, c;
 
 					e2 = dp_step(p, cmdl, e, q[t].net, &g);
-					if (e2 < 0) e2 = 0;
+					c = dp_cost(g, buy, sell);
+					if (e2 < 0) {
+						c -= e2*p->deficit;
+						e2 = 0;
+					}
 					if (e2 > p->emax) e2 = p->emax;
-					c = dp_cost(g, buy, sell) + dp_interp(v, L, p->emax, e2);
+					c += dp_interp(v, L, p->emax, e2);
 					if (c < best) {
 						best = c;
 						arg = cmdl;
@@ -285,9 +296,13 @@ static double dp_best(const dp_params_t *p, const dp_plan_t *pl, const dp_quarte
 			double g, e2, c;
 
 			e2 = dp_step(p, cmd | l << DP_LEVEL_SHIFT, e, net, &g);
-			if (e2 < 0) e2 = 0;
+			c = dp_cost(g, q[t].buy, q[t].sell);
+			if (e2 < 0) {
+				c -= e2*p->deficit;
+				e2 = 0;
+			}
 			if (e2 > p->emax) e2 = p->emax;
-			c = dp_cost(g, q[t].buy, q[t].sell) + dp_interp(v, pl->levels, p->emax, e2);
+			c += dp_interp(v, pl->levels, p->emax, e2);
 			if (c < best) best = c;
 		}
 	}

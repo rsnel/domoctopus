@@ -185,9 +185,10 @@
 	// temperature of the battery inverter in K (3000: +40 % from 25 to
 	// 15 degrees C, fitted on the batstats of Oct/Nov 2026; 0: as
 	// batsoc.php); keep_reserve: the drain (the BMSes, i_drain) takes an
-	// idle battery below the reserve: below reserve - keep_band %
-	// battery_plan charges at keep_power W AC up to reserve + keep_band
-	// (0: the most efficient power: sqrt(c0/c2) of the loss of
+	// idle battery below the reserve: the day planner charges ahead of it
+	// at a good moment; without the planner in control, below reserve -
+	// keep_band % battery_plan charges at keep_power W AC up to reserve +
+	// keep_band (0: the most efficient power: sqrt(c0/c2) of the loss of
 	// day_planner, else inverters x sqrt(a/c) of loss here, 4.5 kW)
 	"battery_soc": { "mode": "follow", "interval": 10, "nominal_ah": 3140,
 		"base": "batsoc", "node": "batsoc", "device_name": "Thuisbatterij", "expire": 300,

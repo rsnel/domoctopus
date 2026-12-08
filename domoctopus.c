@@ -6389,6 +6389,7 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 }
 
 static double dayplan_drain_w = -1;	/* W, from the soc thread, -1: none */
+static double dayplan_deficit;		/* EUR per DC kWh below the reserve (keep_reserve) */
 /* keeping the reserve (battery_plan), for the projection */
 static int plan_keeping;
 
@@ -6440,6 +6441,7 @@ static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
 	p->eta = c->dayplan_eta;
 	p->pmax = c->dayplan_power/4000;
 	p->loss = dayplan_standby_w(c, NULL)/4000;
+	p->deficit = c->soc_keep ? dayplan_deficit : 0;
 	p->margin = c->dayplan_margin;
 	p->levels = c->dayplan_levels;
 	p->modes = c->dayplan_modes;
@@ -6636,6 +6638,8 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	double e_floor = per_kwh > 0 ? e - soc/per_kwh : 0;
 	double band = per_kwh > 0 ? c->soc_keep_band/per_kwh : 0;
 	int keeping = c->soc_keep && plan_keeping;
+	// with the planner in control it plans the charging itself
+	int fallback = c->soc_keep && c->dayplan_mode != PLAN_MODE_ON;
 #define DAYPLAN_PCT(x)	fmin(100, fmax(0, round(10*(soc + ((x) - e0)*per_kwh))/10))
 
 	pthread_mutex_lock(&d->solar_mutex);
@@ -6656,7 +6660,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		if (e2 > emax) e2 = emax;
 		// battery_plan keeps the reserve: below reserve - band it charges
 		// at keep_power up to reserve + band (if it doesn't charge already)
-		if (c->soc_keep && per_kwh > 0) {
+		if (fallback && per_kwh > 0) {
 			if (e < -band) keeping = 1;
 			if (keeping && e2 <= e) {
 				double a = keep_power(c)/4000, add = dp_dc_in(&p, a);
@@ -7586,6 +7590,9 @@ static void dayplan_manage(data_t *d) {
 
 	dayplan.warned_prices = 0;
 	dp_free(&dayplan.plan);
+	// keep_reserve: the drain below the reserve costs more than charging
+	// at any moment, so the plan charges ahead of it at a good time
+	dayplan_deficit = dp_deficit_price(dayplan.q, total, d->cfg.dayplan_eta);
 	dayplan_params(d, emax, &p);
 	if (dp_plan(&p, dayplan.q, total, dp_term_price(dayplan.q, total, p.eta), &dayplan.plan)) {
 		WARNING("day planner: planning failed (out of memory?)");
@@ -8200,7 +8207,10 @@ static void plan_manage(data_t *d) {
 
 	// below the reserve by the drain: charge a little, at the most
 	// efficient power, from reserve - keep_band up to reserve + keep_band
-	if (!c->soc_keep || !in.est_valid) plan_keeping = 0;
+	// (the day planner in control plans the charging itself, at a good
+	// moment: then this is not needed)
+	int dp_in_control = c->dayplan_mode == PLAN_MODE_ON && dayplan_command() >= 0;
+	if (!c->soc_keep || !in.est_valid || dp_in_control) plan_keeping = 0;
 	else if (in.est_soc < c->soc_reserve - c->soc_keep_band) plan_keeping = 1;
 	else if (in.est_soc >= c->soc_reserve + c->soc_keep_band) plan_keeping = 0;
 	in.keep = plan_keeping;
