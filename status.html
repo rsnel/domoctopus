@@ -127,6 +127,15 @@ a.ext { color: var(--accent); }
 .net .m-b { fill: var(--bad); opacity: .55; }
 .net .m-c { fill: var(--bad); opacity: .8; }
 .net .m-X { fill: var(--bad); }
+/* the last hour per minute (solar inverters), the colors of the network chart */
+.nwstrip { display: inline-flex; gap: 1px; vertical-align: middle; }
+.nwstrip i { display: inline-block; width: 3px; height: 12px; background: var(--line); opacity: .5; }
+.nwstrip .nw-o { background: var(--on-bg); outline: 1px solid var(--on); outline-offset: -1px; opacity: .6; }
+.nwstrip .nw-s { background: var(--warn); opacity: .45; }
+.nwstrip .nw-a { background: var(--warn); }
+.nwstrip .nw-b { background: var(--bad); opacity: .55; }
+.nwstrip .nw-c { background: var(--bad); opacity: .8; }
+.nwstrip .nw-X { background: var(--bad); }
 .net .lbl { fill: var(--fg); font-size: 12px; }
 .net .events { font-family: var(--mono); font-size: 12px; max-height: 260px; overflow: auto; }
 .chart { position: relative; }
@@ -811,6 +820,37 @@ function renderMangrid() {
 		'which it trips, allowed is the current that keeps it below 80 % of that, trips in: at the present current</p>';
 }
 
+// can domoctopus reach the solar inverters: the modbus connection, and
+// what netwatch sees (netwatch.json, NW, refreshed every 10 s)
+function renderSolarReach() {
+	const inv = S.solar_inverters || [];
+	if (!inv.length) return "";
+	const tg = {};
+	if (NW && NW.on) for (const t of NW.targets) tg[t.name] = t;
+	const rows = inv.map(v => {
+		const t = tg[v.name];
+		const mb = v.connected ? pill("connected", "on") :
+			pill(v.down_for === null ? "not connected" : "down for " + duration(v.down_for), "bad");
+		let nw = '<span class="muted">not watched</span>', rtt = "–", lost = "–", strip = "";
+		if (t) {
+			nw = pill(t.state, t.state === "up" ? "on" : t.state === "slow" ? "warn" : "bad") +
+				' <span class="muted">' + esc(t.via) + '</span>';
+			rtt = t.rtt === null ? "–" : num(t.rtt, "ms", 1);
+			lost = t.sent ? (100*t.lost/t.sent).toFixed(2) + " %" : "–";
+			// the last hour, a minute per block
+			strip = '<span class="nwstrip">' + [...t.minutes.slice(-60)].map(ch =>
+				'<i class="nw-' + (ch === "." ? "n" : ch) + '" title="' + esc(NW_WORD[ch] || ch) + '"></i>').join("") + '</span>';
+		}
+		return '<tr><td><b>' + esc(v.name) + '</b></td><td>' + mb + '</td><td>' + nw + '</td><td class="num">' + rtt +
+			'</td><td class="num">' + lost + '</td><td>' + strip + '</td></tr>';
+	}).join("");
+	return '<div class="card"><h3>Solar inverters: reachable?</h3>' +
+		'<table><tr><th>Inverter</th><th>Modbus</th><th>Netwatch</th><th class="num">Last</th>' +
+		'<th class="num">Lost (24 h)</th><th>Last hour</th></tr>' + rows + '</table>' +
+		'<p class="muted" style="font-size:12px">an SB sleeps at night: no modbus connection then is normal; ' +
+		'details in <a href="#network">network</a></p></div>';
+}
+
 // solar control (regime from the prices, limits of the inverters)
 function renderSolar() {
 	const sc = S.solar_control || { mode: "off" };
@@ -833,6 +873,7 @@ function renderSolar() {
 			'</table>';
 	}
 	html += '</div>';
+	html += renderSolarReach();
 	const bc = S.battery_control;
 	if (bc) {
 		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn", "Automatic": "on" };
@@ -1857,6 +1898,7 @@ async function refreshNet() {
 		NW = { error: "no connection with domoctopus: " + e.message };
 	}
 	renderNet();
+	if (S && !S.error) renderSolar();	// (the reachability of the solar inverters)
 }
 
 const NW_WORD = { ".": "no data", o: "all answered", s: "slow", a: "1-2 lost", b: "3-9 lost", c: "10 or more lost", X: "all lost" };

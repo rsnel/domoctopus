@@ -11611,6 +11611,22 @@ static json_t *status_json(data_t *d) {
 			json_pack("{s: s}", "mode", d->cfg.solar_mode == SOLAR_MODE_OFF ? "off" :
 				d->cfg.solar_mode == SOLAR_MODE_ON ? "on" : "dry_run"));
 	pthread_mutex_unlock(&d->solar_mutex);
+	{	// the solar inverters: is there a modbus connection (an SB sleeps
+		// at night: no connection then is normal)
+		json_t *a = json_array();
+		time_t mono = monotonic_s();
+		for (int i = 0; i < d->no_solar; i++) {
+			inverter_t *v = d->solar[i];
+			pthread_mutex_lock(&v->io.mutex);
+			int conn = v->io.connected;
+			time_t since = v->io.down_since;
+			pthread_mutex_unlock(&v->io.mutex);
+			json_array_append_new(a, json_pack("{s: s, s: s, s: b, s: o}", "name", v->name,
+					"host", v->io.host, "connected", conn,
+					"down_for", conn || !since ? json_null() : json_integer(mono - since)));
+		}
+		json_object_set_new(s, "solar_inverters", a);
+	}
 
 	if (c->plan_mode != PLAN_MODE_OFF) {
 		pthread_mutex_lock(&d->solar_mutex);
