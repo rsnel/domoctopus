@@ -128,6 +128,7 @@ a.ext { color: var(--accent); }
 .net .m-c { fill: var(--bad); opacity: .8; }
 .net .m-X { fill: var(--bad); }
 /* the last hour per minute (solar inverters), the colors of the network chart */
+.reach td { white-space: nowrap; }
 .nwstrip { display: inline-flex; gap: 1px; vertical-align: middle; }
 .nwstrip i { display: inline-block; width: 3px; height: 12px; background: var(--line); opacity: .5; }
 .nwstrip .nw-o { background: var(--on-bg); outline: 1px solid var(--on); outline-offset: -1px; opacity: .6; }
@@ -844,7 +845,7 @@ function renderSolarReach() {
 		return '<tr><td><b>' + esc(v.name) + '</b></td><td>' + mb + '</td><td>' + nw + '</td><td class="num">' + rtt +
 			'</td><td class="num">' + lost + '</td><td>' + strip + '</td></tr>';
 	}).join("");
-	return '<div class="card"><h3>Solar inverters: reachable?</h3>' +
+	return '<div class="card reach" style="grid-column: 1 / -1"><h3>Solar inverters: reachable?</h3>' +
 		'<table><tr><th>Inverter</th><th>Modbus</th><th>Netwatch</th><th class="num">Last</th>' +
 		'<th class="num">Lost (24 h)</th><th>Last hour</th></tr>' + rows + '</table>' +
 		'<p class="muted" style="font-size:12px">an SB sleeps at night: no modbus connection then is normal; ' +
@@ -873,7 +874,6 @@ function renderSolar() {
 			'</table>';
 	}
 	html += '</div>';
-	html += renderSolarReach();
 	const bc = S.battery_control;
 	if (bc) {
 		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn", "Automatic": "on" };
@@ -1174,6 +1174,8 @@ function renderSolar() {
 		}
 		html += '</div>';
 	}
+	// (full width, so at the end: it doesn't leave holes in the grid)
+	html += renderSolarReach();
 	$("solar_g").morph = html;
 	nedChart(S.ned && S.ned.hours);
 }
