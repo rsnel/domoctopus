@@ -4324,6 +4324,7 @@ fail:
 
 #define EMETER_GROUP	"239.12.255.254"
 #define EMETER_PORT	9522
+#define EMETER_REJOIN_S 60	/* s, join the group again (snooping switches without a querier) */
 
 static int store_number32(obis_info_t *i, void *arg) {
         obis_data_t *n = (void*)&data.e + i->offset;
@@ -9702,6 +9703,7 @@ start:
 			continue;
 		}
 
+		time_t joined = monotonic_s();
 		while (keep_running) {
 	                char output[2048];
 			bufout_t b = {
@@ -9709,6 +9711,20 @@ start:
                         	.length = 0,
                         	.size = sizeof(output)
                 	};
+
+			// join again every EMETER_REJOIN_S: the IGMP report renews
+			// our membership in the snooping switches on the way; without
+			// a querier in the network they forget it after 260 s and the
+			// datagrams stop until the socket is created again
+			if (monotonic_s() - joined >= EMETER_REJOIN_S) {
+				joined = monotonic_s();
+				if (setsockopt(fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, (char*) &mreq, sizeof(mreq)) < 0 ||
+						setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char*) &mreq, sizeof(mreq)) < 0) {
+					WARNING("joining the multicast group again: %s", strerror(errno));
+					break;
+				}
+				SUBVERBOSE(LOG_INVERTERS, "joined %s again (IGMP report)", EMETER_GROUP);
+			}
 
 	                unsigned int addrlen = sizeof(addr);
 			unsigned char buf[MAX_SIZE];
