@@ -8919,6 +8919,7 @@ void *mangrid_thread(void *priv) {
 #define MODBUS_KEEPALIVE_S	60	/* read the serial number when idle */
 #define MODBUS_SMA_SERIAL	30057
 #define MODBUS_MAX_TRIES	2	/* a write fails twice: give up */
+#define MODBUS_BACKOFF_MAX	8	/* s between connection attempts, at most */
 
 /* returns 0 on success, 1 if the inverter rejected the value (no use
  * trying again), -1 on a connection problem */
@@ -9096,7 +9097,10 @@ static int modbus_io_loop(inverter_t *i) {
 void *modbus_io_thread(void *priv) {
 	inverter_t *i = priv;
 	modbus_io_t *io = &i->io;
-	int backoff = 1; // exponential backoff in seconds
+	// exponential backoff in seconds, at most MODBUS_BACKOFF_MAX: the
+	// inverters are on the LAN, after a network hiccup they should be
+	// back quickly (a try every 64 s kept them away for a minute)
+	int backoff = 1;
 	char status_topic[64], unique_id[64];
 	uint32_t serial;
 
@@ -9121,7 +9125,7 @@ void *modbus_io_thread(void *priv) {
 
 	while (keep_running) {
 		if (interruptible_sleep(1000*backoff)) break;
-		if (backoff < 64) backoff <<= 1;
+		if (backoff < MODBUS_BACKOFF_MAX) backoff <<= 1;
 start:
 		if (!(io->mb = modbus_new_tcp_pi(io->host, MODBUS_TCP_PORT))) {
 			WARNING("modbus_new_tcp_pi(%s): %s, retry in %d seconds",
