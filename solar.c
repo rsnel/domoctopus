@@ -134,7 +134,14 @@ void solar_control(solar_control_t *c, const solar_input_t *in,
 		solar_inverter_t *inv, int n, char *reason, size_t size) {
 	solar_regime_t r = in->regime;
 
-	if (!in->meter_valid) {
+	if (in->off_grid) {
+		// the Sunny Island regulates the solar inverters by the frequency
+		all(inv, n, 1);
+		snprintf(reason, size, "%s: grid status %s, not limited (off grid the Sunny Island "
+				"regulates the solar inverters by the frequency)", solar_regime_name(r),
+				in->grid_status ? in->grid_status : "not known yet");
+		r = SOLAR_UNKNOWN;	/* start afresh when the grid is back */
+	} else if (!in->meter_valid) {
 		// fail safe: what the inverters do without control
 		all(inv, n, 1);
 		snprintf(reason, size, "%s: no fresh grid data, not limited", solar_regime_name(r));

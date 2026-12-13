@@ -817,10 +817,10 @@ function renderMangrid() {
 function gridPill(long) {
 	const g = S && S.grid;
 	if (!g) return "";
-	if (!g.known) return pill(long ? "grid status unknown: battery not controlled" : "grid status unknown", "warn");
+	if (!g.known) return pill(long ? "grid status unknown: battery not controlled, solar not limited" : "grid status unknown", "warn");
 	if (g.ok) return pill(long ? "grid connected" : "grid connected", "on");
 	return pill((long ? "GRID: " : "grid: ") + g.status + (long ? " since " + duration(g.since) +
-		", battery not controlled" : ""), "bad");
+		", battery not controlled, solar not limited" : ""), "bad");
 }
 
 // the solar inverters without a modbus connection (status.json
@@ -839,7 +839,8 @@ function renderSolar() {
 	const sc = S.solar_control || { mode: "off" };
 	const regimeCls = { free: "on", "no export": "warn", off: "bad", unknown: "" };
 	let html = '<div class="card"><h3>Solar control ' + pill(sc.mode, sc.mode === "on" ? "on" : sc.mode === "dry_run" ? "warn" : "") +
-		(sc.regime ? " " + pill(sc.regime, regimeCls[sc.regime] || "") : "") + solarReachPill() + '</h3>';
+		(sc.regime ? " " + pill(sc.regime, regimeCls[sc.regime] || "") : "") +
+		(sc.off_grid ? " " + pill("off grid: not limited", "bad") : "") + solarReachPill() + '</h3>';
 	if (sc.mode === "off" || !sc.regime) html += '<p class="muted">' + (sc.mode === "off" ?
 		'no "solar_control" (or mode off) in the configuration' : 'no decision yet (waiting for the energy meter)') + '</p>';
 	else {

@@ -33,7 +33,10 @@
  *   more than its fuse allows: there the inverter(s) of that phase make
  *   up the difference (peak shaving)
  * - UNKNOWN: no price (or buy < 0 with sell >= 0, which can't happen with
- *   fees and taxes): never limited, like FREE */
+ *   fees and taxes): never limited, like FREE
+ * Off grid (off_grid: the grid status of the battery inverter is not
+ * GriConn) nothing is limited whatever the regime: the Sunny Island
+ * regulates the solar inverters itself, by the frequency. */
 typedef enum { SOLAR_UNKNOWN, SOLAR_FREE, SOLAR_NO_EXPORT, SOLAR_OFF } solar_regime_t;
 
 solar_regime_t solar_regime(int valid, long long buy, long long sell);
@@ -52,6 +55,8 @@ typedef struct solar_inverter_s {
 typedef struct solar_input_s {
 	solar_regime_t regime;
 	int meter_valid;	/* 0: fresh grid data missing, everything 100 % */
+	int off_grid;		/* 1: not on the grid (or not known yet), everything 100 % */
+	const char *grid_status;	/* for the reason (NULL: not known yet) */
 	double grid[3];		/* W per phase, + import */
 	double current[3];	/* A per phase (magnitude, the meter's) */
 	double voltage[3];	/* V per phase */

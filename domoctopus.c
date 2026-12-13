@@ -2107,9 +2107,9 @@ static void bc_grid_check(data_t *d, int fresh, uint32_t tag) {
 		d->bc_grid_tag = tag;
 		return;
 	}
-	if (!ok) WARNING("battery control: grid status %s (%u), the battery is not controlled until it is GriConn again",
-			bc_grid_name(tag), tag);
-	else if (d->bc_grid_known) VERBOSE("battery control: grid status GriConn again (was %s), controlling the battery again",
+	if (!ok) WARNING("grid status %s (%u): the battery is not controlled and the solar inverters "
+			"not limited until it is GriConn again", bc_grid_name(tag), tag);
+	else if (d->bc_grid_known) VERBOSE("grid status GriConn again (was %s): controlling again",
 			bc_grid_name(d->bc_grid_tag));
 	d->bc_grid_known = 1;
 	d->bc_grid_ok = ok;
@@ -2118,20 +2118,26 @@ static void bc_grid_check(data_t *d, int fresh, uint32_t tag) {
 	if (ok) bc_apply(d, was_known ? "grid back" : "grid status known", 0);
 }
 
+/* from the mangrid thread, before solar control and the battery: the
+ * grid status of the battery inverter (also without battery_control) */
+static void grid_update(data_t *d) {
+	inverter_t *b = d->battery;
+	uint32_t tag;
+	int fresh;
+
+	/* (before bc_mutex: the inverter's mutex is never taken inside it) */
+	pthread_mutex_lock(&b->mutex);
+	fresh = b->data_when && monotonic_d() - b->data_when < BC_GRID_FRESH;
+	tag = b->grid_status;
+	pthread_mutex_unlock(&b->mutex);
+	pthread_mutex_lock(&d->bc_mutex);
+	bc_grid_check(d, fresh, tag);
+	pthread_mutex_unlock(&d->bc_mutex);
+}
+
 /* from the mangrid thread: write again before the cluster times out */
 static void bc_keepalive(data_t *d) {
-	inverter_t *b = d->battery;
-	uint32_t tag = 0;
-	int fresh = 0;
-
-	if (b) {	/* (before bc_mutex: the inverter's mutex is never taken inside it) */
-		pthread_mutex_lock(&b->mutex);
-		fresh = b->data_when && monotonic_d() - b->data_when < BC_GRID_FRESH;
-		tag = b->grid_status;
-		pthread_mutex_unlock(&b->mutex);
-	}
 	pthread_mutex_lock(&d->bc_mutex);
-	if (b) bc_grid_check(d, fresh, tag);
 	bc_ext_update(d);
 	if (d->bc_mode_valid && d->bc_mode != BC_UNCONTROLLED &&
 			monotonic_s() - d->bc_written >= d->cfg.battery_keepalive)
@@ -4968,6 +4974,16 @@ static void solar_manage(data_t *d) {
 	have_price = !solar_price(d, t, &buy, &sell);
 	in.regime = solar_regime(have_price, buy, sell);
 
+	// off grid the Sunny Island regulates the solar inverters itself
+	char grid_status[24] = "";
+	if (d->battery) {
+		pthread_mutex_lock(&d->bc_mutex);
+		in.off_grid = !d->bc_grid_ok;
+		if (d->bc_grid_known) snprintf(grid_status, sizeof(grid_status), "%s", bc_grid_name(d->bc_grid_tag));
+		pthread_mutex_unlock(&d->bc_mutex);
+		in.grid_status = *grid_status ? grid_status : NULL;
+	}
+
 	pthread_mutex_lock(&d->e.mutex);
 	in.meter_valid = grid_read(d, now_d, in.grid, in.current, in.voltage) != GRID_NONE;
 	for (int k = 0; k < 3; k++) {
@@ -5016,6 +5032,7 @@ static void solar_manage(data_t *d) {
 			round(10*in.allowed[2])/10,
 			"meter_valid", in.meter_valid,
 			"inverters", limits);
+	json_object_set_new(j, "off_grid", in.off_grid ? json_true() : json_false());
 	char *text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(j);
 	if (!text) return;
@@ -8463,6 +8480,7 @@ void mangrid_manage(data_t *d, int reason) {
 	d->mg_when = monotonic_s();
 	pthread_mutex_unlock(&d->solar_mutex);
 
+	if (d->battery) grid_update(d);
 	if (d->cfg.solar_mode != SOLAR_MODE_OFF && (reason & MANGRID_EMETER)) solar_manage(d);
 	// on new grid data (about every second), and on the interval when
 	// there is none (then the plan says IDLE)

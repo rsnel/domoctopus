@@ -829,8 +829,11 @@ outage, the cluster off grid, GriConnNoBck, or no reading yet after a
 start) and domoctopus writes nothing, in any mode: the cluster runs on
 its own, and after its timeout uses its fallback. A reading counts for
 60 s; a stale one keeps the last state. Back on GriConn everything is
-written again (40805 too). The status page shows the grid status in its
-header and at Battery control; it is logged as a warning.
+written again (40805 too). Solar control limits nothing either then (in
+any regime, 41255 := 100 %): off grid the Sunny Island regulates the
+solar inverters itself, by the frequency. The status page shows the
+grid status in its header, at Battery control and at Solar control; it
+is logged as a warning.
 
 The switch "Battery debug" in HA (domoctopus/battery_debug/command) logs
 every action with the local time in ms, to compare with a CAN capture
