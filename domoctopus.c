@@ -725,6 +725,13 @@ typedef struct data_s {
 	double bc_mismatch_since, bc_mismatch_when;	/* CAN differs from us */
 	char bc_mismatch_what[96], bc_mismatch_first[96];
 	double bc_ready_since;		/* cluster on the grid or saving energy */
+	/* the grid status of the battery inverter (6180_0846A700): only
+	 * GriConn (1461) is controlled, anything else (a grid outage, the
+	 * cluster off grid) leaves it to the cluster itself */
+	int bc_grid_known;		/* 0: no (fresh) reading yet */
+	int bc_grid_ok;			/* known and GriConn */
+	uint32_t bc_grid_tag;		/* the last reading */
+	time_t bc_grid_since;		/* monotonic, the last change of bc_grid_ok */
 
 	/* the last power summary of mangrid (W, + import / discharging /
 	 * producing), for the status page; also protected by solar_mutex */
@@ -1808,8 +1815,18 @@ static int bc_modes(const data_t *d) {
 
 /* what is written in the present mode: for Automatic the mode and the
  * setpoint of the plan; 0: nothing (yet); with bc_mutex */
+/* the name of a grid status tag, "1461" if unknown */
+static const char *bc_grid_name(uint32_t tag) {
+	static __thread char buf[16];
+	const char *n = sma_tag_name(tag);
+
+	if (n) return n;
+	snprintf(buf, sizeof(buf), "%u", tag);
+	return buf;
+}
+
 static int bc_effective(const data_t *d, int *mode, double *sp) {
-	if (!d->bc_mode_valid) return 0;
+	if (!d->bc_mode_valid || !d->bc_grid_ok) return 0;
 	if (d->bc_mode != BC_AUTO) {
 		*mode = d->bc_mode;
 		*sp = d->bc_mode == BC_IDLE ? 0 : d->bc_setpoint;
@@ -1838,6 +1855,7 @@ static int bc_effective(const data_t *d, int *mode, double *sp) {
 enum { BC_EXT_NONE, BC_EXT_MQTT, BC_EXT_MODBUS };
 static const char *bc_ext_name[] = { "no interference", "controlled through mqtt", "controlled through modbus" };
 #define BC_EXT_HOLD	300
+#define BC_GRID_FRESH	60	/* s, a reading of the grid status counts this long */
 #define BC_EXT_SETTLE	15
 #define BC_EXT_PERSIST	10
 #define BC_EXT_TOLERANCE 100	/* W, 0x070 has 2 W steps, 1234 -> 1236 */
@@ -1894,6 +1912,11 @@ static void bc_apply(data_t *d, const char *why, int keepalive) {
 
 	if (!d->battery || !d->bc_mode_valid) return;
 	bc_timestamp(ts, sizeof(ts));
+	if (!d->bc_grid_ok) {
+		SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s, but the grid status is %s, nothing written", ts, why,
+				bc_mode_name[d->bc_mode], d->bc_grid_known ? bc_grid_name(d->bc_grid_tag) : "unknown");
+		return;
+	}
 	if (!bc_effective(d, &mode, &setpoint)) {
 		SUBVERBOSE(LOG_BATTERY, "%s %s: mode %s, but no %s yet, nothing written", ts, why,
 				bc_mode_name[d->bc_mode], d->bc_mode == BC_AUTO ? "(fresh) plan" : "setpoint");
@@ -2071,9 +2094,44 @@ static void bc_ext_can(data_t *d, inverter_t *inv) {
 	pthread_mutex_unlock(&d->bc_mutex);
 }
 
+/* the grid status of the battery inverter, from its last (fresh) data:
+ * only GriConn is controlled; a stale reading keeps the last state (a
+ * hiccup of the polling doesn't stop the control); with bc_mutex.
+ * Back on the grid everything is written again. */
+static void bc_grid_check(data_t *d, int fresh, uint32_t tag) {
+	int ok, was_known = d->bc_grid_known;
+
+	if (!fresh) return;
+	ok = tag == SMA_GriConn;
+	if (d->bc_grid_known && ok == d->bc_grid_ok) {
+		d->bc_grid_tag = tag;
+		return;
+	}
+	if (!ok) WARNING("battery control: grid status %s (%u), the battery is not controlled until it is GriConn again",
+			bc_grid_name(tag), tag);
+	else if (d->bc_grid_known) VERBOSE("battery control: grid status GriConn again (was %s), controlling the battery again",
+			bc_grid_name(d->bc_grid_tag));
+	d->bc_grid_known = 1;
+	d->bc_grid_ok = ok;
+	d->bc_grid_tag = tag;
+	d->bc_grid_since = monotonic_s();
+	if (ok) bc_apply(d, was_known ? "grid back" : "grid status known", 0);
+}
+
 /* from the mangrid thread: write again before the cluster times out */
 static void bc_keepalive(data_t *d) {
+	inverter_t *b = d->battery;
+	uint32_t tag = 0;
+	int fresh = 0;
+
+	if (b) {	/* (before bc_mutex: the inverter's mutex is never taken inside it) */
+		pthread_mutex_lock(&b->mutex);
+		fresh = b->data_when && monotonic_d() - b->data_when < BC_GRID_FRESH;
+		tag = b->grid_status;
+		pthread_mutex_unlock(&b->mutex);
+	}
 	pthread_mutex_lock(&d->bc_mutex);
+	if (b) bc_grid_check(d, fresh, tag);
 	bc_ext_update(d);
 	if (d->bc_mode_valid && d->bc_mode != BC_UNCONTROLLED &&
 			monotonic_s() - d->bc_written >= d->cfg.battery_keepalive)
@@ -11724,6 +11782,11 @@ static json_t *status_json(data_t *d) {
 		json_object_set_new(json_object_get(s, "battery_control"), "interference",
 				json_pack("{s: s, s: s}", "state", bc_ext_name[d->bc_ext],
 					"detail", d->bc_ext_detail));
+		json_object_set_new(s, "grid", json_pack("{s: b, s: b, s: o, s: o, s: o}",
+				"known", d->bc_grid_known, "ok", d->bc_grid_ok,
+				"status", d->bc_grid_known ? json_string(bc_grid_name(d->bc_grid_tag)) : json_null(),
+				"code", d->bc_grid_known ? json_integer(d->bc_grid_tag) : json_null(),
+				"since", d->bc_grid_known ? json_integer(monotonic_s() - d->bc_grid_since) : json_null()));
 		pthread_mutex_unlock(&d->bc_mutex);
 	}
 

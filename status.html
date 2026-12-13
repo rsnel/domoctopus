@@ -182,6 +182,7 @@ a.ext { color: var(--accent); }
 <header>
 	<h1>domoctopus</h1>
 	<span class="meta" id="meta">loading…</span>
+	<span id="grid"></span>
 	<nav>
 		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
@@ -811,6 +812,17 @@ function renderMangrid() {
 		'which it trips, allowed is the current that keeps it below 80 % of that, trips in: at the present current</p>';
 }
 
+// the grid status of the battery inverter (status.json grid): only GriConn
+// is controlled; long: for the header
+function gridPill(long) {
+	const g = S && S.grid;
+	if (!g) return "";
+	if (!g.known) return pill(long ? "grid status unknown: battery not controlled" : "grid status unknown", "warn");
+	if (g.ok) return pill(long ? "grid connected" : "grid connected", "on");
+	return pill((long ? "GRID: " : "grid: ") + g.status + (long ? " since " + duration(g.since) +
+		", battery not controlled" : ""), "bad");
+}
+
 // the solar inverters without a modbus connection (status.json
 // solar_inverters), a pill; the details are in the network section
 function solarReachPill() {
@@ -845,14 +857,19 @@ function renderSolar() {
 	}
 	html += '</div>';
 	const bc = S.battery_control;
+	const gr = S.grid;
 	if (bc) {
 		const modeCls = { "Setpoint": "on", "Zero Export": "on", "Idle": "warn", "Automatic": "on" };
 		const ext = bc.interference || { state: "no interference", detail: "" };
 		html += '<div class="card"><h3>Battery control ' + pill(bc.mode, modeCls[bc.mode] || "") + " " +
-			pill(ext.state, ext.state === "no interference" ? "on" : "bad") + '</h3>' +
+			pill(ext.state, ext.state === "no interference" ? "on" : "bad") + " " + gridPill(false) + '</h3>' +
+			(gr && !gr.ok ? '<p style="font-size:13px"><b>' + (gr.known ? "The grid status is " + esc(gr.status) +
+				" (" + gr.code + ") since " + duration(gr.since) : "The grid status is not known yet") +
+				': domoctopus writes nothing to the battery inverter, the cluster runs on its own' +
+				' (after its timeout it uses its fallback).</b></p>' : "") +
 			(ext.detail ? '<p class="muted" style="font-size:12px">' + esc(ext.detail) + '</p>' : "") +
 			kv([["inverter", bc.inverter]].concat(bc.mode === "Automatic" ?
-				[["the plan writes", bc.effective === "nothing" ? H(pill("no fresh plan, nothing", "bad")) :
+				[["the plan writes", bc.effective === "nothing" ? H(pill(gr && !gr.ok ? "nothing (grid)" : "no fresh plan, nothing", "bad")) :
 					H(esc(bc.effective) + (bc.effective_setpoint === null ? "" :
 						", " + batFlow(bc.effective_setpoint) + " AC"))]] :
 				[["AC setpoint", bc.setpoint === null ? "–" : H(batFlow(bc.setpoint) + " AC")]]).concat([
@@ -1302,6 +1319,7 @@ async function refresh() {
 		lastPlan = plan;
 		$("meta").textContent = "updated " + hhmmss(S.time) +
 			" · running " + duration(S.uptime);
+		$("grid").morph = gridPill(true);
 		$("err").style.display = "none";
 	} catch (e) {
 		$("err").textContent = "no connection with domoctopus: " + e.message;

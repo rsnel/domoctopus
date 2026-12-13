@@ -823,6 +823,15 @@ again every keepalive (60) s; 40805 only when the mode changes. Mode
 and setpoint are retained on domoctopus/battery/{mode,setpoint}/state
 and taken back after a restart.
 
+Only on the grid: the battery is controlled only while the grid status
+of the si60 (6180_0846A700) is GriConn (1461). Anything else (a grid
+outage, the cluster off grid, GriConnNoBck, or no reading yet after a
+start) and domoctopus writes nothing, in any mode: the cluster runs on
+its own, and after its timeout uses its fallback. A reading counts for
+60 s; a stale one keeps the last state. Back on GriConn everything is
+written again (40805 too). The status page shows the grid status in its
+header and at Battery control; it is logged as a warning.
+
 The switch "Battery debug" in HA (domoctopus/battery_debug/command) logs
 every action with the local time in ms, to compare with a CAN capture
 and with the internal log of the Sunny Island:
