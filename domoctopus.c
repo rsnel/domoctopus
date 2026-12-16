@@ -663,7 +663,8 @@ typedef struct data_s {
 	/* the price fetch (pricefetch.h), for the status page, under pf_mutex */
 	pthread_mutex_t pf_mutex;
 	struct {
-		time_t tried, ok;	/* unix, the last attempt, the last without problem */
+		time_t tried, ok;	/* unix, the last download, the last round without problem */
+		time_t next;		/* unix, the next round */
 		time_t stored;		/* unix, the last time something was stored */
 		time_t until;		/* unix, the end of the chain: prices known until */
 		int problem;		/* the last attempt had one */
@@ -12419,14 +12420,28 @@ static char *pf_get(const config_t *c, time_t day, char *err, size_t errsize) {
 	return b.p;
 }
 
+/* price_fetch.after o'clock on the day that starts at day */
+static time_t pf_after(const config_t *c, time_t day) {
+	struct tm tm;
+
+	localtime_r(&day, &tm);
+	tm.tm_hour = c->pricefetch_after;
+	tm.tm_min = tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+	return mktime(&tm);
+}
+
 /* one round: from the day the chain ends in up to today, and tomorrow
- * from price_fetch.after; a day that isn't complete (yet) stops it */
+ * from price_fetch.after; a day that isn't complete (yet) stops it; the
+ * next round: up to date (the prices until the end of tomorrow): at
+ * 'after' o'clock the day before the first day without prices, not there
+ * yet: after interval s, a problem: after 5 minutes */
 static void pf_round(data_t *d) {
 	const config_t *c = &d->cfg;
 	pf_db_t db = { pf_db_end, pf_db_price, pf_db_add, d };
 	time_t now = time(NULL), day, last, start;
 	long long id;
-	int known, r, problem = 0, total = 0;
+	int known, r, problem = 0, total = 0, downloaded = 0, waiting = 0;
 	char result[256] = "", err[200] = "", stored_day[16] = "";
 	struct tm tm;
 
@@ -12438,13 +12453,14 @@ static void pf_round(data_t *d) {
 		start = 0;
 	} else {
 		day = r ? pf_midnight(now, 0) : pf_midnight(start, 0);
-		if (day > last) snprintf(result, sizeof(result), "nothing to fetch");
+		if (day > last) snprintf(result, sizeof(result), "up to date, nothing to fetch");
 		for (int k = 0; day <= last && k < 62; k++, day = pf_midnight(day, 1)) {
 			char *text, date[16];
 			pf_day_t pd;
 			int added;
 
 			pf_date(day, date, sizeof(date));
+			downloaded = 1;
 			if (!(text = pf_get(c, day, err, sizeof(err)))) {
 				snprintf(result, sizeof(result), "fetching %s failed: %s", date, err);
 				problem = 1;
@@ -12454,6 +12470,7 @@ static void pf_round(data_t *d) {
 			free(text);
 			if (r == 1 && day == last && last > pf_midnight(now, 0)) {
 				snprintf(result, sizeof(result), "the prices of %s are not there yet (%s)", date, err);
+				waiting = 1;
 				break;
 			}
 			if (r) {
@@ -12482,8 +12499,14 @@ static void pf_round(data_t *d) {
 	if (problem && (!d->pf.problem || strcmp(d->pf.result, result)))
 		WARNING("price fetch: %s", result);
 	else if (!problem && d->pf.problem) VERBOSE("price fetch: fine again (%s)", result);
-	d->pf.tried = now;
+	if (downloaded) d->pf.tried = now;
 	if (!problem) d->pf.ok = now;
+	if (problem) d->pf.next = now + (c->pricefetch_interval < 300 ? c->pricefetch_interval : 300);
+	else if (waiting || !start) d->pf.next = now + c->pricefetch_interval;
+	else {
+		d->pf.next = pf_after(c, pf_midnight(pf_midnight(start, 0), -1));
+		if (d->pf.next <= now) d->pf.next = now + c->pricefetch_interval;
+	}
 	if (total) {
 		d->pf.stored = now;
 		snprintf(d->pf.day, sizeof(d->pf.day), "%s", stored_day);
@@ -12494,17 +12517,21 @@ static void pf_round(data_t *d) {
 	pthread_mutex_unlock(&d->pf_mutex);
 }
 
-/* every price_fetch.interval s a round; a problem: again after 5 minutes */
+/* a round at the time pf_round chose (pf.next) */
 void *pricefetch_thread(void *priv) {
 	data_t *d = priv;
 
 	if (interruptible_sleep(20000)) return NULL;	/* the database first */
 	while (keep_running) {
-		pf_round(d);
 		pthread_mutex_lock(&d->pf_mutex);
-		int wait = d->pf.problem && d->cfg.pricefetch_interval > 300 ? 300 : d->cfg.pricefetch_interval;
+		time_t wait = d->pf.next - time(NULL);
 		pthread_mutex_unlock(&d->pf_mutex);
-		if (interruptible_sleep(1000*wait)) break;
+		if (wait <= 0) {
+			pf_round(d);
+			continue;
+		}
+		// (at most an hour at a time: a clock that jumps is noticed)
+		if (interruptible_sleep(1000*(wait < 3600 ? wait : 3600))) break;
 	}
 	return NULL;
 }
@@ -12514,8 +12541,9 @@ static json_t *pricefetch_json(data_t *d) {
 	json_t *j;
 
 	pthread_mutex_lock(&d->pf_mutex);
-	j = json_pack("{s: s, s: s, s: o, s: o, s: o, s: o, s: b, s: s, s: s, s: i}",
+	j = json_pack("{s: s, s: s, s: o, s: o, s: o, s: o, s: o, s: b, s: s, s: s, s: i}",
 			"source", "easyEnergy", "url", d->cfg.pricefetch_url,
+			"next", d->pf.next ? json_integer(d->pf.next) : json_null(),
 			"tried", d->pf.tried ? json_integer(d->pf.tried) : json_null(),
 			"ok", d->pf.ok ? json_integer(d->pf.ok) : json_null(),
 			"stored", d->pf.stored ? json_integer(d->pf.stored) : json_null(),

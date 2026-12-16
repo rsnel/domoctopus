@@ -1537,8 +1537,8 @@ function renderPriceFetch() {
 	box.morph = '<h3>Fetching prices (' + esc(f.source) + ') ' + st + '</h3>' +
 		kv([["known until", f.until === null ? "–" : H(esc(when(f.until)) +
 				' <span class="muted">(' + (left > 0 ? "in " + duration(left) : "passed") + ')</span>')],
-			["last attempt", f.tried === null ? "–" : H(esc(when(f.tried)) +
-				' <span class="muted">(again every ' + duration(f.interval) + ')</span>')],
+			["next attempt", f.next === null ? "–" : f.next <= S.time ? "now" : when(f.next)],
+			["last download", f.tried === null ? "–" : when(f.tried)],
 			["result", f.result || "–"],
 			["last stored", f.stored === null ? "–" : when(f.stored) + (f.day ? " (" + f.day + ")" : "")]]);
 }
