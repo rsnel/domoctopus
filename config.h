@@ -465,6 +465,11 @@ typedef struct config_s {
 	int netwatch_slow_n;
 	const char *netwatch_modbus[16];	/* inverters reached by modbus, not ICMP */
 	int netwatch_modbus_n;
+	/* pricefetch.h: the electricity prices from easyEnergy into epex */
+	int pricefetch;			/* on (default off) */
+	const char *pricefetch_url;	/* without the query */
+	int pricefetch_interval;	/* s between the attempts */
+	int pricefetch_after;		/* hour (local) from which tomorrow is tried */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

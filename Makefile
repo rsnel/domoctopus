@@ -73,7 +73,7 @@ test_netwatch: test_netwatch.c netwatch.c netwatch.h
 	$(CC) $(CFLAGS) -o $@ test_netwatch.c netwatch.c -lm
 
 test_pricefetch: test_pricefetch.c pricefetch.c pricefetch.h
-	$(CC) $(CFLAGS) -o $@ test_pricefetch.c pricefetch.c -ljansson -lm
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_pricefetch.c pricefetch.c -ljansson -lm
 
 test_schema: test_schema.c schema.c schema.h schema_sql.c
 	$(CC) $(CFLAGS) -o $@ test_schema.c schema.c schema_sql.c

@@ -195,6 +195,7 @@ a.ext { color: var(--accent); }
 	<div class="tiles" id="tiles"></div>
 	<h2 id="prices">Electricity price</h2>
 	<div class="card" id="prices_c"><p class="muted">loading…</p></div>
+	<div class="card" id="pfetch_c" style="display:none"></div>
 	<h2 id="energy">Energy and money</h2>
 	<div class="card tablecard" id="energy_c"><p class="muted">loading…</p></div>
 	<h2 id="heatprice">Price of heat</h2>
@@ -1313,6 +1314,7 @@ async function refresh() {
 		const open = openDetails();
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
 		renderBoiler(); renderSensors(); renderAircos(); renderMangrid(); renderCluster(); renderSolar();
+		renderPriceFetch();
 		restoreDetails(open);
 		// the price charts show the plan: again when it changed
 		const plan = JSON.stringify(S.day_planner && [S.day_planner.runs, S.day_planner.mode]);
@@ -1519,6 +1521,26 @@ function stepChart(o) {
 function segments(rows, k, len, scale) {
 	return rows.map((r, i) => ({ start: r[0], end: i + 1 < rows.length ? rows[i+1][0] : r[0] + len,
 		v: r[k] === null ? null : r[k]*scale }));
+}
+
+// fetching the prices (status.json price_fetch): until when they are
+// known, the last attempt and what it did
+function renderPriceFetch() {
+	const box = $("pfetch_c"), f = S.price_fetch;
+	if (!f) { box.style.display = "none"; return; }
+	box.style.display = "";
+	const when = t => t === null ? "–" : new Date(t*1000).toLocaleString("en-GB",
+		{ weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+	const left = f.until === null ? null : f.until - S.time;
+	const st = f.tried === null ? pill("not tried yet", "") : f.problem ? pill("problem", "bad") :
+		left !== null && left < 8*3600 ? pill("few prices left", "warn") : pill("ok", "on");
+	box.morph = '<h3>Fetching prices (' + esc(f.source) + ') ' + st + '</h3>' +
+		kv([["known until", f.until === null ? "–" : H(esc(when(f.until)) +
+				' <span class="muted">(' + (left > 0 ? "in " + duration(left) : "passed") + ')</span>')],
+			["last attempt", f.tried === null ? "–" : H(esc(when(f.tried)) +
+				' <span class="muted">(again every ' + duration(f.interval) + ')</span>')],
+			["result", f.result || "–"],
+			["last stored", f.stored === null ? "–" : when(f.stored) + (f.day ? " (" + f.day + ")" : "")]]);
 }
 
 function renderPrices() {

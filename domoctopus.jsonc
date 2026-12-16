@@ -159,6 +159,14 @@
 		"modbus": [ "si60", "sb15left", "sb15right" ],
 		"targets": { "router": "router.example.org", "switch": "switch.example.org" } },
 
+	// the electricity prices from easyEnergy (pricefetch.c), instead of a
+	// cron job: every interval s it looks where the chain of the table
+	// epex ends and fetches every day from there up to today, and from
+	// after o'clock tomorrow (published around 13:00); a day that isn't
+	// complete is tried again later; stored as readeasy_stdin.php did
+	// (the price without VAT); default off
+	"price_fetch": { "enabled": true, "interval": 900, "after": 13 },
+
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
 	// the same tables batstate and batconsts, so the PHP can take over
 	// again at any moment): every interval s the new rows of batstats

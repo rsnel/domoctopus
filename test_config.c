@@ -183,6 +183,8 @@ static void test_good(const char *path) {
 	// status page
 	CHECK(c.http_port == 8088 && !c.http_listen, "http: port %d", c.http_port);
 	CHECK(c.no_boards == 2 && !strcmp(c.boards[1].out_topic, "/dingtian/relay5678/out/#"), "boards");
+	CHECK(c.pricefetch == 1 && c.pricefetch_interval == 900 && c.pricefetch_after == 13 &&
+			!strcmp(c.pricefetch_url, "https://price-graph.mijn.easyenergy.com/api/prices"), "price_fetch");
 	CHECK(!c.boards[0].host && c.boards[1].host && !strcmp(c.boards[1].host, "dingtian02.example.org") &&
 			c.boiler_host && !strcmp(c.boiler_host, "ems-esp.example.org"), "boards and boiler: host for netwatch");
 	CHECK(c.trafo.jump == 3 && c.trafo.jump_dt == 60 && c.trafo.slave_diff == 15 && c.trafo.back == 5 &&

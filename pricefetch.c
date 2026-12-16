@@ -56,7 +56,7 @@ int pf_parse(const char *text, time_t day, pf_day_t *out, char *err, size_t errs
 	out->day = day;
 	out->next = pf_midnight(day, 1);
 	out->n = (out->next - day)/PF_QUARTER;
-	if (out->n < 1 || out->n > PF_MAX) {
+	if (out->n < 1 || out->n > PF_QMAX) {
 		snprintf(err, errsize, "a day of %d quarters?", out->n);
 		return -1;
 	}

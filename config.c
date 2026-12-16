@@ -1333,7 +1333,7 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL;
+	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL, *pricefetch = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1386,7 +1386,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1400,7 +1400,21 @@ int config_load(config_t *c, const char *path) {
 				"fuses", &fuses, "solar_control", &solar,
 				"battery_control", &battery, "battery_plan", &plan,
 				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
-				"netwatch", &netwatch)) return -1;
+				"netwatch", &netwatch, "price_fetch", &pricefetch)) return -1;
+	c->pricefetch_url = "https://price-graph.mijn.easyenergy.com/api/prices";
+	c->pricefetch_interval = 900;
+	c->pricefetch_after = 13;
+	if (pricefetch) {
+		if (unpack(pricefetch, "price_fetch", "{s?: b, s?: s, s?: i, s?: i}", "enabled", &c->pricefetch,
+					"url", &c->pricefetch_url, "interval", &c->pricefetch_interval,
+					"after", &c->pricefetch_after)) return -1;
+		if (c->pricefetch_interval < 60 || c->pricefetch_interval > 86400)
+			return fail("price_fetch", "interval must be between 60 and 86400 s");
+		if (c->pricefetch_after < 0 || c->pricefetch_after > 23)
+			return fail("price_fetch", "after must be an hour, 0 to 23");
+		if (strncmp(c->pricefetch_url, "https://", 8) && strncmp(c->pricefetch_url, "http://", 7))
+			return fail("price_fetch", "url must start with https:// or http://");
+	}
 	if (netwatch) {
 		json_t *targets = NULL, *slow = NULL, *mb = NULL, *v;
 		size_t ix;

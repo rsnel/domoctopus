@@ -29,13 +29,13 @@
  * and adding a new end at the end of that quarter */
 
 #define PF_QUARTER	900
-#define PF_MAX		100	/* quarters in a day (25 hours) */
+#define PF_QMAX		100	/* quarters in a day (25 hours) */
 
 /* a day of prices, from local midnight (day) to the next (next) */
 typedef struct pf_day_s {
 	time_t day, next;
 	int n;				/* quarters, (next - day)/900 */
-	double price[PF_MAX];		/* EUR/kWh without VAT */
+	double price[PF_QMAX];		/* EUR/kWh without VAT */
 } pf_day_t;
 
 /* local midnight of the day of t, and of the day after (DST: 23 or 25 h) */

@@ -55,6 +55,7 @@
 #include "trafo.h"
 #include "schema.h"
 #include "netwatch.h"
+#include "pricefetch.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -659,6 +660,16 @@ typedef struct data_s {
 	nw_t nw;			/* netwatch.h, under nw_mutex */
 	pthread_mutex_t nw_mutex;
 	int nw_on;
+	/* the price fetch (pricefetch.h), for the status page, under pf_mutex */
+	pthread_mutex_t pf_mutex;
+	struct {
+		time_t tried, ok;	/* unix, the last attempt, the last without problem */
+		time_t stored;		/* unix, the last time something was stored */
+		time_t until;		/* unix, the end of the chain: prices known until */
+		int problem;		/* the last attempt had one */
+		char result[256];	/* what it did or what went wrong */
+		char day[16];		/* the last day stored */
+	} pf;
 	/* the last complete P1 telegram, the fallback for the grid and the
 	 * fuses when the energy meter is gone (under e.mutex) */
 	struct {
@@ -8197,6 +8208,7 @@ static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 
 static json_t *age_json(time_t now, time_t when);
 static json_t *netwatch_json(data_t *d);
+static json_t *pricefetch_json(data_t *d);
 
 static json_t *plan_limit_json(double w) {
 	return isfinite(w) ? json_real(round(w)) : json_null();
@@ -11718,6 +11730,7 @@ static json_t *status_json(data_t *d) {
 					"down_for", conn || !since ? json_null() : json_integer(mono - since)));
 		}
 		json_object_set_new(s, "solar_inverters", a);
+		if (c->pricefetch) json_object_set_new(s, "price_fetch", pricefetch_json(d));
 	}
 
 	if (c->plan_mode != PLAN_MODE_OFF) {
@@ -12289,6 +12302,228 @@ static void usage(const char *argv0) {
 			"      boiler, mqtt, inverters, mangrid, database, p1, arduino),\n"
 			"      without it each has a switch \"<name> debug\" in HA\n"
 			"  -h  show this help\n", argv0);
+}
+
+/* the price fetch (pricefetch.h): the database side of pf_store, through
+ * the mysql thread; the row with no successor is the end of the chain */
+typedef struct pf_end_row_s {
+	long long id, start, known;
+	int n;
+} pf_end_row_t;
+
+static void pf_end_row(void *priv) {
+	((pf_end_row_t*)priv)->n++;
+}
+
+static int pf_db_end(void *priv, long long *id, time_t *start, int *known) {
+	pf_end_row_t r = { 0 };
+	MYSQL_BIND res[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.id },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.known },
+	};
+
+	if (do_mysql_query_rows(priv, res, "SELECT e.epex_id, e.epex_start, e.epex_price IS NOT NULL "
+				"FROM epex e LEFT JOIN epex n ON n.prev_epex_id = e.epex_id "
+				"WHERE n.epex_id IS NULL ORDER BY e.epex_start DESC LIMIT 1",
+				NULL, pf_end_row, &r)) return -1;
+	if (!r.n) return 1;
+	*id = r.id;
+	*start = r.start;
+	*known = r.known;
+	return 0;
+}
+
+static int pf_db_price(void *priv, long long id, const char *price) {
+	unsigned long len = strlen(price);
+	MYSQL_BIND par[2] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char*)price, .buffer_length = len, .length = &len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &id },
+	};
+
+	return do_mysql_query(priv, NULL, "UPDATE epex SET epex_price = ? WHERE epex_id = ?", par) < 0 ? -1 : 0;
+}
+
+static int pf_db_add(void *priv, long long prev, time_t start, long long *id) {
+	long long st = start;
+	my_bool prev_null = !prev;
+	MYSQL_BIND par[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &prev, .is_null = &prev_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &st },
+	};
+	// (without a result: the id of the new row, the statement's own
+	// insert id, so the shared connection is no problem)
+	int r = do_mysql_query(priv, NULL, "INSERT INTO epex (prev_epex_id, epex_start) VALUES (?, ?)", par);
+
+	if (r <= 0) return -1;
+	*id = r;
+	return 0;
+}
+
+typedef struct pf_buf_s {
+	char *p;
+	size_t len, size;
+} pf_buf_t;
+
+static size_t pf_write(char *data, size_t size, size_t n, void *priv) {
+	pf_buf_t *b = priv;
+	size_t len = size*n;
+
+	if (b->len + len + 1 > b->size) {
+		if (b->len + len + 1 > (1 << 20)) return 0;	/* a day is ~20 kB */
+		size_t ns = (b->len + len + 1)*2;
+		char *np = realloc(b->p, ns);
+		if (!np) return 0;
+		b->p = np;
+		b->size = ns;
+	}
+	memcpy(b->p + b->len, data, len);
+	b->len += len;
+	b->p[b->len] = '\0';
+	return len;
+}
+
+/* the answer for the day that starts at day, NULL on an error (err) */
+static char *pf_get(const config_t *c, time_t day, char *err, size_t errsize) {
+	char url[512], d0[16], d1[16];
+	pf_buf_t b = { 0 };
+	long code = 0;
+	CURL *ch;
+	CURLcode ret;
+
+	pf_date(day, d0, sizeof(d0));
+	pf_date(pf_midnight(day, 1), d1, sizeof(d1));
+	snprintf(url, sizeof(url), "%s?start=%s&end=%s&type=electricity&granularity=quarter",
+			c->pricefetch_url, d0, d1);
+	if (!(ch = curl_easy_init())) {
+		snprintf(err, errsize, "curl_easy_init failed");
+		return NULL;
+	}
+	curl_easy_setopt(ch, CURLOPT_URL, url);
+	curl_easy_setopt(ch, CURLOPT_WRITEFUNCTION, pf_write);
+	curl_easy_setopt(ch, CURLOPT_WRITEDATA, &b);
+	curl_easy_setopt(ch, CURLOPT_TIMEOUT, 30L);
+	curl_easy_setopt(ch, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(ch, CURLOPT_HTTPHEADER, NULL);
+	curl_easy_setopt(ch, CURLOPT_NOSIGNAL, 1L);
+	ret = curl_easy_perform(ch);
+	curl_easy_getinfo(ch, CURLINFO_RESPONSE_CODE, &code);
+	curl_easy_cleanup(ch);
+	if (ret != CURLE_OK || code != 200) {
+		snprintf(err, errsize, "%s", ret != CURLE_OK ? curl_easy_strerror(ret) : "HTTP error");
+		if (ret == CURLE_OK) snprintf(err + strlen(err), errsize - strlen(err), " %ld", code);
+		free(b.p);
+		return NULL;
+	}
+	if (!b.p) snprintf(err, errsize, "an empty answer");
+	return b.p;
+}
+
+/* one round: from the day the chain ends in up to today, and tomorrow
+ * from price_fetch.after; a day that isn't complete (yet) stops it */
+static void pf_round(data_t *d) {
+	const config_t *c = &d->cfg;
+	pf_db_t db = { pf_db_end, pf_db_price, pf_db_add, d };
+	time_t now = time(NULL), day, last, start;
+	long long id;
+	int known, r, problem = 0, total = 0;
+	char result[256] = "", err[200] = "", stored_day[16] = "";
+	struct tm tm;
+
+	localtime_r(&now, &tm);
+	last = pf_midnight(now, tm.tm_hour >= c->pricefetch_after ? 1 : 0);
+	if ((r = pf_db_end(d, &id, &start, &known)) < 0) {
+		snprintf(result, sizeof(result), "the database didn't answer");
+		problem = 1;
+		start = 0;
+	} else {
+		day = r ? pf_midnight(now, 0) : pf_midnight(start, 0);
+		if (day > last) snprintf(result, sizeof(result), "nothing to fetch");
+		for (int k = 0; day <= last && k < 62; k++, day = pf_midnight(day, 1)) {
+			char *text, date[16];
+			pf_day_t pd;
+			int added;
+
+			pf_date(day, date, sizeof(date));
+			if (!(text = pf_get(c, day, err, sizeof(err)))) {
+				snprintf(result, sizeof(result), "fetching %s failed: %s", date, err);
+				problem = 1;
+				break;
+			}
+			r = pf_parse(text, day, &pd, err, sizeof(err));
+			free(text);
+			if (r == 1 && day == last && last > pf_midnight(now, 0)) {
+				snprintf(result, sizeof(result), "the prices of %s are not there yet (%s)", date, err);
+				break;
+			}
+			if (r) {
+				snprintf(result, sizeof(result), "the prices of %s %s: %s", date,
+						r == 1 ? "are not complete" : "are not usable", err);
+				problem = 1;
+				break;
+			}
+			r = pf_store(&db, &pd, &added, err, sizeof(err));
+			if (added) {
+				total += added;
+				snprintf(stored_day, sizeof(stored_day), "%s", date);
+				VERBOSE("price fetch: %d quarters of %s stored", added, date);
+			}
+			if (r) {
+				snprintf(result, sizeof(result), "storing %s: %s", date, err);
+				problem = 1;
+				break;
+			}
+			snprintf(result, sizeof(result), "%d quarters stored, up to date", total);
+		}
+		if (pf_db_end(d, &id, &start, &known) < 0) start = 0;
+	}
+
+	pthread_mutex_lock(&d->pf_mutex);
+	if (problem && (!d->pf.problem || strcmp(d->pf.result, result)))
+		WARNING("price fetch: %s", result);
+	else if (!problem && d->pf.problem) VERBOSE("price fetch: fine again (%s)", result);
+	d->pf.tried = now;
+	if (!problem) d->pf.ok = now;
+	if (total) {
+		d->pf.stored = now;
+		snprintf(d->pf.day, sizeof(d->pf.day), "%s", stored_day);
+	}
+	if (start) d->pf.until = start;
+	d->pf.problem = problem;
+	snprintf(d->pf.result, sizeof(d->pf.result), "%s", result);
+	pthread_mutex_unlock(&d->pf_mutex);
+}
+
+/* every price_fetch.interval s a round; a problem: again after 5 minutes */
+void *pricefetch_thread(void *priv) {
+	data_t *d = priv;
+
+	if (interruptible_sleep(20000)) return NULL;	/* the database first */
+	while (keep_running) {
+		pf_round(d);
+		pthread_mutex_lock(&d->pf_mutex);
+		int wait = d->pf.problem && d->cfg.pricefetch_interval > 300 ? 300 : d->cfg.pricefetch_interval;
+		pthread_mutex_unlock(&d->pf_mutex);
+		if (interruptible_sleep(1000*wait)) break;
+	}
+	return NULL;
+}
+
+/* status.json price_fetch */
+static json_t *pricefetch_json(data_t *d) {
+	json_t *j;
+
+	pthread_mutex_lock(&d->pf_mutex);
+	j = json_pack("{s: s, s: s, s: o, s: o, s: o, s: o, s: b, s: s, s: s, s: i}",
+			"source", "easyEnergy", "url", d->cfg.pricefetch_url,
+			"tried", d->pf.tried ? json_integer(d->pf.tried) : json_null(),
+			"ok", d->pf.ok ? json_integer(d->pf.ok) : json_null(),
+			"stored", d->pf.stored ? json_integer(d->pf.stored) : json_null(),
+			"until", d->pf.until ? json_integer(d->pf.until) : json_null(),
+			"problem", d->pf.problem, "result", d->pf.result, "day", d->pf.day,
+			"interval", d->cfg.pricefetch_interval);
+	pthread_mutex_unlock(&d->pf_mutex);
+	return j;
 }
 
 /* netwatch.json: the state, the last day per minute (letters, see
@@ -12894,6 +13129,10 @@ int main(int argc, char *argv[]) {
 
 	pthread_create(&mysql, NULL, &mysql_thread, &data);
 
+	pthread_t pricefetch;
+	pthread_mutex_init(&data.pf_mutex, NULL);
+	if (data.cfg.pricefetch) pthread_create(&pricefetch, NULL, &pricefetch_thread, &data);
+
 	if (data.cfg.soc_mode != SOC_MODE_OFF)
 		pthread_create(&soc, NULL, &soc_thread, &data);
 
@@ -12967,6 +13206,11 @@ int main(int argc, char *argv[]) {
 	if (data.nw_on) {
 		pthread_join(netwatch, NULL);
 		VERBOSE("netwatch thread exited");
+	}
+
+	if (data.cfg.pricefetch) {
+		pthread_join(pricefetch, NULL);
+		VERBOSE("price fetch thread exited");
 	}
 
 	VERBOSE("waiting on mangrid thread");

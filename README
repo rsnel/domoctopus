@@ -1091,6 +1091,31 @@ the status JSON: "emeter", "p1" or "none"). P1 gives the current in whole
 A, so the fuse model gets the larger of that and P/U; P1 counts for 15 s
 (a DSMR 4 meter sends every 10 s).
 
+Fetching the electricity prices ("price_fetch", pricefetch.c)
+--------------------------------------------------------------
+
+With "price_fetch": { "enabled": true } domoctopus fetches the quarter
+prices from easyEnergy itself, instead of get_prices.sh and
+readeasy_stdin.php from cron. The table epex is a chain: every row points
+to the one before (prev_epex_id) and holds the price (EUR/kWh, without
+VAT) from its epex_start until that of the next row; the last row, the
+end, has no price yet. Every interval (900) s domoctopus looks where the
+chain ends and fetches every day from there up to today, and from after
+(13) o'clock also tomorrow (?start=<date>&end=<next date>&type=electricity
+&granularity=quarter). A quarter is stored as the PHP did: the end gets
+its price and a new end is added. Only a complete day is used (96
+quarters, 92 or 100 on a DST day), and every quarter is checked against
+its position: easyEnergy gives local times without a zone. A day that
+isn't there yet is tried again at the next round (after a problem in 5
+minutes); a day that never comes stops the chain, as before (fill in the
+gap by hand: give the end a price or NULL and add a new end). Logged as
+a warning when something goes wrong; the status page shows until when
+the prices are known, under Electricity price.
+
+Not taken over: readeasy_stdin.php also extended the table commands with
+NOCHRG, for the battery plan from that table; with the day planner on
+that table is not used.
+
 Watching the network ("netwatch", netwatch.c)
 ---------------------------------------------
 
