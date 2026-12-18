@@ -182,7 +182,10 @@
 		"de_weather": { "enabled": true, "minute": 23, "days_back": 30, "days_ahead": 8 },
 		// the outages of EDF's power stations (plants_fetch.py), into
 		// plant_outage
-		"plants": { "enabled": true, "minute": 53 }
+		"plants": { "enabled": true, "minute": 53 },
+		// wind, solar and load of NED (ned_fetch.py), into ned; the key
+		// from $NED_KEY or the file
+		"ned": { "enabled": true, "minute": 17, "days_back": 2, "days_ahead": 7, "key_file": "~/.ned.key" }
 	},
 
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on

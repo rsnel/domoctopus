@@ -58,6 +58,7 @@
 #include "pricefetch.h"
 #include "openmeteo.h"
 #include "plants.h"
+#include "ned.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -12596,9 +12597,10 @@ static time_t fetch_hourly(time_t now, int minute) {
 }
 
 /* the rows into the table ned (REPLACE, 500 at a time, as the Python
- * scripts), fetched now; volume with vdec decimals; the number stored,
- * -1 on an error */
-static int ned_store(data_t *d, const fx_rows_t *rows, time_t now, int vdec) {
+ * scripts), fetched now; volume with vdec decimals; a lastupdate of 0 is
+ * now when upd_now (Open-Meteo has none), else it stays 0 (NED: none
+ * given); the number stored, -1 on an error */
+static int ned_store(data_t *d, const fx_rows_t *rows, time_t now, int vdec, int upd_now) {
 	size_t size = 200 + 500*120;
 	char *q = malloc(size);
 	int stored = 0;
@@ -12610,7 +12612,7 @@ static int ned_store(data_t *d, const fx_rows_t *rows, time_t now, int vdec) {
 		for (int i = k; i < rows->n && i < k + 500; i++) {
 			const fx_row_t *r = &rows->r[i];
 			len += snprintf(q + len, size - len, "%s(%lld, %d, %d, %.3f, %.*f, %lld, %lld)", i > k ? ", " : "",
-					r->start, r->type, r->cls, r->cap, vdec, r->vol, r->upd ? r->upd : (long long)now,
+					r->start, r->type, r->cls, r->cap, vdec, r->vol, r->upd || !upd_now ? r->upd : (long long)now,
 					(long long)now);
 		}
 		if (do_mysql_query(d, NULL, q, NULL) < 0) {
@@ -12644,7 +12646,7 @@ static void fetch_solar(data_t *d) {
 		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
 	else if (om_solar_parse(text, &rows, err, sizeof(err)))
 		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
-	else if ((n = ned_store(d, &rows, now, 3)) < 0)
+	else if ((n = ned_store(d, &rows, now, 3, 1)) < 0)
 		snprintf(result, sizeof(result), "storing failed");
 	else {
 		snprintf(result, sizeof(result), "%d values stored", n);
@@ -12674,7 +12676,7 @@ static void fetch_de_weather(data_t *d) {
 		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
 	else if (!rows.n)
 		snprintf(result, sizeof(result), "Open-Meteo: no quarters");
-	else if ((n = ned_store(d, &rows, now, 4)) < 0)
+	else if ((n = ned_store(d, &rows, now, 4, 1)) < 0)
 		snprintf(result, sizeof(result), "storing failed");
 	else {
 		snprintf(result, sizeof(result), "%d values stored", n);
@@ -12749,6 +12751,192 @@ static void fetch_plants(data_t *d) {
 			problem ? now + 300 : fetch_hourly(now, c->fetch_plants_minute), result);
 }
 
+/* the API key of NED: $NED_KEY, else the first line of fetch.ned.key_file
+ * (~ is $HOME), as ned_fetch.py; 0, or -1 (err) */
+static int ned_key(const config_t *c, char *key, size_t size, char *err, size_t errsize) {
+	const char *env = getenv("NED_KEY"), *file = c->fetch_ned_key_file ? c->fetch_ned_key_file : "~/.ned.key";
+	char path[1024], *s, *e;
+	FILE *f;
+
+	if (env && *env) snprintf(key, size, "%s", env);
+	else {
+		if (file[0] == '~' && file[1] == '/') snprintf(path, sizeof(path), "%s%s", getenv("HOME") ? getenv("HOME") : "", file + 1);
+		else snprintf(path, sizeof(path), "%s", file);
+		if (!(f = fopen(path, "r"))) {
+			snprintf(err, errsize, "no API key: %s: %s", path, strerror(errno));
+			return -1;
+		}
+		size_t n = fread(key, 1, size - 1, f);
+		key[n] = '\0';
+		fclose(f);
+	}
+	for (s = key; isspace((unsigned char)*s); s++);
+	for (e = s + strlen(s); e > s && isspace((unsigned char)e[-1]); e--);
+	memmove(key, s, e - s);
+	key[e - s] = '\0';
+	if (!*key || strpbrk(key, "\r\n")) {
+		snprintf(err, errsize, "no API key (or more than one line) in %s", env && *env ? "$NED_KEY" : file);
+		return -1;
+	}
+	return 0;
+}
+
+/* the times of the last requests to NED: at most NED_RATE_N per
+ * NED_RATE_S seconds; waits when needed; -1 when stopping */
+static int ned_throttle(void) {
+	static time_t t[NED_RATE_N];
+	static int first, n;
+	time_t now = time(NULL);
+
+	while (n && t[first] <= now - NED_RATE_S) first = (first + 1)%NED_RATE_N, n--;
+	if (n == NED_RATE_N) {
+		time_t wait = t[first] + NED_RATE_S - now + 1;
+		VERBOSE("fetch ned: the rate limit of NED, waiting %ld s", (long)wait);
+		if (interruptible_sleep(wait*1000)) return -1;
+		now = time(NULL);
+		while (n && t[first] <= now - NED_RATE_S) first = (first + 1)%NED_RATE_N, n--;
+	}
+	t[(first + n++)%NED_RATE_N] = now;
+	return 0;
+}
+
+/* one GET of NED, the answer (200), NULL with err; HTTP 429 and 5xx are
+ * tried again after a while (as ned_fetch.py) */
+static char *ned_get(const config_t *c, const char *url, const char *const *headers, char *err, size_t errsize) {
+	for (int attempt = 0; attempt < 5; attempt++) {
+		long code;
+		char *text;
+		if (ned_throttle() || !keep_running) {
+			snprintf(err, errsize, "stopping");
+			return NULL;
+		}
+		if (!(text = fetch_http(c, url, headers, NULL, 16 << 20, 60, &code, err, errsize))) return NULL;
+		if (code == 200) return text;
+		if ((code == 429 || code >= 500) && attempt + 1 < 5) {
+			free(text);
+			VERBOSE("fetch ned: HTTP %ld, waiting %d s", code, 30*(attempt + 1));
+			if (interruptible_sleep(30000*(attempt + 1))) {
+				snprintf(err, errsize, "stopping");
+				return NULL;
+			}
+			continue;
+		}
+		const char *hint = code == 401 ? " (the API key?)" : code == 403 ?
+			" (the API key, or refused: Cloudflare error 1010: another fetch.user_agent)" :
+			code == 429 ? " (too many requests: 200 per 5 minutes)" : "";
+		char body[120];
+		snprintf(body, sizeof(body), "%s", text);
+		for (char *p = body; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
+		snprintf(err, errsize, "HTTP %ld%s: %s", code, hint, body);
+		free(text);
+		return NULL;
+	}
+	snprintf(err, errsize, "no answer");
+	return NULL;
+}
+
+/* every page of a path (following hydra:next) as rows of type and cls;
+ * the number of records, -1 on an error (err) */
+static int ned_get_all(const config_t *c, const char *path, const char *const *headers, int type, int cls,
+		fx_rows_t *rows, char *err, size_t errsize) {
+	char url[2100], next[2048], *seen[200];
+	int nseen = 0, records = 0, ret = 0;
+
+	snprintf(next, sizeof(next), "%s", path);
+	while (next[0]) {
+		int dup = 0, n, skipped;	/* the page of NED: records, unusable ones */
+		for (int i = 0; i < nseen; i++) if (!strcmp(seen[i], next)) dup = 1;
+		if (dup) break;
+		if (nseen == (int)(sizeof(seen)/sizeof(*seen))) {
+			snprintf(err, errsize, "more than %d pages", nseen);
+			ret = -1;
+			break;
+		}
+		seen[nseen++] = strdup(next);
+		if (!strncmp(next, "http", 4)) snprintf(url, sizeof(url), "%s", next);
+		else snprintf(url, sizeof(url), "%s%s", NED_BASE, next);
+		char *text = ned_get(c, url, headers, err, errsize);
+		if (!text) {
+			ret = -1;
+			break;
+		}
+		n = 0;
+		if (ned_page(text, type, cls, rows, &n, &skipped, next, sizeof(next), err, errsize)) ret = -1;
+		free(text);
+		if (ret < 0) break;
+		records += n;
+	}
+	for (int i = 0; i < nseen; i++) free(seen[i]);
+	return ret < 0 ? -1 : records;
+}
+
+/* wind, solar and load of the Netherlands (as ned_fetch.py --sql): the
+ * measurements of the last days and the forecasts per type, every part
+ * stored as it comes; a part that fails is reported, the others still
+ * come */
+static void fetch_ned(data_t *d) {
+	const config_t *c = &d->cfg;
+	char key[256], hdr[300], err[300] = "", first[200] = "", result[256], path[512];
+	const char *headers[] = { "Accept: application/ld+json", hdr, NULL };
+	time_t now = time(NULL);
+	ned_span_t s[64];
+	int n, stored = 0, failed = 0, parts = 0, dberr = 0, downloaded = 0;
+
+	if (ned_key(c, key, sizeof(key), err, sizeof(err))) {
+		fetch_done(d, FETCH_NED, 1, 0, 0, now + 300, err);
+		return;
+	}
+	snprintf(hdr, sizeof(hdr), "X-AUTH-TOKEN: %s", key);
+	n = ned_spans(now/86400, c->fetch_ned_back, c->fetch_ned_ahead, s, 64);
+	for (int k = 0; k < NED_NTYPES && !dberr && keep_running; k++) {
+		int type = ned_types[k], acts[2], na = ned_activities(type, acts);
+		for (int i = 0; i < n && !dberr && keep_running; i++) {
+			fx_rows_t rows = { 0 };
+			int records = 0;
+			char what[80], da[16], db[16];
+			ned_date(da, sizeof(da), s[i].a);
+			ned_date(db, sizeof(db), s[i].b - 1);
+			snprintf(what, sizeof(what), "%s %s %s..%s", ned_type_name(type),
+					s[i].cls == NED_FORECAST ? "forecast" : "current", da, db);
+			parts++;
+			for (int j = 0; j < na; j++) {
+				ned_path(path, sizeof(path), type, s[i].cls, acts[j], s[i].a, s[i].b);
+				downloaded = 1;
+				if ((records = ned_get_all(c, path, headers, type, s[i].cls, &rows, err, sizeof(err))) < 0) break;
+				if (records) {
+					/* this activity first from now on */
+					int a = acts[j];
+					memmove(acts + 1, acts, j*sizeof(*acts));
+					acts[0] = a;
+					break;
+				}
+			}
+			if (records <= 0) {
+				if (!failed++) {
+					if (records < 0) snprintf(first, sizeof(first), "%s: %.110s", what, err);
+					else snprintf(first, sizeof(first), "%s: no data (activity %d%s)", what, acts[0],
+							na > 1 ? " and the other" : "");
+				}
+				if (records < 0) WARNING("fetch ned: %s: %s", what, err);
+			} else {
+				int m = ned_store(d, &rows, now, 3, 0);
+				if (m < 0) dberr = 1;
+				else stored += m;
+				SUBVERBOSE(LOG_DATABASE, "fetch ned: %s: %d quarters", what, records);
+			}
+			fx_rows_free(&rows);
+		}
+	}
+	if (dberr) snprintf(result, sizeof(result), "storing failed (%d quarters stored)", stored);
+	else if (failed) snprintf(result, sizeof(result), "%d quarters stored, %d of %d parts failed: %s", stored, failed,
+			parts, first);
+	else snprintf(result, sizeof(result), "%d quarters stored", stored);
+	memset(key, 0, sizeof(key));
+	memset(hdr, 0, sizeof(hdr));
+	fetch_done(d, FETCH_NED, dberr || failed, downloaded, stored,
+			(dberr || failed) && !stored ? now + 300 : fetch_hourly(now, c->fetch_ned_minute), result);
+}
+
 /* which fetchers are on, and their round */
 static int fetch_on(const config_t *c, int k) {
 	switch (k) {
@@ -12756,6 +12944,7 @@ static int fetch_on(const config_t *c, int k) {
 	case FETCH_SOLAR: return c->fetch_solar;
 	case FETCH_DE_WEATHER: return c->fetch_de;
 	case FETCH_PLANTS: return c->fetch_plants;
+	case FETCH_NED: return c->fetch_ned;
 	default: return 0;
 	}
 }
@@ -12766,6 +12955,7 @@ static void fetch_round(data_t *d, int k) {
 	case FETCH_SOLAR: fetch_solar(d); break;
 	case FETCH_DE_WEATHER: fetch_de_weather(d); break;
 	case FETCH_PLANTS: fetch_plants(d); break;
+	case FETCH_NED: fetch_ned(d); break;
 	}
 }
 

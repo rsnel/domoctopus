@@ -23,6 +23,7 @@
 #include <math.h>
 #include "openmeteo.h"
 #include "plants.h"
+#include "ned.h"
 
 static int n_checks, n_failures;
 #define CHECK(cond, ...) do { \
@@ -171,10 +172,78 @@ static void test_plants(void) {
 	CHECK(plants_parse("nothing", 7, &o, &n, err, sizeof(err)) == -1, "plants: no header (%s)", err);
 }
 
+static void test_ned(void) {
+	char path[512], next[512], err[256] = "";
+	ned_span_t s[16];
+	fx_rows_t rows = { 0 };
+	int n, records, skipped;
+	long long t;
+	long today = 20423;	/* 2025-12-01 */
+
+	ned_date(path, sizeof(path), today);
+	CHECK(!strcmp(path, "2025-12-01"), "ned: day 20423 is 2025-12-01");
+	n = ned_spans(today, 2, 7, s, 16);
+	CHECK(n == 2 && s[0].cls == NED_CURRENT && s[0].a == today - 2 && s[0].b == today + 1 &&
+			s[1].cls == NED_FORECAST && s[1].a == today - 1 && s[1].b == today + 8, "ned: 2 days back: one part and the forecast");
+	n = ned_spans(today, 65, 7, s, 16);
+	CHECK(n == 4 && s[1].a == today - 35 && s[2].b == today + 1, "ned: 65 days back: 3 parts");
+	ned_path(path, sizeof(path), 59, NED_CURRENT, 2, today - 2, today + 1);
+	CHECK(!strcmp(path, "/v1/utilizations?point=0&type=59&granularity=4&granularitytimezone=1&classification=2&activity=2"
+			"&validfrom%5Bafter%5D=2025-11-29&validfrom%5Bstrictly_before%5D=2025-12-02&itemsPerPage=200"), "ned: the path");
+	CHECK(ned_iso("2025-12-01T00:15:00+00:00", &t) && t == 1764548100, "ned: iso with offset");
+	CHECK(ned_iso("2025-12-01T01:15:00.123+01:00", &t) && t == 1764548100, "ned: iso with fraction and +01:00");
+	CHECK(ned_iso("2025-12-01T00:15:00Z", &t) && t == 1764548100, "ned: iso Z");
+	CHECK(!ned_iso("yesterday", &t) && !ned_iso("2025-02-30T00:00:00Z", &t), "ned: no times");
+	CHECK(ned_page("{\"hydra:member\": [{\"validfrom\": \"2025-12-01T00:00:00+00:00\", \"capacity\": 1500, "
+			"\"volume\": \"375.5\", \"lastupdate\": \"2025-12-01T00:20:00+00:00\"}, {\"validfrom\": \"x\"}, "
+			"{\"validfrom\": \"2025-12-01T00:15:00Z\", \"capacity\": null}], "
+			"\"hydra:view\": {\"hydra:next\": \"/v1/utilizations?page=2\"}}", 1, 2, &rows, &records, &skipped,
+			next, sizeof(next), err, sizeof(err)) == 0 && records == 3 && skipped == 1 && rows.n == 2,
+			"ned: a page: 3 records, 1 skipped");
+	CHECK(rows.r[0].start == 1764547200 && rows.r[0].cap == 1500 && rows.r[0].vol == 375.5 && rows.r[0].upd == 1764548400 &&
+			rows.r[1].cap == 0 && rows.r[1].upd == 0 && rows.r[1].type == 1 && rows.r[1].cls == 2, "ned: the rows");
+	CHECK(!strcmp(next, "/v1/utilizations?page=2"), "ned: the next page");
+	CHECK(ned_page("[]", 1, 2, &rows, &records, &skipped, next, sizeof(next), err, sizeof(err)) == 0 && !records && !next[0],
+			"ned: an empty list, no next page");
+	CHECK(ned_page("<html>", 1, 2, &rows, &records, &skipped, next, sizeof(next), err, sizeof(err)) == -1, "ned: not JSON");
+	fx_rows_free(&rows);
+}
+
 int main(int argc, char *argv[]) {
-	if (argc == 3 || argc == 4) {
+	if (argc == 5 && !strcmp(argv[1], "ned_spans")) {
+		/* the paths every type and activity would ask: today days_back days_ahead (today: days since 1970) */
+		ned_span_t s[64];
+		char path[512];
+		int n = ned_spans(atol(argv[2]), atoi(argv[3]), atoi(argv[4]), s, 64);
+		for (int k = 0; k < NED_NTYPES; k++) {
+			int acts[2], na = ned_activities(ned_types[k], acts);
+			for (int i = 0; i < n; i++) for (int j = 0; j < na; j++) {
+				ned_path(path, sizeof(path), ned_types[k], s[i].cls, acts[j], s[i].a, s[i].b);
+				printf("%s\n", path);
+			}
+		}
+		return 0;
+	}
+	if (argc >= 3 && argc <= 5) {
 		/* the rows of an answer: start type cls cap vol */
 		char err[256] = "", *text = slurp(argv[2]);
+		if (text && !strcmp(argv[1], "ned_page") && argc > 4) {
+			/* start type cls cap vol upd per row, then records skipped next */
+			fx_rows_t rows = { 0 };
+			char next[2048];
+			int records, skipped;
+			if (ned_page(text, atoi(argv[3]), atoi(argv[4]), &rows, &records, &skipped, next, sizeof(next),
+						err, sizeof(err))) {
+				printf("error %s\n", err);
+				return 1;
+			}
+			for (int i = 0; i < rows.n; i++)
+				printf("%lld %d %d %.6f %.6f %lld\n", rows.r[i].start, rows.r[i].type, rows.r[i].cls,
+						rows.r[i].cap, rows.r[i].vol, rows.r[i].upd);
+			printf("end %d %d %s\n", records, skipped, next);
+			fx_rows_free(&rows);
+			return 0;
+		}
 		if (text && !strcmp(argv[1], "plants")) {
 			/* id version name fuel start end type cause pmax pavail published, tab separated */
 			FILE *f = fopen(argv[2], "rb");
@@ -209,6 +278,7 @@ int main(int argc, char *argv[]) {
 	}
 	test_openmeteo();
 	test_plants();
+	test_ned();
 	printf("test_fetchers: %d checks, %d failures\n", n_checks, n_failures);
 	return n_failures != 0;
 }

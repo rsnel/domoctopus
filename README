@@ -1132,6 +1132,13 @@ default) in the section "fetch" (see domoctopus.jsonc):
   plants      plants_fetch.py: the outages of EDF's power stations (the
               REMIT CSV), into plant_outage; the outages that are over
               or withdrawn are deleted
+  ned         ned_fetch.py: wind, solar and load of the Netherlands
+              (api.ned.nl), measured (the last days_back days) and
+              forecast (days_ahead), into ned (1, 2, 51, 59); the API
+              key from $NED_KEY or key_file (~/.ned.key); NED is behind
+              Cloudflare, which refuses some clients (error 1010): set
+              user_agent. A part that fails is reported (the pill
+              "problem"), the other parts are stored anyway.
 
 minute: every hour at that minute, as the cron lines; after a problem
 again in 5 minutes. A name for the client can be set in the section, it

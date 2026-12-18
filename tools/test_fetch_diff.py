@@ -163,6 +163,85 @@ def plants(rnd, fails):
 			return 0
 	return len(py)
 
+def ned(rnd, fails):
+	import ned_fetch, io, contextlib
+	def iso():
+		r = rnd.random()
+		if r < 0.05: return rnd.choice(["yesterday", "2025-02-30T00:00:00Z", "", None, 17, "2025-12-01T25:00:00Z"])
+		t = 1764547200 + 900*rnd.randrange(-2000, 2000)
+		import datetime
+		d = datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+		off = rnd.choice([0, 0, 3600, 7200, -5400])
+		d = d.astimezone(datetime.timezone(datetime.timedelta(seconds=off)))
+		fmt = rnd.choice(["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S.123"])
+		s = d.strftime(fmt)
+		z = rnd.random()
+		if z < 0.3 and off == 0: return s + "Z"
+		if z < 0.9: return s + d.strftime("%z")[:3] + ":" + d.strftime("%z")[3:]
+		if z < 0.95: return s + d.strftime("%z")
+		return s		# naive: local time
+	def num():
+		return rnd.choice([0, 1500, 12.5, "375.5", " 42 ", "", None, "abc", -3, 1e6, "1e3", True, [1], "  "])
+	recs = []
+	for k in range(rnd.randrange(0, 30)):
+		r = {}
+		if rnd.random() < 0.97: r["validfrom"] = iso()
+		if rnd.random() < 0.9: r["capacity"] = num()
+		if rnd.random() < 0.9: r["volume"] = num()
+		if rnd.random() < 0.7: r["lastupdate"] = iso()
+		if rnd.random() < 0.03: r = rnd.choice(["str", 5, [1, 2]])
+		recs.append(r)
+	shape = rnd.random()
+	nxt = rnd.choice([None, "", "/v1/utilizations?page=2", "https://api.ned.nl/v1/x?page=3"])
+	if shape < 0.1: page = recs
+	elif shape < 0.6: page = { "hydra:member": recs, "hydra:view": { "hydra:next": nxt } if nxt is not None else {} }
+	elif shape < 0.8: page = { "member": recs, "view": { "next": nxt } }
+	else: page = { "hydra:member": recs, "hydra:view": {}, "view": { "hydra:next": nxt } }
+	typ, cl = rnd.choice(ned_fetch.TYPES and list(ned_fetch.TYPES)), rnd.choice((1, 2))
+	with contextlib.redirect_stderr(io.StringIO()):
+		py = ned_fetch.rows(ned_fetch.members(page), typ, cl)
+	pyn = ned_fetch.next_page(page) or ""
+	with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+		json.dump(page, f)
+		path = f.name
+	try:
+		out = subprocess.run(["./test_fetchers", "ned_page", path, str(typ), str(cl)], capture_output=True, text=True).stdout
+	finally:
+		os.unlink(path)
+	lines = out.splitlines()
+	if not lines or not lines[-1].startswith("end "):
+		fails.append("ned: C said %r" % out[:200])
+		return 0
+	c = [tuple(float(x) for x in l.split()) for l in lines[:-1]]
+	cn = lines[-1].split(" ", 3)[3] if len(lines[-1].split(" ", 3)) > 3 else ""
+	if len(c) != len(py) or cn != pyn:
+		fails.append("ned: python %d rows next %r, C %d rows next %r (%s)" % (len(py), pyn, len(c), cn, json.dumps(page)[:300]))
+		return 0
+	for a, b in zip(py, c):
+		if a[0] != b[0] or a[1] != b[1] or a[2] != b[2] or abs(a[3] - b[3]) > 1e-6 or abs(a[4] - b[4]) > 1e-6 or a[5] != b[5]:
+			fails.append("ned: python %s, C %s" % (a, b))
+			return 0
+	return len(py)
+
+def ned_spans(rnd, fails):
+	import ned_fetch, datetime, io, contextlib
+	asked = []
+	class Answer(io.BytesIO):
+		def __enter__(self): return self
+		def __exit__(self, *a): pass
+	def opener(req, timeout=None):
+		asked.append(req.full_url[len(ned_fetch.BASE):])
+		return Answer(b'{"hydra:member": []}')
+	today = datetime.date(2026, 1, 1) + datetime.timedelta(days=rnd.randrange(0, 800))
+	back, ahead = rnd.choice([0, 1, 2, 29, 30, 31, 65, 90]), rnd.choice([0, 1, 7, 14])
+	errors = []
+	with contextlib.redirect_stderr(io.StringIO()):
+		list(ned_fetch.fetch_parts("k", back, ahead, opener, today, None, errors))
+	day = (today - datetime.date(1970, 1, 1)).days
+	c = subprocess.run(["./test_fetchers", "ned_spans", str(day), str(back), str(ahead)], capture_output=True, text=True).stdout.split()
+	if c != asked:
+		fails.append("ned spans %s %d %d: python %s, C %s" % (today, back, ahead, asked[:3], c[:3]))
+
 def main():
 	p = argparse.ArgumentParser()
 	p.add_argument("--rounds", type=int, default=200)
@@ -170,12 +249,14 @@ def main():
 	a = p.parse_args()
 	rnd = random.Random(a.seed)
 	fails = []
-	compared = 0
+	compared = ned_rows = 0
 	for k in range(a.rounds):
 		solar(rnd, fails)
 		de_weather(rnd, fails)
 		compared += plants(rnd, fails)
-	print("plants: %d outages compared" % compared)
+		ned_rows += ned(rnd, fails)
+		ned_spans(rnd, fails)
+	print("plants: %d outages compared, ned: %d rows" % (compared, ned_rows))
 	for f in fails[:10]: print("FAIL", f)
 	print("test_fetch_diff: %d rounds, %d differences" % (a.rounds, len(fails)))
 	sys.exit(1 if fails else 0)
