@@ -22,6 +22,7 @@
 #include <string.h>
 #include <math.h>
 #include "openmeteo.h"
+#include "plants.h"
 
 static int n_checks, n_failures;
 #define CHECK(cond, ...) do { \
@@ -44,6 +45,22 @@ static char *slurp(const char *path) {
 	buf[n] = 0;
 	fclose(f);
 	return buf;
+}
+
+/* a string for the dump: \n and \t escaped */
+static const char *dump_esc(const char *s) {
+	static char buf[8][1024];
+	static int k;
+	char *o = buf[k = (k + 1)%8];
+	size_t n = 0;
+	for (; *s && n + 3 < sizeof(buf[0]); s++) {
+		if (*s == '\n') { o[n++] = '\\'; o[n++] = 'n'; }
+		else if (*s == '\t') { o[n++] = '\\'; o[n++] = 't'; }
+		else if (*s == '\\') { o[n++] = '\\'; o[n++] = '\\'; }
+		else o[n++] = *s;
+	}
+	o[n] = '\0';
+	return o;
 }
 
 static int find(const fx_rows_t *r, long long start, int type, double *vol, int *cls) {
@@ -113,10 +130,70 @@ static void test_openmeteo(void) {
 	fx_rows_free(&r);
 }
 
+/* the CSV of the selftest of plants_fetch.py (cp1252) */
+static void test_plants(void) {
+	const char *csv =
+		"\"Export de toutes les versions ( le 03/12/2026 \xe0 11:26 )\"\r\n"
+		"Status;Identifiant;\"Num\xe9ro de version\";Nom;Fili\xe8re;\"Date de d\xe9" "but\";\"Date de fin\";"
+		"Type;Cause;\"Information compl\xe9mentaire\";\"Puissance maximale (MW)\";"
+		"\"Puissance disponible (MW)\";\"Date de publication\"\r\n"
+		"Active;05470_EDF_T_00346531;2;\"PALUEL 4\";Nucl\xe9" "aire;\"2026-12-04 00:00:00\";\"2026-12-06 00:00:00\";"
+		"\"Chronique aFRR\";\"Informations compl\xe9mentaires\";\"aFRR 04/12/2026 00h00 : 60MW\";;;\"2026-12-03 11:26:55\"\r\n"
+		"Active;X1;1;\"FLAMANVILLE 1\";Nucl\xe9" "aire;\"2026-11-20 00:00:00\";\"2026-12-10 00:00:00\";"
+		"\"Planifi\xe9" "e\";\"Maintenance\";;1330;0;\"2026-11-01 10:00:00\"\r\n"
+		"Active;X1;2;\"FLAMANVILLE 1\";Nucl\xe9" "aire;\"2026-11-20 00:00:00\";\"2026-12-12 00:00:00\";"
+		"\"Planifi\xe9" "e\";\"Maintenance\";;1 330;0;\"2026-12-01 10:00:00\"\r\n"
+		"Active;X2;1;\"PALUEL 2\";Nucl\xe9" "aire;\"2026-12-02 06:00:00\";\"2026-12-05 00:00:00\";"
+		"\"Fortuite\";\"Avarie\";;1330;900;\"2026-12-02 06:30:00\"\r\n"
+		"Active;X3;1;\"PALUEL 2\";Nucl\xe9" "aire;\"2026-12-03 00:00:00\";\"2026-12-04 00:00:00\";"
+		"\"Fortuite\";\"Avarie\";;1330;300;\"2026-12-03 00:30:00\"\r\n"
+		"Active;X4;1;\"CATTENOM 1\";Nucl\xe9" "aire;\"2026-12-01 00:00:00\";\"2026-12-20 00:00:00\";"
+		"\"Planifi\xe9" "e\";;;1300;0;\"2026-11-01 10:00:00\"\r\n"
+		"Inactive;X4;2;\"CATTENOM 1\";Nucl\xe9" "aire;\"2026-12-01 00:00:00\";\"2026-12-20 00:00:00\";"
+		"\"Planifi\xe9" "e\";;;1300;0;\"2026-11-15 10:00:00\"\r\n"
+		"Active;X5;1;BORT;\"R\xe9servoir hydraulique\";\"2026-12-01 00:00:00\";\"2026-12-31 00:00:00\";"
+		"\"Planifi\xe9" "e\";\"Travaux d'\xe9t\xe9\";;200;50;\"2026-11-01 10:00:00\"\r\n";
+	plant_outage_t *o;
+	int n;
+	char err[256] = "";
+
+	CHECK(cet_to_unix(2026, 12, 12, 0, 0, 0) == 1797030000, "French time: 2026-12-12 00:00 is 23:00 UTC");
+	CHECK(cet_to_unix(2026, 7, 1, 12, 0, 0) == 1782900000, "French time: summer");
+	CHECK(cet_to_unix(2026, 10, 25, 2, 30, 0) == 1792888200, "French time: 02:30 twice in October: the first (summer)");
+	CHECK(cet_to_unix(2026, 3, 29, 2, 30, 0) == 1774747800, "French time: 02:30 doesn't exist in March: winter time");
+	CHECK(plants_parse(csv, strlen(csv), &o, &n, err, sizeof(err)) == 0, "plants: parsed (%s)", err);
+	CHECK(n == 4 && !strcmp(o[0].id, "X1") && !strcmp(o[1].id, "X5") && !strcmp(o[2].id, "X2") && !strcmp(o[3].id, "X3"),
+			"plants: X1, X5, X2, X3 (the chronicle without powers, the withdrawn one out)");
+	CHECK(o[0].version == 2 && o[0].pmax == 1330 && !strcmp(o[0].fuel, "Nucl\xc3\xa9" "aire") && o[0].end == 1797030000,
+			"plants: the highest version, '1 330', UTF-8, the end in French time");
+	CHECK(!strcmp(o[1].cause, "Travaux d'\xc3\xa9t\xc3\xa9") && o[1].pavail == 50, "plants: the cause with an apostrophe");
+	plants_free(o, n);
+	CHECK(plants_parse("nothing", 7, &o, &n, err, sizeof(err)) == -1, "plants: no header (%s)", err);
+}
+
 int main(int argc, char *argv[]) {
 	if (argc == 3 || argc == 4) {
 		/* the rows of an answer: start type cls cap vol */
 		char err[256] = "", *text = slurp(argv[2]);
+		if (text && !strcmp(argv[1], "plants")) {
+			/* id version name fuel start end type cause pmax pavail published, tab separated */
+			FILE *f = fopen(argv[2], "rb");
+			fseek(f, 0, SEEK_END);
+			long len = ftell(f);
+			fclose(f);
+			plant_outage_t *o;
+			int n;
+			if (plants_parse(text, len, &o, &n, err, sizeof(err))) {
+				printf("error %s\n", err);
+				return 1;
+			}
+			for (int i = 0; i < n; i++)
+				printf("%s\t%ld\t%s\t%s\t%lld\t%lld\t%s\t%s\t%.1f\t%.1f\t%lld\n", dump_esc(o[i].id), o[i].version,
+						dump_esc(o[i].name), dump_esc(o[i].fuel), o[i].start, o[i].end, dump_esc(o[i].type),
+						dump_esc(o[i].cause), o[i].pmax, o[i].pavail, o[i].published);
+			plants_free(o, n);
+			return 0;
+		}
 		fx_rows_t r = { 0 };
 		int ret = -1;
 		if (!text) return 2;
@@ -131,6 +208,7 @@ int main(int argc, char *argv[]) {
 		return 0;
 	}
 	test_openmeteo();
+	test_plants();
 	printf("test_fetchers: %d checks, %d failures\n", n_checks, n_failures);
 	return n_failures != 0;
 }

@@ -57,6 +57,7 @@
 #include "netwatch.h"
 #include "pricefetch.h"
 #include "openmeteo.h"
+#include "plants.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -12685,12 +12686,76 @@ static void fetch_de_weather(data_t *d) {
 			problem ? now + 300 : fetch_hourly(now, c->fetch_de_minute), result);
 }
 
+/* a string parameter */
+#define PO_STR(s, l) { .buffer_type = MYSQL_TYPE_STRING, .buffer = (s), .buffer_length = (l), .length = &(l) }
+
+/* the outages of EDF's power stations (as plants_fetch.py): every hour
+ * the CSV of all publications, the current ones into plant_outage, what
+ * has gone out of it deleted */
+static void fetch_plants(data_t *d) {
+	const config_t *c = &d->cfg;
+	char err[200] = "", result[256];
+	time_t now = time(NULL);
+	long long fetched = now;
+	plant_outage_t *o = NULL;
+	int n = 0, stored = 0, problem = 1;
+	long code = 0;
+	size_t len = 0;
+	char *text = fetch_http(c, PLANTS_URL, NULL, NULL, 64 << 20, 120, &code, err, sizeof(err));
+
+	if (text) len = strlen(text);	/* cp1252 has no zero bytes */
+	if (!text) snprintf(result, sizeof(result), "EDF: %s", err);
+	else if (code != 200) snprintf(result, sizeof(result), "EDF: HTTP %ld", code);
+	else if (plants_parse(text, len, &o, &n, err, sizeof(err))) snprintf(result, sizeof(result), "EDF: %s", err);
+	else {
+		for (stored = 0; stored < n; stored++) {
+			plant_outage_t *p = &o[stored];
+			unsigned long l[5] = { strlen(p->id), strlen(p->name), strlen(p->fuel), strlen(p->type),
+				strlen(p->cause) };
+			int version = p->version;
+			/* as the script's %.1f */
+			double pmax = round(p->pmax*10)/10, pavail = round(p->pavail*10)/10;
+			MYSQL_BIND b[12] = {
+				PO_STR(p->id, l[0]),
+				{ .buffer_type = MYSQL_TYPE_LONG, .buffer = &version },
+				PO_STR(p->name, l[1]),
+				PO_STR(p->fuel, l[2]),
+				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &p->start },
+				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &p->end },
+				PO_STR(p->type, l[3]),
+				PO_STR(p->cause, l[4]),
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pmax },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pavail },
+				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &p->published },
+				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &fetched },
+			};
+			if (do_mysql_query(d, NULL, "REPLACE INTO plant_outage (po_id, po_version, po_name, po_fuel, "
+					"po_start, po_end, po_type, po_cause, po_pmax, po_pavail, po_published, po_fetched) "
+					"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", b) < 0) break;
+		}
+		MYSQL_BIND del = { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &fetched };
+		/* what is no longer active (or no longer in the CSV) goes, but
+		 * only when all are in */
+		if (stored < n || do_mysql_query(d, NULL, "DELETE FROM plant_outage WHERE po_fetched < ?", &del) < 0)
+			snprintf(result, sizeof(result), "storing failed (%d of %d outages stored)", stored, n);
+		else {
+			snprintf(result, sizeof(result), "%d current outages stored", n);
+			problem = 0;
+		}
+	}
+	free(text);
+	plants_free(o, n);
+	fetch_done(d, FETCH_PLANTS, problem, code == 200, stored,
+			problem ? now + 300 : fetch_hourly(now, c->fetch_plants_minute), result);
+}
+
 /* which fetchers are on, and their round */
 static int fetch_on(const config_t *c, int k) {
 	switch (k) {
 	case FETCH_PRICES: return c->pricefetch;
 	case FETCH_SOLAR: return c->fetch_solar;
 	case FETCH_DE_WEATHER: return c->fetch_de;
+	case FETCH_PLANTS: return c->fetch_plants;
 	default: return 0;
 	}
 }
@@ -12700,6 +12765,7 @@ static void fetch_round(data_t *d, int k) {
 	case FETCH_PRICES: pf_round(d); break;
 	case FETCH_SOLAR: fetch_solar(d); break;
 	case FETCH_DE_WEATHER: fetch_de_weather(d); break;
+	case FETCH_PLANTS: fetch_plants(d); break;
 	}
 }
 

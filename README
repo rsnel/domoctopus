@@ -1129,6 +1129,9 @@ default) in the section "fetch" (see domoctopus.jsonc):
               day_planner.latitude and longitude, into ned (211-214)
   de_weather  de_weather.py: German wind and sun, the temperature of De
               Bilt (Open-Meteo), into ned (201-203)
+  plants      plants_fetch.py: the outages of EDF's power stations (the
+              REMIT CSV), into plant_outage; the outages that are over
+              or withdrawn are deleted
 
 minute: every hour at that minute, as the cron lines; after a problem
 again in 5 minutes. A name for the client can be set in the section, it

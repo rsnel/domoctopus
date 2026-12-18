@@ -94,6 +94,75 @@ def de_weather(rnd, fails):
 		py = "error %s" % e
 	same("de_weather", py, c_rows("de_weather", text, now), fails)
 
+def c_plants(raw):
+	with tempfile.NamedTemporaryFile("wb", suffix=".csv", delete=False) as f:
+		f.write(raw)
+		path = f.name
+	try:
+		out = subprocess.run(["./test_fetchers", "plants", path], capture_output=True).stdout.decode("utf-8", "replace")
+	finally:
+		os.unlink(path)
+	if out.startswith("error"): return out.strip()
+	rows = {}
+	for line in out.splitlines():
+		f = [x.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\") for x in line.split("\t")]
+		rows[f[0]] = (int(f[1]), f[2], f[3], int(f[4]), int(f[5]), f[6], f[7], float(f[8]), float(f[9]), int(f[10]))
+	return rows
+
+def plants(rnd, fails):
+	import plants_fetch
+	q = lambda s: '"' + s.replace('"', '""') + '"' if rnd.random() < 0.7 or any(c in s for c in ';"\n') else s
+	names = ["PALUEL 2", "FLAMANVILLE 1", "BORT", "CATTENOM 1", "L'\xe9toile", "Saint-\u0152uvre", "A;B", 'Le "grand"']
+	fuels = ["Nucl\xe9aire", "R\xe9servoir hydraulique", "Charbon", "Gaz \u2013 fioul"]
+	def date():
+		r = rnd.random()
+		if r < 0.05: return ""
+		if r < 0.08: return "not a date"
+		y, mo, d = 2026, rnd.choice((3, 10, 12)), rnd.choice((1, 25, 29, 31, 28))
+		h, mi = rnd.choice((0, 2, 2, 3, 12, 23)), rnd.choice((0, 30))
+		if mo == 12 and d > 28: d = 28
+		if r < 0.2: return "%02d/%02d/%04d %02d:%02d" % (d, mo, y, h, mi)
+		if r < 0.3: return "%04d-%02d-%02d %02d:%02d" % (y, mo, d, h, mi)
+		return "%04d-%02d-%02d %02d:%02d:%02d" % (y, mo, d, h, mi, 0)
+	def mw():
+		return rnd.choice(["", "1330", "1 330", "1\xa0330", "1330,5", "900", "0", "abc", " 200 ", "1300.0"])
+	lines = ['"Export de toutes les versions ( le 03/12/2026 \xe0 11:26 )"',
+		'Status;Identifiant;"Num\xe9ro de version";Nom;Fili\xe8re;"Date de d\xe9but";"Date de fin";'
+		'Type;Cause;"Information compl\xe9mentaire";"Puissance maximale (MW)";"Puissance disponible (MW)";"Date de publication"']
+	for k in range(rnd.randrange(0, 40)):
+		if rnd.random() < 0.05:
+			lines.append("")
+			continue
+		f = [rnd.choice(["Active", "Inactive", "active", "ACTIVE", " Active", "Annul\xe9e"]),
+			"X%d" % rnd.randrange(0, 8), rnd.choice(["1", "2", "3", "x", " 2 ", "10"]),
+			q(rnd.choice(names)), q(rnd.choice(fuels)), q(date()), q(date()),
+			q(rnd.choice(["Planifi\xe9e", "Fortuite", "Chronique aFRR"])),
+			q(rnd.choice(["", "Avarie", "Travaux d'\xe9t\xe9", "deux\nlignes", "\u2018quote\u2019"])),
+			q(rnd.choice(["", "info"])), mw(), mw(), q(date())]
+		if rnd.random() < 0.05: f = f[:rnd.randrange(1, len(f))]
+		lines.append(";".join(f))
+	raw = ("\r\n".join(lines) + "\r\n").encode("cp1252", "replace")
+	try:
+		py = { o["id"]: (o["version"], o["name"], o["fuel"], o["start"], o["end"], o["type"], o["cause"],
+			o["pmax"], o["pavail"], o["published"] or 0) for o in plants_fetch.parse(raw) }
+	except plants_fetch.ApiError as e:
+		py = "error %s" % e
+	c = c_plants(raw)
+	if isinstance(py, str) or isinstance(c, str):
+		if isinstance(py, str) != isinstance(c, str):
+			fails.append("plants: python %s, C %s" % (py if isinstance(py, str) else "%d outages" % len(py),
+				c if isinstance(c, str) else "%d outages" % len(c)))
+		return 0
+	if py.keys() != c.keys():
+		fails.append("plants: ids python %s, C %s" % (sorted(py), sorted(c)))
+		return 0
+	for k in py:
+		a, b = py[k], c[k]
+		if a[:7] != b[:7] or abs(a[7] - b[7]) > 0.05 or abs(a[8] - b[8]) > 0.05 or a[9] != b[9]:
+			fails.append("plants: %s python %s, C %s" % (k, a, b))
+			return 0
+	return len(py)
+
 def main():
 	p = argparse.ArgumentParser()
 	p.add_argument("--rounds", type=int, default=200)
@@ -101,9 +170,12 @@ def main():
 	a = p.parse_args()
 	rnd = random.Random(a.seed)
 	fails = []
+	compared = 0
 	for k in range(a.rounds):
 		solar(rnd, fails)
 		de_weather(rnd, fails)
+		compared += plants(rnd, fails)
+	print("plants: %d outages compared" % compared)
 	for f in fails[:10]: print("FAIL", f)
 	print("test_fetch_diff: %d rounds, %d differences" % (a.rounds, len(fails)))
 	sys.exit(1 if fails else 0)
