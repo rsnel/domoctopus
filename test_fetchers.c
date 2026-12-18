@@ -24,6 +24,7 @@
 #include "openmeteo.h"
 #include "plants.h"
 #include "ned.h"
+#include "zp.h"
 
 static int n_checks, n_failures;
 #define CHECK(cond, ...) do { \
@@ -209,6 +210,41 @@ static void test_ned(void) {
 	fx_rows_free(&rows);
 }
 
+static void test_zp(void) {
+	const char *el = "{\"data\": {\"chart\": {\"series\": {\"prices\": ["
+		"{\"start_date\": \"2026-12-03T23:15:00+00:00\", \"end_date\": \"2026-12-03T23:30:00+00:00\", "
+		"\"price_tax_included\": {\"amount\": 2534000}, \"price_tax_excluded\": {\"amount\": 1500000}}, "
+		"{\"start_date\": \"2026-12-03T23:00:00+00:00\", \"end_date\": \"2026-12-03T23:15:00+00:00\", "
+		"\"price_tax_included\": {\"amount\": 2500000}, \"price_tax_excluded\": {\"amount\": 1480000}}, "
+		"{\"start_date\": \"2026-12-03T23:30:00+00:00\", \"end_date\": \"2026-12-03T23:45:00+00:00\"}]}}}}";
+	const char *gas = "{\"data\": {\"chart\": {\"series\": {\"prices\": ["
+		"{\"start_date\": \"2026-12-03T05:00:00+00:00\", \"end_date\": \"2026-12-04T05:00:00+00:00\", "
+		"\"price_tax_included\": {\"amount\": 18337612}}]}}}}";
+	zp_rows_t rows = { 0 };
+	char err[256] = "", a[ZP_TOKEN_MAX] = "", r[ZP_TOKEN_MAX] = "R1", *q;
+	long long exp;
+
+	CHECK(zp_prices(el, "electricity", &rows, err, sizeof(err)) == 0 && rows.n == 2 && rows.r[0].start == 1796338800 &&
+			rows.r[1].end == 1796340600 && fabs(rows.r[0].incl - 0.25) < 1e-9 && fabs(rows.r[1].excl - 0.15) < 1e-9,
+			"zonneplan: electricity sorted, the one without a price skipped (%s)", err);
+	CHECK(zp_prices(gas, "gas", &rows, err, sizeof(err)) == 0 && rows.n == 3 && !rows.r[2].has_excl &&
+			fabs(rows.r[2].incl - 1.8337612) < 1e-9, "zonneplan: gas without excl");
+	q = zp_sql(&rows, 7);
+	CHECK(q && strstr(q, "('electricity', 1796338800, 1796339700, 0.2500000, 0.1480000, 7, 7)") &&
+			strstr(q, "('gas', 1796274000, 1796360400, 1.8337612, NULL, 7, 7)\nON DUPLICATE KEY UPDATE") &&
+			strstr(q, "zp_first = COALESCE(zp_first, VALUES(zp_first));"), "zonneplan: the SQL of the script");
+	free(q);
+	CHECK(zp_prices("{\"data\": {}}", "gas", &rows, err, sizeof(err)) == -1 && strstr(err, "no data.chart.series.prices"),
+			"zonneplan: no prices: an error");
+	zp_rows_free(&rows);
+	CHECK(zp_token("{\"access_token\": \"A2\", \"refresh_token\": \"R2\", \"expires_in\": 3600}", 100, a, r, &exp,
+			err, sizeof(err)) == 0 && !strcmp(a, "A2") && !strcmp(r, "R2") && exp == 3700, "zonneplan: a token");
+	CHECK(zp_token("{\"access_token\": \"A3\"}", 100, a, r, &exp, err, sizeof(err)) == 0 && !strcmp(a, "A3") &&
+			!strcmp(r, "R2") && exp == 3700, "zonneplan: no refresh token: the old one stays, an hour");
+	CHECK(zp_token("{\"error\": \"invalid_grant\"}", 100, a, r, &exp, err, sizeof(err)) == -1 && !strcmp(a, "A3"),
+			"zonneplan: no access token: an error");
+}
+
 int main(int argc, char *argv[]) {
 	if (argc == 5 && !strcmp(argv[1], "ned_spans")) {
 		/* the paths every type and activity would ask: today days_back days_ahead (today: days since 1970) */
@@ -227,6 +263,19 @@ int main(int argc, char *argv[]) {
 	if (argc >= 3 && argc <= 5) {
 		/* the rows of an answer: start type cls cap vol */
 		char err[256] = "", *text = slurp(argv[2]);
+		if (text && !strcmp(argv[1], "zp_prices") && argc > 3) {
+			/* the SQL of the prices of kind, at time 7 */
+			zp_rows_t rows = { 0 };
+			if (zp_prices(text, argv[3], &rows, err, sizeof(err))) {
+				printf("error %s\n", err);
+				return 1;
+			}
+			char *q = zp_sql(&rows, 7);
+			printf("%s", q ? q : "");
+			free(q);
+			zp_rows_free(&rows);
+			return 0;
+		}
 		if (text && !strcmp(argv[1], "ned_page") && argc > 4) {
 			/* start type cls cap vol upd per row, then records skipped next */
 			fx_rows_t rows = { 0 };
@@ -279,6 +328,7 @@ int main(int argc, char *argv[]) {
 	test_openmeteo();
 	test_plants();
 	test_ned();
+	test_zp();
 	printf("test_fetchers: %d checks, %d failures\n", n_checks, n_failures);
 	return n_failures != 0;
 }

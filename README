@@ -1139,6 +1139,17 @@ default) in the section "fetch" (see domoctopus.jsonc):
               Cloudflare, which refuses some clients (error 1010): set
               user_agent. A part that fails is reported (the pill
               "problem"), the other parts are stored anyway.
+  zonneplan   zonneplan_fetch.py: the prices of the Zonneplan contract
+              (electricity per quarter, gas per gas day), into
+              zonneplan_price. The login is in the table zonneplan_token
+              (one row): log in once with the script and put it there,
+              zonneplan_fetch.py --login <e-mail> --token-sql | mariadb
+              stroom (or, already logged in: --token-sql alone). Zonneplan
+              replaces the refresh token at every refresh, and domoctopus
+              saves the new one at once (when that fails it keeps it and
+              tries again), so remove the cron line of the script first:
+              two that refresh the same login lock each other out. A
+              refused refresh asks for a new login (not tried again).
 
 minute: every hour at that minute, as the cron lines; after a problem
 again in 5 minutes. A name for the client can be set in the section, it

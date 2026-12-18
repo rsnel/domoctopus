@@ -38,6 +38,14 @@
 #   zonneplan_fetch.py --sql                     INSERT statements for the table
 #                                                zonneplan_price (zonneplan_price.sql):
 #     zonneplan_fetch.py --sql | mariadb stroom  (e.g. every hour from cron)
+#   zonneplan_fetch.py --token-sql | mariadb stroom
+#                                                the login into the table
+#                                                zonneplan_token, for domoctopus
+#                                                (fetch.zonneplan), which refreshes
+#                                                it from then on: the token file is
+#                                                stale after that (and the cron line
+#                                                should go); with --login it logs in
+#                                                first (the question on stderr)
 #   zonneplan_fetch.py --selftest
 #
 # Only the standard library.
@@ -186,6 +194,13 @@ def sql(rows, now):
 		"\nON DUPLICATE KEY UPDATE zp_end = VALUES(zp_end), zp_incl = VALUES(zp_incl), zp_excl = VALUES(zp_excl),"
 		"\n\tzp_fetched = VALUES(zp_fetched), zp_first = COALESCE(zp_first, VALUES(zp_first));")
 
+def token_sql(tok, now):
+	"""the login as SQL for the table zonneplan_token (one row)"""
+	esc = lambda s: "'" + str(s).replace("\\", "\\\\").replace("'", "''") + "'"
+	return ("REPLACE INTO zonneplan_token (zt_id, zt_access, zt_refresh, zt_expires, zt_saved) VALUES "
+		"(1, %s, %s, %d, %d);" % (esc(tok["access_token"]), esc(tok["refresh_token"]),
+		int(tok.get("expires_at", 0)), now))
+
 def selftest():
 	class Answer(io.BytesIO):
 		status = 200
@@ -246,16 +261,33 @@ def selftest():
 		assert "('electricity', 1796338800, 1796339700, 0.2500000, 0.1480000, 7, 7)" in s, s
 		assert "('gas', 1796274000, 1796360400, 1.8337612, NULL, 7, 7)\nON DUPLICATE KEY UPDATE" in s, s
 		assert s.endswith("zp_first = COALESCE(zp_first, VALUES(zp_first));"), s
+		t = token_sql({ "access_token": "A'2", "refresh_token": "R\\2", "expires_at": 99.5 }, 7)
+		assert t == "REPLACE INTO zonneplan_token (zt_id, zt_access, zt_refresh, zt_expires, zt_saved) VALUES " \
+			"(1, 'A''2', 'R\\\\2', 99, 7);", t
 	print("selftest OK")
 
 def main():
 	p = argparse.ArgumentParser(description="Zonneplan electricity and gas prices")
 	p.add_argument("--login", metavar="EMAIL", help="log in once (a code is e-mailed)")
 	p.add_argument("--sql", action="store_true", help="INSERT statements for the table zonneplan_price")
+	p.add_argument("--token-sql", action="store_true", help="the login as SQL for the table "
+		"zonneplan_token (domoctopus, fetch.zonneplan, refreshes it from then on)")
 	p.add_argument("--selftest", action="store_true")
 	a = p.parse_args()
 	if a.selftest:
 		selftest()
+		return
+	if a.token_sql:
+		if a.login:
+			def ask(prompt):
+				print(prompt, end="", file=sys.stderr, flush=True)
+				return sys.stdin.readline()
+			tok = login(a.login, ask)
+		else:
+			tok = load_token()
+		print(token_sql(tok, int(time.time())))
+		print("zonneplan_fetch: the login is for domoctopus now (it refreshes it): %s is stale after this, "
+			"remove the cron line of this script" % TOKEN_FILE, file=sys.stderr)
 		return
 	if a.login:
 		login(a.login)

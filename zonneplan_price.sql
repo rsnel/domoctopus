@@ -59,3 +59,16 @@ FROM zonneplan_price
 JOIN v_gas_price AS g ON g.egsi_start = (SELECT MAX(egsi_start) FROM egsi
 	WHERE egsi_start <= zp_start + 3600)
 WHERE zp_kind = 'gas';
+
+-- the login for domoctopus (fetch.zonneplan): one row, put in with
+-- zonneplan_fetch.py --token-sql | mariadb stroom; domoctopus refreshes
+-- it and saves the new refresh token at once (Zonneplan replaces it at
+-- every refresh): whoever can read it can see the account
+CREATE TABLE IF NOT EXISTS zonneplan_token (
+	zt_id TINYINT NOT NULL,			-- 1
+	zt_access TEXT NOT NULL,
+	zt_refresh TEXT NOT NULL,
+	zt_expires BIGINT NOT NULL,		-- unix time
+	zt_saved BIGINT NOT NULL,		-- when it was saved
+	PRIMARY KEY (zt_id)
+);

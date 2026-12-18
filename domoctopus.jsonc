@@ -185,7 +185,11 @@
 		"plants": { "enabled": true, "minute": 53 },
 		// wind, solar and load of NED (ned_fetch.py), into ned; the key
 		// from $NED_KEY or the file
-		"ned": { "enabled": true, "minute": 17, "days_back": 2, "days_ahead": 7, "key_file": "~/.ned.key" }
+		"ned": { "enabled": true, "minute": 17, "days_back": 2, "days_ahead": 7, "key_file": "~/.ned.key" },
+		// the prices of a Zonneplan contract (zonneplan_fetch.py), the
+		// login in the table zonneplan_token (zonneplan_fetch.py
+		// --token-sql | mariadb stroom)
+		"zonneplan": { "enabled": false, "minute": 37 }
 	},
 
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on

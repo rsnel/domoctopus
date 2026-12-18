@@ -59,6 +59,7 @@
 #include "openmeteo.h"
 #include "plants.h"
 #include "ned.h"
+#include "zp.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -12937,6 +12938,181 @@ static void fetch_ned(data_t *d) {
 			(dberr || failed) && !stored ? now + 300 : fetch_hourly(now, c->fetch_ned_minute), result);
 }
 
+/* the login of Zonneplan (the table zonneplan_token): read every round,
+ * unless a refreshed one couldn't be saved yet (dirty: then this one is
+ * the only one left); refused: the refresh token Zonneplan refused (not
+ * tried again: a new login is needed) */
+static struct {
+	char access[ZP_TOKEN_MAX], refresh[ZP_TOKEN_MAX], refused[ZP_TOKEN_MAX];
+	unsigned long access_len, refresh_len;
+	long long expires;
+	int dirty, found;
+} zp_tok;
+
+static void zp_token_row(void *priv) {
+	(void)priv;
+	zp_tok.access[zp_tok.access_len < ZP_TOKEN_MAX ? zp_tok.access_len : ZP_TOKEN_MAX - 1] = '\0';
+	zp_tok.refresh[zp_tok.refresh_len < ZP_TOKEN_MAX ? zp_tok.refresh_len : ZP_TOKEN_MAX - 1] = '\0';
+	zp_tok.found = 1;
+}
+
+/* 1 read, 0 no row, -1 an error */
+static int zp_token_load(data_t *d) {
+	MYSQL_BIND result[3] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = zp_tok.access, .buffer_length = ZP_TOKEN_MAX - 1,
+			.length = &zp_tok.access_len },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = zp_tok.refresh, .buffer_length = ZP_TOKEN_MAX - 1,
+			.length = &zp_tok.refresh_len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &zp_tok.expires },
+	};
+
+	zp_tok.found = 0;
+	if (do_mysql_query_rows(d, result, "SELECT zt_access, zt_refresh, zt_expires FROM zonneplan_token WHERE zt_id = 1",
+				NULL, zp_token_row, NULL)) return -1;
+	return zp_tok.found;
+}
+
+static int zp_token_save(data_t *d, long long now) {
+	unsigned long la = strlen(zp_tok.access), lr = strlen(zp_tok.refresh);
+	MYSQL_BIND b[4] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = zp_tok.access, .buffer_length = la, .length = &la },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = zp_tok.refresh, .buffer_length = lr, .length = &lr },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &zp_tok.expires },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &now },
+	};
+
+	return do_mysql_query(d, NULL, "REPLACE INTO zonneplan_token (zt_id, zt_access, zt_refresh, zt_expires, zt_saved) "
+			"VALUES (1, ?, ?, ?, ?)", b) < 0 ? -1 : 0;
+}
+
+/* a GET (post NULL) or POST of the API of the Zonneplan app, as its app
+ * does (the headers of zonneplan_fetch.py); the answer, NULL with err when
+ * it isn't 200 */
+static char *zp_call(const config_t *c, const char *url, const char *post, int bearer, long *code, char *err, size_t errsize) {
+	static char auth[ZP_TOKEN_MAX + 32];
+	const char *headers[] = { "Content-Type: application/json;charset=utf-8", "Accept: application/json",
+		"x-app-version: " ZP_APP_VERSION, "x-app-environment: production", bearer ? auth : NULL, NULL };
+	char *text;
+
+	snprintf(auth, sizeof(auth), "Authorization: Bearer %s", zp_tok.access);
+	text = fetch_http(c, url, headers, post, 8 << 20, 30, code, err, errsize);
+	memset(auth, 0, sizeof(auth));
+	if (text && *code != 200) {
+		char body[160];
+		snprintf(body, sizeof(body), "%s", text);
+		for (char *p = body; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
+		if (*code == 429) snprintf(err, errsize, "rate limited (HTTP 429)");
+		else snprintf(err, errsize, "HTTP %ld: %s", *code, body);
+		free(text);
+		return NULL;
+	}
+	return text;
+}
+
+#define ZP_LOGIN "log in: zonneplan_fetch.py --login <e-mail address> --token-sql | mariadb stroom"
+
+/* the prices of the Zonneplan contract (as zonneplan_fetch.py --sql):
+ * electricity per quarter and gas per gas day, with the login in the
+ * database */
+static void fetch_zonneplan(data_t *d) {
+	const config_t *c = &d->cfg;
+	char err[300] = "", result[256];
+	time_t now = time(NULL);
+	zp_rows_t rows = { 0 };
+	int problem = 1, downloaded = 0, stored = 0, ne = 0;
+	time_t next = fetch_hourly(now, c->fetch_zp_minute);
+	long code;
+
+	if (!zp_tok.dirty) {
+		int r = zp_token_load(d);
+		if (r < 0) {
+			snprintf(result, sizeof(result), "reading zonneplan_token failed");
+			next = now + 300;
+			goto out;
+		}
+		if (!r) {
+			snprintf(result, sizeof(result), "no login in zonneplan_token: " ZP_LOGIN);
+			next = now + 300;
+			goto out;
+		}
+	}
+	if (zp_tok.expires - 120 <= now) {
+		char *post, *text;
+		json_t *j;
+		if (!strcmp(zp_tok.refresh, zp_tok.refused)) {
+			snprintf(result, sizeof(result), "the login was refused, " ZP_LOGIN);
+			next = now + 300;
+			goto out;
+		}
+		j = json_pack("{s: s, s: s}", "grant_type", "refresh_token", "refresh_token", zp_tok.refresh);
+		post = json_dumps(j, JSON_COMPACT);
+		json_decref(j);
+		downloaded = 1;
+		text = zp_call(c, ZP_TOKEN, post, 0, &code, err, sizeof(err));
+		if (post) memset(post, 0, strlen(post));
+		free(post);
+		if (!text) {
+			if (code == 400 || code == 401) {
+				snprintf(zp_tok.refused, sizeof(zp_tok.refused), "%s", zp_tok.refresh);
+				snprintf(result, sizeof(result), "the refresh was refused (%.80s), " ZP_LOGIN, err);
+			} else snprintf(result, sizeof(result), "refreshing the login: %.200s", err);
+			next = now + 300;
+			goto out;
+		}
+		if (zp_token(text, now, zp_tok.access, zp_tok.refresh, &zp_tok.expires, err, sizeof(err))) {
+			memset(text, 0, strlen(text));
+			free(text);
+			snprintf(result, sizeof(result), "refreshing the login: %.200s", err);
+			next = now + 300;
+			goto out;
+		}
+		memset(text, 0, strlen(text));
+		free(text);
+		zp_tok.dirty = 1;
+		VERBOSE("fetch zonneplan: the login refreshed");
+	}
+	if (zp_tok.dirty) {
+		if (zp_token_save(d, now)) {
+			/* the old refresh token may not work anymore: keep this one */
+			snprintf(result, sizeof(result), "saving the refreshed login failed (kept, tried again)");
+			next = now + 300;
+			goto out;
+		}
+		zp_tok.dirty = 0;
+	}
+	for (int k = 0; k < 2; k++) {
+		const char *kind = k ? "gas" : "electricity";
+		char *text = zp_call(c, k ? ZP_CHART_GAS : ZP_CHART_ELECTRICITY, NULL, 1, &code, err, sizeof(err));
+		downloaded = 1;
+		if (!text || zp_prices(text, kind, &rows, err, sizeof(err))) {
+			snprintf(result, sizeof(result), "%s: %.200s", kind, err);
+			free(text);
+			next = now + 300;
+			goto out;
+		}
+		free(text);
+		if (!k) ne = rows.n;
+	}
+	if (!rows.n) {
+		snprintf(result, sizeof(result), "no prices in the answer");
+		next = now + 300;
+		goto out;
+	}
+	char *q = zp_sql(&rows, now);
+	if (!q || do_mysql_query(d, NULL, q, NULL) < 0) {
+		snprintf(result, sizeof(result), "storing failed");
+		next = now + 300;
+	} else {
+		snprintf(result, sizeof(result), "%d electricity and %d gas prices stored", ne, rows.n - ne);
+		stored = rows.n;
+		problem = 0;
+	}
+	free(q);
+out:
+	zp_rows_free(&rows);
+	fetch_done(d, FETCH_ZONNEPLAN, problem, downloaded, stored, next, result);
+}
+
 /* which fetchers are on, and their round */
 static int fetch_on(const config_t *c, int k) {
 	switch (k) {
@@ -12945,6 +13121,7 @@ static int fetch_on(const config_t *c, int k) {
 	case FETCH_DE_WEATHER: return c->fetch_de;
 	case FETCH_PLANTS: return c->fetch_plants;
 	case FETCH_NED: return c->fetch_ned;
+	case FETCH_ZONNEPLAN: return c->fetch_zp;
 	default: return 0;
 	}
 }
@@ -12956,6 +13133,7 @@ static void fetch_round(data_t *d, int k) {
 	case FETCH_DE_WEATHER: fetch_de_weather(d); break;
 	case FETCH_PLANTS: fetch_plants(d); break;
 	case FETCH_NED: fetch_ned(d); break;
+	case FETCH_ZONNEPLAN: fetch_zonneplan(d); break;
 	}
 }
 

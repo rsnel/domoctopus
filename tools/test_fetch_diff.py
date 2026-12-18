@@ -242,6 +242,55 @@ def ned_spans(rnd, fails):
 	if c != asked:
 		fails.append("ned spans %s %d %d: python %s, C %s" % (today, back, ahead, asked[:3], c[:3]))
 
+def zonneplan(rnd, fails):
+	import zonneplan_fetch, datetime
+	def date():
+		r = rnd.random()
+		if r < 0.04: return rnd.choice([None, "", 0])
+		if r < 0.06: return "soon"
+		t = 1796338800 + 900*rnd.randrange(-400, 400)
+		d = datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+		return d.strftime("%Y-%m-%dT%H:%M:%S") + rnd.choice(["+00:00", "Z", ".000000+00:00"])
+	def amount():
+		r = rnd.random()
+		if r < 0.05: return None
+		if r < 0.1: return {}
+		if r < 0.13: return { "amount": None }
+		return { "amount": rnd.choice([rnd.randrange(-5000000, 50000000), 2534000, 0, rnd.random()*1e7]) }
+	prices = []
+	for k in range(rnd.randrange(0, 40)):
+		p = {}
+		if rnd.random() < 0.97: p["start_date"] = date()
+		if rnd.random() < 0.97: p["end_date"] = date()
+		a = amount()
+		if a is not None: p["price_tax_included"] = a
+		if rnd.random() < 0.7: p["price_tax_excluded"] = amount()
+		prices.append(p)
+	answer = { "data": { "chart": { "series": { "prices": prices } } } }
+	if rnd.random() < 0.03: answer = { "data": { "chart": {} } }
+	kind = rnd.choice(["electricity", "gas"])
+	class Answer(io.BytesIO):
+		status = 200
+		def __enter__(self): return self
+		def __exit__(self, *a): pass
+	try:
+		py = zonneplan_fetch.sql([(kind,) + r for r in zonneplan_fetch.prices(kind, "T",
+			lambda req, timeout=None: Answer(json.dumps(answer).encode()))], 7)
+	except Exception as e:
+		py = "error"
+	with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+		json.dump(answer, f)
+		path = f.name
+	try:
+		c = subprocess.run(["./test_fetchers", "zp_prices", path, kind], capture_output=True, text=True).stdout
+	finally:
+		os.unlink(path)
+	if c.startswith("error"): c = "error"
+	if c != py:
+		fails.append("zonneplan: python %r, C %r (%s)" % (py[:200], c[:200], json.dumps(answer)[:300]))
+		return 0
+	return py.count("\n(") + py.count("VALUES\n(")
+
 def main():
 	p = argparse.ArgumentParser()
 	p.add_argument("--rounds", type=int, default=200)
@@ -249,14 +298,15 @@ def main():
 	a = p.parse_args()
 	rnd = random.Random(a.seed)
 	fails = []
-	compared = ned_rows = 0
+	compared = ned_rows = zp_rows = 0
 	for k in range(a.rounds):
 		solar(rnd, fails)
 		de_weather(rnd, fails)
 		compared += plants(rnd, fails)
 		ned_rows += ned(rnd, fails)
 		ned_spans(rnd, fails)
-	print("plants: %d outages compared, ned: %d rows" % (compared, ned_rows))
+		zp_rows += zonneplan(rnd, fails)
+	print("plants: %d outages compared, ned: %d rows, zonneplan: %d prices" % (compared, ned_rows, zp_rows))
 	for f in fails[:10]: print("FAIL", f)
 	print("test_fetch_diff: %d rounds, %d differences" % (a.rounds, len(fails)))
 	sys.exit(1 if fails else 0)
