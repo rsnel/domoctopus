@@ -19,7 +19,9 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
- * Meant for cron, every 6 minutes from 18:00 until midnight:
+ * domoctopus can do what cron does (fetch.gas, gas.c: the same, without
+ * -i and --report, and it takes the same lock); otherwise it is meant for
+ * cron, every 6 minutes from 18:00 until midnight:
  *
  *   0-59/6 18-23 * * *  /usr/local/bin/egsi_fetch.php
  *

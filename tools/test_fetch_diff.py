@@ -291,6 +291,123 @@ def zonneplan(rnd, fails):
 		return 0
 	return py.count("\n(") + py.count("VALUES\n(")
 
+def gas(rnd, fails):
+	"""a random scenario through egsi_fetch.php (SQLite) and gas_run (C),
+	the tables compared after every run"""
+	import sqlite3, datetime, shutil
+	from zoneinfo import ZoneInfo
+	AMS = ZoneInfo("Europe/Amsterdam")
+	T = tempfile.mkdtemp(prefix="test_gas_")
+	ans, db, state = T + "/answers", T + "/egsi.db", T + "/state"
+	os.mkdir(ans)
+	con = sqlite3.connect(db)
+	con.execute("CREATE TABLE egsi (egsi_id INTEGER PRIMARY KEY AUTOINCREMENT, prev_egsi_id INTEGER, egsi_start BIGINT, egsi_price DOUBLE)")
+	con.execute("CREATE TABLE gas_quote (gas_quote_start BIGINT NOT NULL, gas_quote_source VARCHAR(16) NOT NULL, "
+		"gas_quote_end BIGINT NOT NULL, gas_quote_price DOUBLE NOT NULL, gas_quote_first BIGINT NOT NULL, "
+		"gas_quote_last BIGINT NOT NULL, PRIMARY KEY (gas_quote_start, gas_quote_source))")
+	con.commit()
+	open(state, "w").close()
+	def gas_day(d):
+		s = datetime.datetime(d.year, d.month, d.day, 6, tzinfo=AMS)
+		n = d + datetime.timedelta(days=1)
+		e = datetime.datetime(n.year, n.month, n.day, 6, tzinfo=AMS)
+		return int(s.timestamp()), int(e.timestamp())
+	def z(t, frac=False):
+		return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime(
+			"%Y-%m-%dT%H:%M:%S" + (".000Z" if frac else "Z"))
+	def price():
+		return round(rnd.uniform(0.2, 0.6), rnd.choice([5, 5, 6, 7]))
+	base = rnd.choice([datetime.date(2026, 3, 27), datetime.date(2026, 10, 23), datetime.date(2026, 12, 1),
+		datetime.date(2027, 3, 26), datetime.date(2026, 7, 10)]) + datetime.timedelta(days=rnd.randrange(0, 4))
+	now = int(datetime.datetime(base.year, base.month, base.day, rnd.choice([0, 9, 18, 19, 23]), rnd.randrange(0, 60),
+		tzinfo=AMS).timestamp())
+	truth = {}
+	def write(day, today):
+		d = day.strftime("%d-%m-%Y")
+		s, e = gas_day(day)
+		p = truth.setdefault(day, price())
+		r = rnd.random()
+		if r < 0.6:	# energyzero
+			if rnd.random() < 0.03: text = '{"nobase": 1}'
+			elif rnd.random() < 0.02: text = '{"base": [{"start": "%s", "end": "%s", "price": {"value": 0.3}}]}' % (z(s), z(s + 3600))
+			else:
+				q = p if rnd.random() < 0.85 else round(p + rnd.choice([0.003, 0.01, -0.02]), 5)
+				items = [{"start": z(s), "end": z(e), "price": {"value": q if rnd.random() < 0.9 else str(q)}}]
+				text = json.dumps({"base": items})
+			open("%s/%s.json" % (ans, d), "w").write(text)
+		r = rnd.random()
+		if r < 0.6:	# frank
+			if rnd.random() < 0.04:
+				text = '{"errors": [{"message": "no prices"}], "data": null}'
+			else:
+				q = p if rnd.random() < 0.85 else round(p + rnd.choice([0.003, 0.01, -0.02]), 5)
+				kind = rnd.random()
+				if kind < 0.6:	# per hour from the start of the gas day
+					items = [{"from": z(t, True), "till": z(t + 3600, True), "marketPrice": q, "perUnit": "M3"}
+						for t in range(s, e, 3600)]
+				elif kind < 0.8:	# per hour of the date (the first hours: the gas day before)
+					m0 = int(datetime.datetime(day.year, day.month, day.day, tzinfo=AMS).timestamp())
+					items = [{"from": z(t, True), "marketPrice": q if t >= s else truth.get(day - datetime.timedelta(days=1), q)}
+						for t in range(m0, m0 + 24*3600, 3600)]
+				else:
+					items = [{"from": z(s, True), "marketPrice": q}]
+				if items and rnd.random() < 0.05: items[-1]["marketPrice"] = round(q + 0.001, 5)
+				if items and rnd.random() < 0.05: items[-1]["marketPrice"] = q + 0.000004
+				text = json.dumps({"data": {"marketPrices": {"gasPrices": items}}})
+			open("%s/frank-%s.json" % (ans, day.strftime("%Y-%m-%d")), "w").write(text)
+	def dump_php():
+		rows = con.execute("SELECT egsi_id, prev_egsi_id, egsi_start, egsi_price FROM egsi").fetchall()
+		starts = { r[0]: r[2] for r in rows }
+		e = sorted("%d %s %s" % (r[2], "N" if r[3] is None else "%.5f" % r[3], starts.get(r[1], "-")) for r in rows)
+		q = sorted("%d %s %d %.5f %d %d" % r for r in con.execute("SELECT gas_quote_start, gas_quote_source, "
+			"gas_quote_end, gas_quote_price, gas_quote_first, gas_quote_last FROM gas_quote"))
+		return e, q
+	def dump_c():
+		e, q = [], []
+		lines = open(state).read().split("\n")
+		rows = [l.split() for l in lines if l.startswith("e ")]
+		starts = { r[1]: r[3] for r in rows }
+		e = sorted("%s %s %s" % (r[3], "N" if r[4] == "N" else "%.5f" % float(r[4]), starts.get(r[2], "-")) for r in rows)
+		q = sorted("%s %s %s %.5f %s %s" % (f[1], f[2], f[3], float(f[4]), f[5], f[6]) for f in
+			(l.split() for l in lines if l.startswith("q ")))
+		return e, q
+	try:
+		for step in range(rnd.randrange(1, 7)):
+			today = datetime.datetime.fromtimestamp(now, AMS).date()
+			# mostly consecutive dates (as the sources publish), sometimes a stray one
+			for k in range(rnd.randrange(-1, 3), rnd.randrange(0, 4)):
+				write(today + datetime.timedelta(days=k), today)
+			for k in range(rnd.randrange(0, 3)):
+				write(today + datetime.timedelta(days=rnd.randrange(-2, 9)), today)
+			if rnd.random() < 0.1:	# a manual quote (egsi_fetch.php -i) in both
+				day = today + datetime.timedelta(days=rnd.randrange(-1, 2))
+				s, e = gas_day(day)
+				p = price()
+				p = round(p, 5)
+				con.execute("REPLACE INTO gas_quote VALUES (?, 'manual', ?, ?, ?, ?)", (s, e, p, now, now))
+				con.commit()
+				lines = [l for l in open(state).read().split("\n") if l and not l.startswith("q %d manual " % s)]
+				lines.append("q %d manual %d %.17g %d %d" % (s, e, p, now, now))
+				open(state, "w").write("\n".join(lines) + "\n")
+			php = subprocess.run(["php", "egsi_fetch.php", "--dsn", "sqlite:" + db, "--testdir", ans, "-n", "--now", str(now)],
+				capture_output=True, text=True)
+			c = subprocess.run(["./test_fetchers", "gas_run", state, ans, str(now)], capture_output=True, text=True)
+			con.commit()
+			pe, pq = dump_php()
+			ce, cq = dump_c()
+			if (php.returncode != 0) != (c.returncode != 0) or pe != ce or pq != cq:
+				fails.append("gas at %s: php %d %r, C %d %r; egsi php %s C %s; quotes php %s C %s" % (
+					datetime.datetime.fromtimestamp(now, AMS), php.returncode, (php.stdout + php.stderr)[-300:],
+					c.returncode, c.stdout[-300:], pe[-6:], ce[-6:], [x for x in pq if x not in cq][:4],
+					[x for x in cq if x not in pq][:4]))
+				return 0
+			if php.returncode: break	# a fatal answer: as cron, it stays until someone looks
+			now += rnd.choice([360, 360, 1800, 3600, 6*3600, 86400, 2*86400])
+		return len(pe)
+	finally:
+		con.close()
+		shutil.rmtree(T)
+
 def main():
 	p = argparse.ArgumentParser()
 	p.add_argument("--rounds", type=int, default=200)
@@ -298,7 +415,7 @@ def main():
 	a = p.parse_args()
 	rnd = random.Random(a.seed)
 	fails = []
-	compared = ned_rows = zp_rows = 0
+	compared = ned_rows = zp_rows = gas_rows = 0
 	for k in range(a.rounds):
 		solar(rnd, fails)
 		de_weather(rnd, fails)
@@ -306,7 +423,9 @@ def main():
 		ned_rows += ned(rnd, fails)
 		ned_spans(rnd, fails)
 		zp_rows += zonneplan(rnd, fails)
-	print("plants: %d outages compared, ned: %d rows, zonneplan: %d prices" % (compared, ned_rows, zp_rows))
+		if k%4 == 0: gas_rows += gas(rnd, fails)
+	print("plants: %d outages compared, ned: %d rows, zonneplan: %d prices, gas: %d egsi rows" % (compared, ned_rows,
+		zp_rows, gas_rows))
 	for f in fails[:10]: print("FAIL", f)
 	print("test_fetch_diff: %d rounds, %d differences" % (a.rounds, len(fails)))
 	sys.exit(1 if fails else 0)

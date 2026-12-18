@@ -16,6 +16,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <termios.h>
 #include <time.h>
 #include <mosquitto.h>
@@ -60,6 +61,7 @@
 #include "plants.h"
 #include "ned.h"
 #include "zp.h"
+#include "gas.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -13113,6 +13115,293 @@ out:
 	fetch_done(d, FETCH_ZONNEPLAN, problem, downloaded, stored, next, result);
 }
 
+/* the tables egsi and gas_quote for gas.c */
+typedef struct gas_rows_s {
+	/* a row of an answer */
+	long long id, start, end, first, has_price;
+	double price;
+	my_bool price_null;
+	char source[17];
+	unsigned long source_len;
+	/* what was found */
+	int n;
+	gas_quote_t *q;
+	int nq, size;
+} gas_rows_t;
+
+static void gas_count_row(void *priv) {
+	((gas_rows_t*)priv)->n++;
+}
+
+static int gas_db_quote_get(void *priv, long long start, const char *source, double *price) {
+	gas_rows_t r = { 0 };
+	unsigned long len = strlen(source);
+	MYSQL_BIND par[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char*)source, .buffer_length = len, .length = &len },
+	};
+	MYSQL_BIND res[1] = { { .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.price } };
+
+	if (do_mysql_query_rows(priv, res, "SELECT gas_quote_price FROM gas_quote WHERE gas_quote_start = ? "
+				"AND gas_quote_source = ?", par, gas_count_row, &r)) return -1;
+	if (r.n) *price = r.price;
+	return r.n > 0;
+}
+
+static int gas_db_quote_add(void *priv, long long start, const char *source, long long end, double price, long long now) {
+	unsigned long len = strlen(source);
+	MYSQL_BIND par[6] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char*)source, .buffer_length = len, .length = &len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &end },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &price },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &now },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &now },
+	};
+
+	return do_mysql_query(priv, NULL, "INSERT INTO gas_quote (gas_quote_start, gas_quote_source, gas_quote_end, "
+			"gas_quote_price, gas_quote_first, gas_quote_last) VALUES (?, ?, ?, ?, ?, ?)", par) < 0 ? -1 : 0;
+}
+
+static int gas_db_quote_set(void *priv, long long start, const char *source, double price, long long now) {
+	unsigned long len = strlen(source);
+	MYSQL_BIND par[4] = {
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &price },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &now },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char*)source, .buffer_length = len, .length = &len },
+	};
+
+	return do_mysql_query(priv, NULL, "UPDATE gas_quote SET gas_quote_price = ?, gas_quote_last = ? "
+			"WHERE gas_quote_start = ? AND gas_quote_source = ?", par) < 0 ? -1 : 0;
+}
+
+static void gas_quote_row(void *priv) {
+	gas_rows_t *r = priv;
+
+	if (r->nq == r->size) {
+		int ns = r->size ? 2*r->size : 64;
+		gas_quote_t *nq = realloc(r->q, ns*sizeof(*nq));
+		if (!nq) return;
+		r->q = nq;
+		r->size = ns;
+	}
+	gas_quote_t *q = &r->q[r->nq++];
+	memset(q, 0, sizeof(*q));
+	q->start = r->start;
+	q->end = r->end;
+	q->price = r->price;
+	q->first = r->first;
+	snprintf(q->source, sizeof(q->source), "%.*s", (int)(r->source_len < 16 ? r->source_len : 16), r->source);
+}
+
+static int gas_db_quotes(void *priv, long long from, gas_quote_t **q, int *n) {
+	gas_rows_t r = { 0 };
+	MYSQL_BIND par[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND res[5] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.source, .buffer_length = sizeof(r.source) - 1, .length = &r.source_len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.end },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.price },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.first },
+	};
+
+	if (do_mysql_query_rows(priv, res, "SELECT gas_quote_start, gas_quote_source, gas_quote_end, gas_quote_price, "
+				"gas_quote_first FROM gas_quote WHERE gas_quote_start >= ? ORDER BY gas_quote_start", par,
+				gas_quote_row, &r)) {
+		free(r.q);
+		return -1;
+	}
+	*q = r.q;
+	*n = r.nq;
+	return 0;
+}
+
+static void gas_tail_row(void *priv) {
+	gas_rows_t *r = priv;
+
+	if (!r->n++) {
+		r->q = NULL;
+		r->first = r->id;	/* the first end */
+		r->end = r->start;
+		r->size = r->has_price;
+	}
+}
+
+static int gas_db_tail(void *priv, long long *id, long long *start, int *has_price) {
+	gas_rows_t r = { 0 };
+	MYSQL_BIND res[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.id },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.has_price },
+	};
+
+	if (do_mysql_query_rows(priv, res, "SELECT e.egsi_id, e.egsi_start, e.egsi_price IS NOT NULL FROM egsi AS e "
+				"LEFT JOIN egsi AS n ON n.prev_egsi_id = e.egsi_id WHERE n.egsi_id IS NULL", NULL,
+				gas_tail_row, &r)) return -1;
+	if (r.n == 1) {
+		*id = r.first;
+		*start = r.end;
+		*has_price = r.size;
+	}
+	return r.n;
+}
+
+static int gas_db_find(void *priv, long long start, long long *id, int *has_price, double *price) {
+	gas_rows_t r = { 0 };
+	MYSQL_BIND par[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start } };
+	MYSQL_BIND res[2] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.id },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.price, .is_null = &r.price_null },
+	};
+
+	if (do_mysql_query_rows(priv, res, "SELECT egsi_id, egsi_price FROM egsi WHERE egsi_start = ? LIMIT 1", par,
+				gas_count_row, &r)) return -1;
+	if (!r.n) return 0;
+	*id = r.id;
+	*has_price = !r.price_null;
+	*price = r.price;
+	return 1;
+}
+
+static int gas_db_fill(void *priv, long long id, const char *price) {
+	unsigned long len = strlen(price);
+	MYSQL_BIND par[2] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char*)price, .buffer_length = len, .length = &len },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &id },
+	};
+
+	return do_mysql_query(priv, NULL, "UPDATE egsi SET egsi_price = ? WHERE egsi_id = ?", par) < 0 ? -1 : 0;
+}
+
+static int gas_db_add(void *priv, long long prev, long long start, const char *price, long long *id) {
+	unsigned long len = price ? strlen(price) : 0;
+	my_bool prev_null = !prev, price_null = !price;
+	MYSQL_BIND par[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &prev, .is_null = &prev_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char*)(price ? price : ""), .buffer_length = len, .length = &len,
+			.is_null = &price_null },
+	};
+	// (the id of the new row: the statement's own insert id)
+	int r = do_mysql_query(priv, NULL, "INSERT INTO egsi (prev_egsi_id, egsi_start, egsi_price) VALUES (?, ?, ?)", par);
+
+	if (r <= 0) return -1;
+	*id = r;
+	return 0;
+}
+
+/* the sources of the gas price: EnergyZero (GET) and Frank (GraphQL) */
+typedef struct gas_ctx_s {
+	data_t *d;
+	char first[200];	/* the first error of a source */
+	int warnings;
+} gas_ctx_t;
+
+static char *gas_get(void *priv, const char *source, const char *date, char *err, size_t errsize) {
+	gas_ctx_t *g = priv;
+	const char *headers[] = { "Accept: application/json", "Content-Type: application/json", NULL };
+	char url[300], *post = NULL, *text;
+	long code;
+
+	if (!strcmp(source, "frank")) {
+		char query[200];
+		snprintf(query, sizeof(query), "query MarketPrices { marketPrices(date: \"%s\") { gasPrices { from till "
+				"marketPrice perUnit } } }", date);
+		json_t *j = json_pack("{s: s}", "query", query);
+		post = json_dumps(j, JSON_COMPACT);
+		json_decref(j);
+		snprintf(url, sizeof(url), "%s", GAS_FRANK);
+	} else snprintf(url, sizeof(url), "%s?energyType=ENERGY_TYPE_GAS&date=%.2s-%.2s-%.4s&interval=INTERVAL_DAY",
+			GAS_ENERGYZERO, date + 8, date + 5, date);
+	text = fetch_http(&g->d->cfg, url, headers, post, 4 << 20, 30, &code, err, errsize);
+	free(post);
+	if (!text) return NULL;
+	if (code == 404) {
+		free(text);
+		return strdup("");
+	}
+	if (code != 200) {
+		free(text);
+		snprintf(err, errsize, "HTTP %ld", code);
+		return NULL;
+	}
+	return text;
+}
+
+static void gas_say(void *priv, int level, const char *msg) {
+	gas_ctx_t *g = priv;
+
+	if (!level) VERBOSE("fetch gas: %s", msg);
+	else {
+		WARNING("fetch gas: %s", msg);
+		g->warnings++;
+	}
+	if (level == 2 && !g->first[0]) snprintf(g->first, sizeof(g->first), "%s", msg);
+}
+
+/* the next time of the cron line of egsi_fetch.php (every every minutes
+ * from from_hour until midnight) after now, plus a random wait of at most
+ * 4 minutes (as egsi_fetch.php: not everyone at the same second) */
+static time_t gas_next(time_t now, int from, int every) {
+	time_t t = (now/60 + 1)*60;
+	struct tm tm;
+	int wait = every*60 - 60 < 240 ? every*60 - 60 : 240;
+
+	for (int i = 0; i < 2*1440; i++, t += 60) {
+		localtime_r(&t, &tm);
+		if (tm.tm_hour >= from && tm.tm_min%every == 0) break;
+	}
+	return t + (wait > 0 ? random()%(wait + 1) : 0);
+}
+
+/* the gas price per gas day (as egsi_fetch.php -n from cron): the sources
+ * asked for what egsi doesn't have yet, every quote kept in gas_quote,
+ * the best one into egsi */
+static void fetch_gas_at(data_t *d, time_t now) {
+	const config_t *c = &d->cfg;
+	const gas_db_t db = { d, gas_db_quote_get, gas_db_quote_add, gas_db_quote_set, gas_db_quotes, gas_db_tail,
+		gas_db_find, gas_db_fill, gas_db_add };
+	gas_ctx_t g = { .d = d };
+	gas_run_t run = { 0 };
+	char err[300] = "", result[256], until[40] = "?";
+	int problem = 1, lock = open("/tmp/egsi_fetch.lock", O_RDWR | O_CREAT, 0644);
+
+	/* the lock of egsi_fetch.php: never both at the same time */
+	if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) {
+		snprintf(result, sizeof(result), "egsi_fetch.php is running (from cron?): remove its cron line");
+		if (lock >= 0) close(lock);
+		fetch_done(d, FETCH_GAS, 1, 0, 0, gas_next(now, c->fetch_gas_from, c->fetch_gas_every), result);
+		return;
+	}
+	int r = gas_run(&db, gas_get, gas_say, &g, now, &run, err, sizeof(err));
+	close(lock);
+	if (run.until) {
+		struct tm tm;
+		time_t u = run.until;
+		localtime_r(&u, &tm);
+		strftime(until, sizeof(until), "%a %d %b %H:%M", &tm);
+	}
+	if (r) snprintf(result, sizeof(result), "%.250s", err);
+	else if (run.nothing) {
+		snprintf(result, sizeof(result), "known until %s and quoted by every source: nothing asked", until);
+		problem = 0;
+	} else if (run.errors) snprintf(result, sizeof(result), "%d gas days stored; %.200s", run.stored, g.first);
+	else if (run.missing) snprintf(result, sizeof(result), "the gas price of tomorrow is still not known "
+			"(egsi_fetch.php -i: type it in)");
+	else {
+		snprintf(result, sizeof(result), "%d gas days stored, known until %s%s", run.stored, until,
+				run.mismatches ? " (the sources disagree: see the log)" : "");
+		problem = 0;
+	}
+	fetch_done(d, FETCH_GAS, problem, run.asked > 0, run.stored, gas_next(now, c->fetch_gas_from, c->fetch_gas_every),
+			result);
+}
+
+static void fetch_gas(data_t *d) {
+	fetch_gas_at(d, time(NULL));
+}
+
 /* which fetchers are on, and their round */
 static int fetch_on(const config_t *c, int k) {
 	switch (k) {
@@ -13122,6 +13411,7 @@ static int fetch_on(const config_t *c, int k) {
 	case FETCH_PLANTS: return c->fetch_plants;
 	case FETCH_NED: return c->fetch_ned;
 	case FETCH_ZONNEPLAN: return c->fetch_zp;
+	case FETCH_GAS: return c->fetch_gas;
 	default: return 0;
 	}
 }
@@ -13134,6 +13424,7 @@ static void fetch_round(data_t *d, int k) {
 	case FETCH_PLANTS: fetch_plants(d); break;
 	case FETCH_NED: fetch_ned(d); break;
 	case FETCH_ZONNEPLAN: fetch_zonneplan(d); break;
+	case FETCH_GAS: fetch_gas(d); break;
 	}
 }
 

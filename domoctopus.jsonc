@@ -189,7 +189,10 @@
 		// the prices of a Zonneplan contract (zonneplan_fetch.py), the
 		// login in the table zonneplan_token (zonneplan_fetch.py
 		// --token-sql | mariadb stroom)
-		"zonneplan": { "enabled": false, "minute": 37 }
+		"zonneplan": { "enabled": false, "minute": 37 },
+		// the gas price per gas day (egsi_fetch.php from cron; -i and
+		// --report stay the script): every 6 minutes from 18:00
+		"gas": { "enabled": true, "from_hour": 18, "every": 6 }
 	},
 
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on

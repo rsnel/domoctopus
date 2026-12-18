@@ -5,7 +5,7 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h
 
 # the tables and views, compiled in and applied by domoctopus when they
 # changed (schema.h); in this order: a view after what it uses
@@ -75,8 +75,8 @@ test_netwatch: test_netwatch.c netwatch.c netwatch.h
 test_pricefetch: test_pricefetch.c pricefetch.c pricefetch.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_pricefetch.c pricefetch.c -ljansson -lm
 
-FETCHERS = openmeteo.c plants.c ned.c zp.c
-test_fetchers: test_fetchers.c $(FETCHERS) openmeteo.h plants.h ned.h zp.h
+FETCHERS = openmeteo.c plants.c ned.c zp.c gas.c
+test_fetchers: test_fetchers.c $(FETCHERS) openmeteo.h plants.h ned.h zp.h gas.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_fetchers.c $(FETCHERS) -ljansson -lm
 
 test_schema: test_schema.c schema.c schema.h schema_sql.c

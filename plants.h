@@ -44,4 +44,7 @@ void plants_free(plant_outage_t *o, int n);
  * exist in March winter time (as Python's zoneinfo with fold 0) */
 long long cet_to_unix(int y, int mo, int d, int h, int mi, int s);
 
+/* the offset of French (and Dutch) time from UTC at t: 3600 or 7200 */
+int cet_offset(long long t);
+
 #endif /* INCLUDE_DOMOCTOPUS_PLANTS_H */

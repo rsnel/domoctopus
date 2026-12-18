@@ -17,7 +17,9 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
+#define _GNU_SOURCE
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -25,6 +27,7 @@
 #include "plants.h"
 #include "ned.h"
 #include "zp.h"
+#include "gas.h"
 
 static int n_checks, n_failures;
 #define CHECK(cond, ...) do { \
@@ -245,7 +248,274 @@ static void test_zp(void) {
 			"zonneplan: no access token: an error");
 }
 
+/* an in-memory database for gas_run: egsi and gas_quote */
+typedef struct mem_egsi_s { long long id, prev, start; int has_price; double price; } mem_egsi_t;
+static struct {
+	mem_egsi_t e[4096];
+	int ne;
+	gas_quote_t q[4096];
+	long long qlast[4096];
+	int nq;
+	long long next_id;
+	int fail_after;		/* statements until the database fails (-1: never) */
+} mem = { .fail_after = -1 };
+
+static int mem_fail(void) {
+	if (mem.fail_after < 0) return 0;
+	return mem.fail_after-- == 0 ? (mem.fail_after = 0, 1) : 0;
+}
+
+static int mem_quote_get(void *p, long long start, const char *source, double *price) {
+	(void)p;
+	if (mem_fail()) return -1;
+	for (int i = 0; i < mem.nq; i++) if (mem.q[i].start == start && !strcmp(mem.q[i].source, source)) {
+		*price = mem.q[i].price;
+		return 1;
+	}
+	return 0;
+}
+
+static int mem_quote_add(void *p, long long start, const char *source, long long end, double price, long long now) {
+	(void)p;
+	if (mem_fail() || mem.nq == 4096) return -1;
+	mem.q[mem.nq] = (gas_quote_t){ .start = start, .end = end, .first = now, .price = price };
+	snprintf(mem.q[mem.nq].source, sizeof(mem.q[mem.nq].source), "%s", source);
+	mem.qlast[mem.nq++] = now;
+	return 0;
+}
+
+static int mem_quote_set(void *p, long long start, const char *source, double price, long long now) {
+	(void)p;
+	if (mem_fail()) return -1;
+	for (int i = 0; i < mem.nq; i++) if (mem.q[i].start == start && !strcmp(mem.q[i].source, source)) {
+		mem.q[i].price = price;
+		mem.qlast[i] = now;
+	}
+	return 0;
+}
+
+static int by_quote_start(const void *a, const void *b) {
+	const gas_quote_t *x = a, *y = b;
+	return x->start < y->start ? -1 : x->start > y->start;
+}
+
+static int mem_quotes(void *p, long long from, gas_quote_t **q, int *n) {
+	(void)p;
+	if (mem_fail()) return -1;
+	*q = malloc((mem.nq + 1)*sizeof(**q));
+	*n = 0;
+	for (int i = 0; i < mem.nq; i++) if (mem.q[i].start >= from) (*q)[(*n)++] = mem.q[i];
+	qsort(*q, *n, sizeof(**q), by_quote_start);
+	return 0;
+}
+
+static int mem_tail(void *p, long long *id, long long *start, int *has_price) {
+	int ends = 0;
+	(void)p;
+	if (mem_fail()) return -1;
+	for (int i = 0; i < mem.ne; i++) {
+		int pointed = 0;
+		for (int j = 0; j < mem.ne; j++) if (mem.e[j].prev == mem.e[i].id) pointed = 1;
+		if (pointed) continue;
+		ends++;
+		*id = mem.e[i].id;
+		*start = mem.e[i].start;
+		*has_price = mem.e[i].has_price;
+	}
+	return ends;
+}
+
+static int mem_find(void *p, long long start, long long *id, int *has_price, double *price) {
+	(void)p;
+	if (mem_fail()) return -1;
+	for (int i = 0; i < mem.ne; i++) if (mem.e[i].start == start) {
+		*id = mem.e[i].id;
+		*has_price = mem.e[i].has_price;
+		*price = mem.e[i].price;
+		return 1;
+	}
+	return 0;
+}
+
+static int mem_fill(void *p, long long id, const char *price) {
+	(void)p;
+	if (mem_fail()) return -1;
+	for (int i = 0; i < mem.ne; i++) if (mem.e[i].id == id) {
+		mem.e[i].has_price = 1;
+		mem.e[i].price = atof(price);
+	}
+	return 0;
+}
+
+static int mem_add(void *p, long long prev, long long start, const char *price, long long *id) {
+	(void)p;
+	if (mem_fail() || mem.ne == 4096) return -1;
+	mem.e[mem.ne] = (mem_egsi_t){ .id = ++mem.next_id, .prev = prev, .start = start, .has_price = price != NULL,
+		.price = price ? atof(price) : 0 };
+	*id = mem.e[mem.ne++].id;
+	return 0;
+}
+
+static const gas_db_t mem_db = { NULL, mem_quote_get, mem_quote_add, mem_quote_set, mem_quotes, mem_tail, mem_find,
+	mem_fill, mem_add };
+
+/* the answers of the sources from files (as egsi_fetch.php --testdir) */
+static const char *gas_dir;
+static int gas_asked;
+static char *gas_file_get(void *priv, const char *source, const char *date, char *err, size_t errsize) {
+	char path[1024];
+	(void)priv; (void)err; (void)errsize;
+	gas_asked++;
+	if (!strcmp(source, "frank")) snprintf(path, sizeof(path), "%s/frank-%s.json", gas_dir, date);
+	else snprintf(path, sizeof(path), "%s/%.2s-%.2s-%.4s.json", gas_dir, date + 8, date + 5, date);
+	char *t = slurp(path);
+	return t ? t : strdup("");
+}
+
+static void gas_print(void *priv, int level, const char *msg) {
+	(void)priv;
+	printf("%d %s\n", level, msg);
+}
+
+static int mem_load(const char *path) {
+	FILE *f = fopen(path, "r");
+	char line[256];
+	mem.ne = mem.nq = 0;
+	mem.next_id = 0;
+	if (!f) return 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (line[0] == 'e' && mem.ne < 4096) {
+			mem_egsi_t *e = &mem.e[mem.ne];
+			char price[64];
+			if (sscanf(line, "e %lld %lld %lld %63s", &e->id, &e->prev, &e->start, price) != 4) continue;
+			e->has_price = strcmp(price, "N") != 0;
+			e->price = e->has_price ? atof(price) : 0;
+			if (e->id > mem.next_id) mem.next_id = e->id;
+			mem.ne++;
+		} else if (line[0] == 'n') sscanf(line, "n %lld", &mem.next_id);
+		else if (line[0] == 'q' && mem.nq < 4096) {
+			gas_quote_t *q = &mem.q[mem.nq];
+			if (sscanf(line, "q %lld %16s %lld %lf %lld %lld", &q->start, q->source, &q->end, &q->price, &q->first,
+						&mem.qlast[mem.nq]) == 6) mem.nq++;
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+static void mem_save(const char *path) {
+	FILE *f = fopen(path, "w");
+	fprintf(f, "n %lld\n", mem.next_id);
+	for (int i = 0; i < mem.ne; i++) {
+		if (mem.e[i].has_price) fprintf(f, "e %lld %lld %lld %.17g\n", mem.e[i].id, mem.e[i].prev, mem.e[i].start, mem.e[i].price);
+		else fprintf(f, "e %lld %lld %lld N\n", mem.e[i].id, mem.e[i].prev, mem.e[i].start);
+	}
+	for (int i = 0; i < mem.nq; i++)
+		fprintf(f, "q %lld %s %lld %.17g %lld %lld\n", mem.q[i].start, mem.q[i].source, mem.q[i].end, mem.q[i].price,
+				mem.q[i].first, mem.qlast[i]);
+	fclose(f);
+}
+
+/* the answers of the gas test: [source date] -> text */
+static struct { const char *source, *date; char *text; } gas_answers[8];
+static int gas_nanswers;
+static char *gas_mem_get(void *priv, const char *source, const char *date, char *err, size_t errsize) {
+	(void)priv; (void)err; (void)errsize;
+	gas_asked++;
+	for (int i = 0; i < gas_nanswers; i++)
+		if (!strcmp(gas_answers[i].source, source) && !strcmp(gas_answers[i].date, date)) return strdup(gas_answers[i].text);
+	return strdup("");
+}
+
+static void gas_answer(const char *source, const char *date, const char *fmt, ...) {
+	va_list ap;
+	char *t;
+	va_start(ap, fmt);
+	if (vasprintf(&t, fmt, ap) < 0) t = NULL;
+	va_end(ap);
+	gas_answers[gas_nanswers++] = (typeof(gas_answers[0])){ source, date, t };
+}
+
+/* frank: 24 hours from 05:00 UTC */
+static void gas_frank_day(const char *date, long long from, double price) {
+	char items[8192];
+	size_t len = 0;
+	for (int h = 0; h < 24; h++) {
+		time_t t = from + 3600*h;
+		char f[32];
+		strftime(f, sizeof(f), "%Y-%m-%dT%H:%M:%S.000Z", gmtime(&t));
+		len += snprintf(items + len, sizeof(items) - len, "%s{\"from\": \"%s\", \"marketPrice\": %.5f}", h ? "," : "", f, price);
+	}
+	gas_answer("frank", date, "{\"data\": {\"marketPrices\": {\"gasPrices\": [%s]}}}", items);
+}
+
+static void test_gas(void) {
+	const long long now = 1796234400, d2 = 1796187600, d3 = 1796274000, d4 = 1796360400;
+	gas_run_t run;
+	char err[300] = "";
+	gas_day_t days[GAS_MAX_DAYS];
+
+	CHECK(gas_day_start(20789) == d2 && gas_day_start(20971) - gas_day_start(20970) == 86400, "gas: the gas day of 2 Dec 2026");
+	CHECK(gas_day_start(20905) - gas_day_start(20904) == 23*3600, "gas: 27 Mar 2027 06:00 - 28 Mar 06:00 is 23 hours");
+	CHECK(gas_round5(0.123455) == 0.12346 && gas_round5(-0.123455) == -0.12346, "gas: round as PHP");
+	CHECK(gas_energyzero("{\"base\": [{\"start\": \"2026-12-02T05:00:00Z\", \"end\": \"2026-12-03T05:00:00Z\", "
+			"\"price\": {\"value\": \"0.351234\"}}]}", days, err, sizeof(err)) == 1 && days[0].start == d2 &&
+			days[0].end == d3 && days[0].price == 0.35123, "gas: energyzero, a string price");
+	CHECK(gas_energyzero("{\"base\": [{\"start\": \"2026-12-02T05:00:00Z\", \"end\": \"2026-12-02T06:00:00Z\", "
+			"\"price\": {\"value\": 0.3}}]}", days, err, sizeof(err)) == -2 && strstr(err, "is not one gas day"),
+			"gas: energyzero, an hour: fatal");
+	CHECK(gas_energyzero("{}", days, err, sizeof(err)) == -1, "gas: energyzero without base: the source fails");
+	CHECK(gas_frank("{\"errors\": [{\"message\": \"x\"}], \"data\": null}", days, NULL, NULL, err, sizeof(err)) == 0,
+			"gas: frank with errors: nothing");
+
+	// today both, tomorrow only frank (energyzero is late)
+	mem.ne = mem.nq = 0;
+	mem.next_id = 0;
+	gas_answer("energyzero", "2026-12-02", "{\"base\": [{\"start\": \"2026-12-02T05:00:00Z\", \"end\": "
+			"\"2026-12-03T05:00:00Z\", \"price\": {\"value\": 0.35123}}]}");
+	gas_frank_day("2026-12-02", d2, 0.35123);
+	gas_frank_day("2026-12-03", d3, 0.36);
+	CHECK(gas_run(&mem_db, gas_mem_get, NULL, NULL, now, &run, err, sizeof(err)) == 0 && run.stored == 2 && run.until == d4,
+			"gas: today and tomorrow stored (%s)", err);
+	CHECK(mem.ne == 3 && mem.e[0].start == d2 && mem.e[0].price == 0.35123 && mem.e[1].start == d3 && mem.e[1].price == 0.36 &&
+			mem.e[1].prev == mem.e[0].id && mem.e[2].start == d4 && !mem.e[2].has_price && mem.e[2].prev == mem.e[1].id,
+			"gas: the chain with the sentinel");
+	CHECK(mem.nq == 3, "gas: quotes: energyzero 1, frank 2");
+
+	// energyzero later with the same price: nothing changes; then nothing asked
+	gas_answer("energyzero", "2026-12-03", "{\"base\": [{\"start\": \"2026-12-03T05:00:00Z\", \"end\": "
+			"\"2026-12-04T05:00:00Z\", \"price\": {\"value\": 0.36}}]}");
+	CHECK(gas_run(&mem_db, gas_mem_get, NULL, NULL, now + 1800, &run, err, sizeof(err)) == 0 && !run.stored && mem.nq == 4 &&
+			mem.q[3].first == now + 1800, "gas: the same price later: nothing stored, first seen kept");
+	gas_asked = 0;
+	CHECK(gas_run(&mem_db, gas_mem_get, NULL, NULL, now + 3600, &run, err, sizeof(err)) == 0 && run.nothing && !gas_asked,
+			"gas: known and quoted by both: nothing asked");
+
+	// after 23:50 without tomorrow: said
+	mem.ne = mem.nq = 0;
+	gas_nanswers = 0;
+	CHECK(gas_run(&mem_db, gas_mem_get, NULL, NULL, now + 4*3600 + 55*60, &run, err, sizeof(err)) == 0 && run.missing,
+			"gas: 23:55 and tomorrow unknown: missing");
+}
+
 int main(int argc, char *argv[]) {
+	if (argc == 5 && !strcmp(argv[1], "gas_run")) {
+		/* state answers-dir now: one run of egsi_fetch.php -n */
+		gas_run_t run;
+		char err[300];
+		mem_load(argv[2]);
+		gas_dir = argv[3];
+		int r = gas_run(&mem_db, gas_file_get, gas_print, NULL, atoll(argv[4]), &run, err, sizeof(err));
+		mem_save(argv[2]);
+		if (r) printf("fatal %s\n", err);
+		printf("run asked %d stored %d errors %d mismatches %d missing %d nothing %d until %lld\n", run.asked, run.stored,
+				run.errors, run.mismatches, run.missing, run.nothing, run.until);
+		return r ? 1 : 0;
+	}
+	if (argc == 3 && !strcmp(argv[1], "gas_round5")) {
+		printf("%.5f\n", gas_round5(atof(argv[2])));
+		return 0;
+	}
 	if (argc == 5 && !strcmp(argv[1], "ned_spans")) {
 		/* the paths every type and activity would ask: today days_back days_ahead (today: days since 1970) */
 		ned_span_t s[64];
@@ -329,6 +599,7 @@ int main(int argc, char *argv[]) {
 	test_plants();
 	test_ned();
 	test_zp();
+	test_gas();
 	printf("test_fetchers: %d checks, %d failures\n", n_checks, n_failures);
 	return n_failures != 0;
 }

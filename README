@@ -1150,9 +1150,20 @@ default) in the section "fetch" (see domoctopus.jsonc):
               tries again), so remove the cron line of the script first:
               two that refresh the same login lock each other out. A
               refused refresh asks for a new login (not tried again).
+  gas         egsi_fetch.php (from cron): the bare gas price per gas day
+              from EnergyZero and Frank into gas_quote and the chain egsi
+              (the best source: manual, energyzero, frank), every
+              "every" minutes from "from_hour" until midnight (as its cron
+              line, with the same random wait), nothing asked once
+              tomorrow is known and quoted by both. The manual input (-i)
+              and --report stay egsi_fetch.php; domoctopus takes its lock
+              (/tmp/egsi_fetch.lock), so the two never run at the same
+              time (unless domoctopus has a private /tmp, systemd
+              PrivateTmp). Disagreeing sources, and after 23:50 a missing
+              price for tomorrow, are warnings, as the mails of cron were.
 
 minute: every hour at that minute, as the cron lines; after a problem
-again in 5 minutes. A name for the client can be set in the section, it
+again in 5 minutes (gas: its own schedule). A name for the client can be set in the section, it
 is sent with every request (some sites refuse requests without one).
 What they store is what the scripts stored with --sql: the C ports were
 compared with the scripts on the same answers (tools/test_fetch_diff.py).

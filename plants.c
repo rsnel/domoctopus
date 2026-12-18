@@ -192,6 +192,10 @@ static int eu_dst(long long t) {
 	return t >= a && t < b;
 }
 
+int cet_offset(long long t) {
+	return eu_dst(t) ? 7200 : 3600;
+}
+
 long long cet_to_unix(int y, int mo, int d, int h, int mi, int s) {
 	long long wall = days_from_civil(y, mo, d)*86400 + h*3600 + mi*60 + s;
 
