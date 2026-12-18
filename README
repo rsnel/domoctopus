@@ -1118,6 +1118,31 @@ Not taken over: readeasy_stdin.php also extended the table commands with
 NOCHRG, for the battery plan from that table; with the day planner on
 that table is not used.
 
+The other fetchers ("fetch")
+----------------------------
+
+The cron jobs of the fetch scripts can be done by domoctopus itself, in
+the same thread as the price fetch, each with its own switch (off by
+default) in the section "fetch" (see domoctopus.jsonc):
+
+  solar       solar_fetch.py: the sun at home (Open-Meteo), at
+              day_planner.latitude and longitude, into ned (211-214)
+  de_weather  de_weather.py: German wind and sun, the temperature of De
+              Bilt (Open-Meteo), into ned (201-203)
+
+minute: every hour at that minute, as the cron lines; after a problem
+again in 5 minutes. A name for the client can be set in the section, it
+is sent with every request (some sites refuse requests without one).
+What they store is what the scripts stored with --sql: the C ports were
+compared with the scripts on the same answers (tools/test_fetch_diff.py).
+
+The scripts stay for what is done by hand (de_weather.py --archive: the
+measured past). The status page shows every fetcher under "Fetching
+(external data)": the next attempt, the last download and the result,
+or "unconfigured/external" when it is off (then the script from cron,
+or nothing, does it). A problem is logged as a warning. Switch a
+fetcher on and remove its cron line, not both.
+
 Watching the network ("netwatch", netwatch.c)
 ---------------------------------------------
 

@@ -1523,24 +1523,33 @@ function segments(rows, k, len, scale) {
 		v: r[k] === null ? null : r[k]*scale }));
 }
 
-// fetching the prices (status.json price_fetch): until when they are
-// known, the last attempt and what it did
+// fetching (status.json price_fetch, fetches): until when the prices are
+// known, and per fetcher its state; one that is off: its script (cron)
+// or nothing does it
 function renderPriceFetch() {
-	const box = $("pfetch_c"), f = S.price_fetch;
-	if (!f) { box.style.display = "none"; return; }
+	const box = $("pfetch_c"), f = S.price_fetch, fs = S.fetches;
+	if (!f && !fs) { box.style.display = "none"; return; }
 	box.style.display = "";
 	const when = t => t === null ? "–" : new Date(t*1000).toLocaleString("en-GB",
 		{ weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-	const left = f.until === null ? null : f.until - S.time;
-	const st = f.tried === null ? pill("not tried yet", "") : f.problem ? pill("problem", "bad") :
-		left !== null && left < 8*3600 ? pill("few prices left", "warn") : pill("ok", "on");
-	box.morph = '<h3>Fetching prices (' + esc(f.source) + ') ' + st + '</h3>' +
-		kv([["known until", f.until === null ? "–" : H(esc(when(f.until)) +
-				' <span class="muted">(' + (left > 0 ? "in " + duration(left) : "passed") + ')</span>')],
-			["next attempt", f.next === null ? "–" : f.next <= S.time ? "now" : when(f.next)],
-			["last download", f.tried === null ? "–" : when(f.tried)],
-			["result", f.result || "–"],
+	let html = '<h3>Fetching (external data)</h3>';
+	if (f) {
+		const left = f.until === null ? null : f.until - S.time;
+		html += kv([["prices known until", f.until === null ? "–" : H(esc(when(f.until)) +
+				' <span class="muted">(' + (left > 0 ? "in " + duration(left) : "passed") + ')</span>' +
+				(left !== null && left < 8*3600 ? " " + pill("few prices left", "warn") : ""))],
 			["last stored", f.stored === null ? "–" : when(f.stored) + (f.day ? " (" + f.day + ")" : "")]]);
+	}
+	if (fs) html += '<table><tr><th>What</th><th>State</th><th>Next attempt</th><th>Last download</th><th>Result</th></tr>' +
+		fs.map(x => {
+			const st = !x.on ? pill("unconfigured/external", "") : x.tried === null && x.ok === null ? pill("not run yet", "") :
+				x.problem ? pill("problem", "bad") : pill("ok", "on");
+			return '<tr><td>' + esc(x.what) + '<br><span class="muted" style="font-size:12px">' +
+				esc(x.on ? (x.name === "price_fetch" ? x.name : 'fetch.' + x.name) : x.script + ' or nothing') + '</span></td><td>' + st + '</td><td>' +
+				(x.on ? (x.next === null ? "–" : x.next <= S.time ? "now" : esc(when(x.next))) : "–") + '</td><td>' +
+				esc(when(x.tried)) + '</td><td>' + esc(x.on ? x.result || "–" : "") + '</td></tr>';
+		}).join("") + '</table>';
+	box.morph = html;
 }
 
 function renderPrices() {

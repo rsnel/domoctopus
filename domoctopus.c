@@ -56,6 +56,7 @@
 #include "schema.h"
 #include "netwatch.h"
 #include "pricefetch.h"
+#include "openmeteo.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -590,6 +591,18 @@ typedef struct p1_data_s {
 	double gas;
 } p1_data_t;
 
+/* the fetchers: the price fetch and the ones that replace cron jobs */
+enum { FETCH_PRICES, FETCH_SOLAR, FETCH_DE_WEATHER, FETCH_PLANTS, FETCH_NED, FETCH_ZONNEPLAN, FETCH_GAS, FETCH_N };
+static const struct { const char *name, *what, *script; } fetch_info[FETCH_N] = {
+	{ "price_fetch", "electricity prices (easyEnergy)", "get_prices.sh" },
+	{ "solar", "the sun at home (Open-Meteo)", "solar_fetch.py" },
+	{ "de_weather", "German wind and sun (Open-Meteo)", "de_weather.py" },
+	{ "plants", "power station outages (EDF)", "plants_fetch.py" },
+	{ "ned", "wind, sun and load (NED)", "ned_fetch.py" },
+	{ "zonneplan", "Zonneplan prices", "zonneplan_fetch.py" },
+	{ "gas", "gas price per gas day", "egsi_fetch.php" },
+};
+
 typedef struct data_s {
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
@@ -660,17 +673,18 @@ typedef struct data_s {
 	nw_t nw;			/* netwatch.h, under nw_mutex */
 	pthread_mutex_t nw_mutex;
 	int nw_on;
-	/* the price fetch (pricefetch.h), for the status page, under pf_mutex */
+	/* the fetchers (the price fetch, pricefetch.h, and the ones that
+	 * replace cron jobs), for the status page, under pf_mutex */
 	pthread_mutex_t pf_mutex;
-	struct {
+	struct fetch_s {
 		time_t tried, ok;	/* unix, the last download, the last round without problem */
 		time_t next;		/* unix, the next round */
 		time_t stored;		/* unix, the last time something was stored */
-		time_t until;		/* unix, the end of the chain: prices known until */
+		time_t until;		/* unix, the prices: known until (the end of the chain) */
 		int problem;		/* the last attempt had one */
 		char result[256];	/* what it did or what went wrong */
-		char day[16];		/* the last day stored */
-	} pf;
+		char day[16];		/* the prices: the last day stored */
+	} fetch[FETCH_N];
 	/* the last complete P1 telegram, the fallback for the grid and the
 	 * fuses when the energy meter is gone (under e.mutex) */
 	struct {
@@ -8210,6 +8224,7 @@ static int plan_command(data_t *d, time_t t, char *name, size_t size) {
 static json_t *age_json(time_t now, time_t when);
 static json_t *netwatch_json(data_t *d);
 static json_t *pricefetch_json(data_t *d);
+static json_t *fetches_json(data_t *d);
 
 static json_t *plan_limit_json(double w) {
 	return isfinite(w) ? json_real(round(w)) : json_null();
@@ -11732,6 +11747,7 @@ static json_t *status_json(data_t *d) {
 		}
 		json_object_set_new(s, "solar_inverters", a);
 		if (c->pricefetch) json_object_set_new(s, "price_fetch", pricefetch_json(d));
+		json_object_set_new(s, "fetches", fetches_json(d));
 	}
 
 	if (c->plan_mode != PLAN_MODE_OFF) {
@@ -12361,17 +12377,17 @@ static int pf_db_add(void *priv, long long prev, time_t start, long long *id) {
 	return 0;
 }
 
-typedef struct pf_buf_s {
+typedef struct fetch_buf_s {
 	char *p;
-	size_t len, size;
-} pf_buf_t;
+	size_t len, size, max;
+} fetch_buf_t;
 
-static size_t pf_write(char *data, size_t size, size_t n, void *priv) {
-	pf_buf_t *b = priv;
+static size_t fetch_write(char *data, size_t size, size_t n, void *priv) {
+	fetch_buf_t *b = priv;
 	size_t len = size*n;
 
 	if (b->len + len + 1 > b->size) {
-		if (b->len + len + 1 > (1 << 20)) return 0;	/* a day is ~20 kB */
+		if (b->len + len + 1 > b->max) return 0;
 		size_t ns = (b->len + len + 1)*2;
 		char *np = realloc(b->p, ns);
 		if (!np) return 0;
@@ -12384,40 +12400,96 @@ static size_t pf_write(char *data, size_t size, size_t n, void *priv) {
 	return len;
 }
 
+/* a GET (post NULL) or a POST of url with the headers (NULL ended, may be
+ * NULL), at most max bytes; the answer ("" when empty) with its HTTP code
+ * in *code, NULL when there is none (err); fetch.user_agent if set */
+static char *fetch_http(const config_t *c, const char *url, const char *const *headers, const char *post,
+		size_t max, long timeout, long *code, char *err, size_t errsize) {
+	fetch_buf_t b = { .max = max };
+	struct curl_slist *h = NULL;
+	CURL *ch;
+	CURLcode ret;
+
+	*code = 0;
+	if (!(ch = curl_easy_init())) {
+		snprintf(err, errsize, "curl_easy_init failed");
+		return NULL;
+	}
+	for (int i = 0; headers && headers[i]; i++) h = curl_slist_append(h, headers[i]);
+	curl_easy_setopt(ch, CURLOPT_URL, url);
+	curl_easy_setopt(ch, CURLOPT_WRITEFUNCTION, fetch_write);
+	curl_easy_setopt(ch, CURLOPT_WRITEDATA, &b);
+	curl_easy_setopt(ch, CURLOPT_TIMEOUT, timeout);
+	curl_easy_setopt(ch, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(ch, CURLOPT_HTTPHEADER, h);
+	curl_easy_setopt(ch, CURLOPT_NOSIGNAL, 1L);
+	if (c->fetch_user_agent) curl_easy_setopt(ch, CURLOPT_USERAGENT, c->fetch_user_agent);
+	if (post) {
+		curl_easy_setopt(ch, CURLOPT_POST, 1L);
+		curl_easy_setopt(ch, CURLOPT_POSTFIELDS, post);
+	}
+	ret = curl_easy_perform(ch);
+	curl_easy_getinfo(ch, CURLINFO_RESPONSE_CODE, code);
+	curl_easy_cleanup(ch);
+	curl_slist_free_all(h);
+	if (ret != CURLE_OK) {
+		if (b.len + 1 >= b.max) snprintf(err, errsize, "the answer is too long");
+		else snprintf(err, errsize, "%s (curl %d)", curl_easy_strerror(ret), (int)ret);
+		free(b.p);
+		return NULL;
+	}
+	if (!b.p) b.p = strdup("");
+	return b.p;
+}
+
+/* a GET that must answer 200, NULL otherwise (err) */
+static char *fetch_get(const config_t *c, const char *url, const char *const *headers, size_t max,
+		char *err, size_t errsize) {
+	long code;
+	char *text = fetch_http(c, url, headers, NULL, max, 60, &code, err, errsize);
+
+	if (text && code != 200) {
+		snprintf(err, errsize, "HTTP %ld%s%.120s", code, *text ? ": " : "", text);
+		free(text);
+		return NULL;
+	}
+	if (text && !*text) {
+		snprintf(err, errsize, "an empty answer");
+		free(text);
+		return NULL;
+	}
+	return text;
+}
+
 /* the answer for the day that starts at day, NULL on an error (err) */
 static char *pf_get(const config_t *c, time_t day, char *err, size_t errsize) {
 	char url[512], d0[16], d1[16];
-	pf_buf_t b = { 0 };
-	long code = 0;
-	CURL *ch;
-	CURLcode ret;
 
 	pf_date(day, d0, sizeof(d0));
 	pf_date(pf_midnight(day, 1), d1, sizeof(d1));
 	snprintf(url, sizeof(url), "%s?start=%s&end=%s&type=electricity&granularity=quarter",
 			c->pricefetch_url, d0, d1);
-	if (!(ch = curl_easy_init())) {
-		snprintf(err, errsize, "curl_easy_init failed");
-		return NULL;
-	}
-	curl_easy_setopt(ch, CURLOPT_URL, url);
-	curl_easy_setopt(ch, CURLOPT_WRITEFUNCTION, pf_write);
-	curl_easy_setopt(ch, CURLOPT_WRITEDATA, &b);
-	curl_easy_setopt(ch, CURLOPT_TIMEOUT, 30L);
-	curl_easy_setopt(ch, CURLOPT_FOLLOWLOCATION, 1L);
-	curl_easy_setopt(ch, CURLOPT_HTTPHEADER, NULL);
-	curl_easy_setopt(ch, CURLOPT_NOSIGNAL, 1L);
-	ret = curl_easy_perform(ch);
-	curl_easy_getinfo(ch, CURLINFO_RESPONSE_CODE, &code);
-	curl_easy_cleanup(ch);
-	if (ret != CURLE_OK || code != 200) {
-		snprintf(err, errsize, "%s", ret != CURLE_OK ? curl_easy_strerror(ret) : "HTTP error");
-		if (ret == CURLE_OK) snprintf(err + strlen(err), errsize - strlen(err), " %ld", code);
-		free(b.p);
-		return NULL;
-	}
-	if (!b.p) snprintf(err, errsize, "an empty answer");
-	return b.p;
+	return fetch_get(c, url, NULL, 1 << 20, err, errsize);
+}
+
+/* the end of a round of fetcher k: downloaded (something was asked),
+ * stored (rows), the next round; a warning when a problem starts or
+ * changes, a line when it is over */
+static void fetch_done(data_t *d, int k, int problem, int downloaded, int stored, time_t next, const char *result) {
+	struct fetch_s *f = &d->fetch[k];
+	time_t now = time(NULL);
+
+	pthread_mutex_lock(&d->pf_mutex);
+	if (problem && (!f->problem || strcmp(f->result, result)))
+		WARNING("fetch %s: %s", fetch_info[k].name, result);
+	else if (!problem && f->problem) VERBOSE("fetch %s: fine again (%s)", fetch_info[k].name, result);
+	if (downloaded) f->tried = now;
+	if (!problem) f->ok = now;
+	if (stored) f->stored = now;
+	f->next = next;
+	f->problem = problem;
+	snprintf(f->result, sizeof(f->result), "%s", result);
+	pthread_mutex_unlock(&d->pf_mutex);
 }
 
 /* price_fetch.after o'clock on the day that starts at day */
@@ -12495,43 +12567,168 @@ static void pf_round(data_t *d) {
 		if (pf_db_end(d, &id, &start, &known) < 0) start = 0;
 	}
 
-	pthread_mutex_lock(&d->pf_mutex);
-	if (problem && (!d->pf.problem || strcmp(d->pf.result, result)))
-		WARNING("price fetch: %s", result);
-	else if (!problem && d->pf.problem) VERBOSE("price fetch: fine again (%s)", result);
-	if (downloaded) d->pf.tried = now;
-	if (!problem) d->pf.ok = now;
-	if (problem) d->pf.next = now + (c->pricefetch_interval < 300 ? c->pricefetch_interval : 300);
-	else if (waiting || !start) d->pf.next = now + c->pricefetch_interval;
+	time_t next;
+	if (problem) next = now + (c->pricefetch_interval < 300 ? c->pricefetch_interval : 300);
+	else if (waiting || !start) next = now + c->pricefetch_interval;
 	else {
-		d->pf.next = pf_after(c, pf_midnight(pf_midnight(start, 0), -1));
-		if (d->pf.next <= now) d->pf.next = now + c->pricefetch_interval;
+		next = pf_after(c, pf_midnight(pf_midnight(start, 0), -1));
+		if (next <= now) next = now + c->pricefetch_interval;
 	}
-	if (total) {
-		d->pf.stored = now;
-		snprintf(d->pf.day, sizeof(d->pf.day), "%s", stored_day);
-	}
-	if (start) d->pf.until = start;
-	d->pf.problem = problem;
-	snprintf(d->pf.result, sizeof(d->pf.result), "%s", result);
+	fetch_done(d, FETCH_PRICES, problem, downloaded, total, next, result);
+	pthread_mutex_lock(&d->pf_mutex);
+	if (total) snprintf(d->fetch[FETCH_PRICES].day, sizeof(d->fetch[FETCH_PRICES].day), "%s", stored_day);
+	if (start) d->fetch[FETCH_PRICES].until = start;
 	pthread_mutex_unlock(&d->pf_mutex);
 }
 
-/* a round at the time pf_round chose (pf.next) */
-void *pricefetch_thread(void *priv) {
+/* the next time it is minute past the hour, after now */
+static time_t fetch_hourly(time_t now, int minute) {
+	struct tm tm;
+	time_t t;
+
+	localtime_r(&now, &tm);
+	tm.tm_min = minute;
+	tm.tm_sec = 0;
+	tm.tm_isdst = -1;
+	t = mktime(&tm);
+	return t > now ? t : t + 3600;
+}
+
+/* the rows into the table ned (REPLACE, 500 at a time, as the Python
+ * scripts), fetched now; volume with vdec decimals; the number stored,
+ * -1 on an error */
+static int ned_store(data_t *d, const fx_rows_t *rows, time_t now, int vdec) {
+	size_t size = 200 + 500*120;
+	char *q = malloc(size);
+	int stored = 0;
+
+	if (!q) return -1;
+	for (int k = 0; k < rows->n; k += 500) {
+		size_t len = snprintf(q, size, "REPLACE INTO ned (ned_start, ned_type, ned_classification, ned_capacity, "
+				"ned_volume, ned_lastupdate, ned_fetched) VALUES ");
+		for (int i = k; i < rows->n && i < k + 500; i++) {
+			const fx_row_t *r = &rows->r[i];
+			len += snprintf(q + len, size - len, "%s(%lld, %d, %d, %.3f, %.*f, %lld, %lld)", i > k ? ", " : "",
+					r->start, r->type, r->cls, r->cap, vdec, r->vol, r->upd ? r->upd : (long long)now,
+					(long long)now);
+		}
+		if (do_mysql_query(d, NULL, q, NULL) < 0) {
+			free(q);
+			return -1;
+		}
+		stored += rows->n - k < 500 ? rows->n - k : 500;
+	}
+	free(q);
+	return stored;
+}
+
+/* the sun at home (as solar_fetch.py): every hour, the forecast of the
+ * coming days_ahead days and the last day */
+static void fetch_solar(data_t *d) {
+	const config_t *c = &d->cfg;
+	char url[600], query[512], err[200] = "", result[256];
+	time_t now = time(NULL);
+	fx_rows_t rows = { 0 };
+	char *text;
+	int n = 0, problem = 1;
+
+	if (!c->dayplan_lat && !c->dayplan_lon) {
+		snprintf(result, sizeof(result), "no location: day_planner.latitude and longitude");
+		fetch_done(d, FETCH_SOLAR, 1, 0, 0, now + 3600, result);
+		return;
+	}
+	om_solar_query(query, sizeof(query), c->dayplan_lat, c->dayplan_lon, c->fetch_solar_days);
+	snprintf(url, sizeof(url), "%s?%s", OM_FORECAST, query);
+	if (!(text = fetch_get(c, url, NULL, 8 << 20, err, sizeof(err))))
+		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
+	else if (om_solar_parse(text, &rows, err, sizeof(err)))
+		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
+	else if ((n = ned_store(d, &rows, now, 3)) < 0)
+		snprintf(result, sizeof(result), "storing failed");
+	else {
+		snprintf(result, sizeof(result), "%d values stored", n);
+		problem = 0;
+	}
+	free(text);
+	fx_rows_free(&rows);
+	fetch_done(d, FETCH_SOLAR, problem, 1, problem ? 0 : n,
+			problem ? now + 300 : fetch_hourly(now, c->fetch_solar_minute), result);
+}
+
+/* the German wind and solar index and the temperature of De Bilt (as
+ * de_weather.py; the archive of the past stays de_weather.py --archive) */
+static void fetch_de_weather(data_t *d) {
+	const config_t *c = &d->cfg;
+	char url[1024], query[900], err[200] = "", result[256];
+	time_t now = time(NULL);
+	fx_rows_t rows = { 0 };
+	char *text;
+	int n = 0, problem = 1;
+
+	om_de_query(query, sizeof(query), c->fetch_de_back, c->fetch_de_ahead);
+	snprintf(url, sizeof(url), "%s?%s", OM_FORECAST, query);
+	if (!(text = fetch_get(c, url, NULL, 32 << 20, err, sizeof(err))))
+		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
+	else if (om_de_parse(text, now, &rows, err, sizeof(err)))
+		snprintf(result, sizeof(result), "Open-Meteo: %s", err);
+	else if (!rows.n)
+		snprintf(result, sizeof(result), "Open-Meteo: no quarters");
+	else if ((n = ned_store(d, &rows, now, 4)) < 0)
+		snprintf(result, sizeof(result), "storing failed");
+	else {
+		snprintf(result, sizeof(result), "%d values stored", n);
+		problem = 0;
+	}
+	free(text);
+	fx_rows_free(&rows);
+	fetch_done(d, FETCH_DE_WEATHER, problem, 1, problem ? 0 : n,
+			problem ? now + 300 : fetch_hourly(now, c->fetch_de_minute), result);
+}
+
+/* which fetchers are on, and their round */
+static int fetch_on(const config_t *c, int k) {
+	switch (k) {
+	case FETCH_PRICES: return c->pricefetch;
+	case FETCH_SOLAR: return c->fetch_solar;
+	case FETCH_DE_WEATHER: return c->fetch_de;
+	default: return 0;
+	}
+}
+
+static void fetch_round(data_t *d, int k) {
+	switch (k) {
+	case FETCH_PRICES: pf_round(d); break;
+	case FETCH_SOLAR: fetch_solar(d); break;
+	case FETCH_DE_WEATHER: fetch_de_weather(d); break;
+	}
+}
+
+/* every fetcher that is on at the time its round chose (fetch[].next; 0:
+ * at once); one at a time */
+void *fetch_thread(void *priv) {
 	data_t *d = priv;
 
 	if (interruptible_sleep(20000)) return NULL;	/* the database first */
 	while (keep_running) {
+		time_t now = time(NULL), wait = 3600;
+		int due = -1;
+
 		pthread_mutex_lock(&d->pf_mutex);
-		time_t wait = d->pf.next - time(NULL);
+		for (int k = 0; k < FETCH_N; k++) {
+			if (!fetch_on(&d->cfg, k)) continue;
+			if (d->fetch[k].next <= now) {
+				due = k;
+				break;
+			}
+			if (d->fetch[k].next - now < wait) wait = d->fetch[k].next - now;
+		}
 		pthread_mutex_unlock(&d->pf_mutex);
-		if (wait <= 0) {
-			pf_round(d);
+		if (due >= 0) {
+			fetch_round(d, due);
 			continue;
 		}
 		// (at most an hour at a time: a clock that jumps is noticed)
-		if (interruptible_sleep(1000*(wait < 3600 ? wait : 3600))) break;
+		if (interruptible_sleep(1000*wait)) break;
 	}
 	return NULL;
 }
@@ -12539,19 +12736,41 @@ void *pricefetch_thread(void *priv) {
 /* status.json price_fetch */
 static json_t *pricefetch_json(data_t *d) {
 	json_t *j;
+	struct fetch_s *f = &d->fetch[FETCH_PRICES];
 
 	pthread_mutex_lock(&d->pf_mutex);
 	j = json_pack("{s: s, s: s, s: o, s: o, s: o, s: o, s: o, s: b, s: s, s: s, s: i}",
 			"source", "easyEnergy", "url", d->cfg.pricefetch_url,
-			"next", d->pf.next ? json_integer(d->pf.next) : json_null(),
-			"tried", d->pf.tried ? json_integer(d->pf.tried) : json_null(),
-			"ok", d->pf.ok ? json_integer(d->pf.ok) : json_null(),
-			"stored", d->pf.stored ? json_integer(d->pf.stored) : json_null(),
-			"until", d->pf.until ? json_integer(d->pf.until) : json_null(),
-			"problem", d->pf.problem, "result", d->pf.result, "day", d->pf.day,
+			"next", f->next ? json_integer(f->next) : json_null(),
+			"tried", f->tried ? json_integer(f->tried) : json_null(),
+			"ok", f->ok ? json_integer(f->ok) : json_null(),
+			"stored", f->stored ? json_integer(f->stored) : json_null(),
+			"until", f->until ? json_integer(f->until) : json_null(),
+			"problem", f->problem, "result", f->result, "day", f->day,
 			"interval", d->cfg.pricefetch_interval);
 	pthread_mutex_unlock(&d->pf_mutex);
 	return j;
+}
+
+/* status.json fetches: every fetcher, on or not (then the script or
+ * nothing does it) */
+static json_t *fetches_json(data_t *d) {
+	json_t *a = json_array();
+
+	pthread_mutex_lock(&d->pf_mutex);
+	for (int k = 0; k < FETCH_N; k++) {
+		struct fetch_s *f = &d->fetch[k];
+		json_array_append_new(a, json_pack("{s: s, s: s, s: s, s: b, s: o, s: o, s: o, s: o, s: b, s: s}",
+				"name", fetch_info[k].name, "what", fetch_info[k].what, "script", fetch_info[k].script,
+				"on", fetch_on(&d->cfg, k),
+				"next", f->next ? json_integer(f->next) : json_null(),
+				"tried", f->tried ? json_integer(f->tried) : json_null(),
+				"ok", f->ok ? json_integer(f->ok) : json_null(),
+				"stored", f->stored ? json_integer(f->stored) : json_null(),
+				"problem", f->problem, "result", f->result));
+	}
+	pthread_mutex_unlock(&d->pf_mutex);
+	return a;
 }
 
 /* netwatch.json: the state, the last day per minute (letters, see
@@ -13159,7 +13378,9 @@ int main(int argc, char *argv[]) {
 
 	pthread_t pricefetch;
 	pthread_mutex_init(&data.pf_mutex, NULL);
-	if (data.cfg.pricefetch) pthread_create(&pricefetch, NULL, &pricefetch_thread, &data);
+	int fetching = 0;
+	for (int k = 0; k < FETCH_N; k++) if (fetch_on(&data.cfg, k)) fetching = 1;
+	if (fetching) pthread_create(&pricefetch, NULL, &fetch_thread, &data);
 
 	if (data.cfg.soc_mode != SOC_MODE_OFF)
 		pthread_create(&soc, NULL, &soc_thread, &data);
@@ -13236,9 +13457,9 @@ int main(int argc, char *argv[]) {
 		VERBOSE("netwatch thread exited");
 	}
 
-	if (data.cfg.pricefetch) {
+	if (fetching) {
 		pthread_join(pricefetch, NULL);
-		VERBOSE("price fetch thread exited");
+		VERBOSE("fetch thread exited");
 	}
 
 	VERBOSE("waiting on mangrid thread");

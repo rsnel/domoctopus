@@ -1241,6 +1241,53 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* "fetch": the fetchers that replace the cron jobs; each one has enabled
+ * (default false) and minute (every hour at that minute, the default as
+ * the cron lines of the README) */
+static int parse_fetch(config_t *c, json_t *j) {
+	json_t *solar = NULL, *de = NULL, *plants = NULL, *ned = NULL, *zp = NULL, *gas = NULL;
+
+	c->fetch_solar_minute = 7; c->fetch_solar_days = 7;
+	c->fetch_de_minute = 23; c->fetch_de_back = 30; c->fetch_de_ahead = 8;
+	c->fetch_plants_minute = 53;
+	c->fetch_ned_minute = 17; c->fetch_ned_back = 2; c->fetch_ned_ahead = 7;
+	c->fetch_ned_key_file = "~/.ned.key";
+	c->fetch_zp_minute = 37;
+	c->fetch_gas_from = 18; c->fetch_gas_every = 6;
+	if (!j) return 0;
+	if (unpack(j, "fetch", "{s?: s, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}", "user_agent", &c->fetch_user_agent,
+				"solar", &solar, "de_weather", &de, "plants", &plants, "ned", &ned,
+				"zonneplan", &zp, "gas", &gas)) return -1;
+	if (solar && unpack(solar, "fetch.solar", "{s?: b, s?: i, s?: i}", "enabled", &c->fetch_solar,
+				"minute", &c->fetch_solar_minute, "days_ahead", &c->fetch_solar_days)) return -1;
+	if (de && unpack(de, "fetch.de_weather", "{s?: b, s?: i, s?: i, s?: i}", "enabled", &c->fetch_de,
+				"minute", &c->fetch_de_minute, "days_back", &c->fetch_de_back,
+				"days_ahead", &c->fetch_de_ahead)) return -1;
+	if (plants && unpack(plants, "fetch.plants", "{s?: b, s?: i}", "enabled", &c->fetch_plants,
+				"minute", &c->fetch_plants_minute)) return -1;
+	if (ned && unpack(ned, "fetch.ned", "{s?: b, s?: i, s?: i, s?: i, s?: s}", "enabled", &c->fetch_ned,
+				"minute", &c->fetch_ned_minute, "days_back", &c->fetch_ned_back,
+				"days_ahead", &c->fetch_ned_ahead, "key_file", &c->fetch_ned_key_file)) return -1;
+	if (zp && unpack(zp, "fetch.zonneplan", "{s?: b, s?: i}", "enabled", &c->fetch_zp,
+				"minute", &c->fetch_zp_minute)) return -1;
+	if (gas && unpack(gas, "fetch.gas", "{s?: b, s?: i, s?: i}", "enabled", &c->fetch_gas,
+				"from_hour", &c->fetch_gas_from, "every", &c->fetch_gas_every)) return -1;
+
+	int minutes[] = { c->fetch_solar_minute, c->fetch_de_minute, c->fetch_plants_minute,
+		c->fetch_ned_minute, c->fetch_zp_minute };
+	for (size_t i = 0; i < sizeof(minutes)/sizeof(*minutes); i++)
+		if (minutes[i] < 0 || minutes[i] > 59) return fail("fetch", "a minute must be 0 to 59");
+	if (c->fetch_solar_days < 1 || c->fetch_solar_days > 16)
+		return fail("fetch.solar", "days_ahead must be 1 to 16 (Open-Meteo)");
+	if (c->fetch_de_back < 0 || c->fetch_de_back > 92 || c->fetch_de_ahead < 1 || c->fetch_de_ahead > 16)
+		return fail("fetch.de_weather", "days_back must be 0 to 92, days_ahead 1 to 16 (Open-Meteo)");
+	if (c->fetch_ned_back < 0 || c->fetch_ned_back > 31 || c->fetch_ned_ahead < 1 || c->fetch_ned_ahead > 14)
+		return fail("fetch.ned", "days_back must be 0 to 31 (more: ned_fetch.py by hand), days_ahead 1 to 14");
+	if (c->fetch_gas_from < 0 || c->fetch_gas_from > 23 || c->fetch_gas_every < 1 || c->fetch_gas_every > 60)
+		return fail("fetch.gas", "from_hour must be 0 to 23, every 1 to 60 (minutes)");
+	return 0;
+}
+
 static int parse_inverters(config_t *c, json_t *j, json_t *login) {
 	const char *id, *right, *password;
 	json_t *v;
@@ -1333,7 +1380,7 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL, *pricefetch = NULL;
+	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL, *pricefetch = NULL, *fetch = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1386,7 +1433,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1400,7 +1447,8 @@ int config_load(config_t *c, const char *path) {
 				"fuses", &fuses, "solar_control", &solar,
 				"battery_control", &battery, "battery_plan", &plan,
 				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
-				"netwatch", &netwatch, "price_fetch", &pricefetch)) return -1;
+				"netwatch", &netwatch, "price_fetch", &pricefetch, "fetch", &fetch)) return -1;
+	if (parse_fetch(c, fetch)) return -1;
 	c->pricefetch_url = "https://price-graph.mijn.easyenergy.com/api/prices";
 	c->pricefetch_interval = 900;
 	c->pricefetch_after = 13;

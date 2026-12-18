@@ -167,6 +167,21 @@
 	// (the price without VAT); default off
 	"price_fetch": { "enabled": true, "interval": 900, "after": 13 },
 
+	// the other fetchers, instead of cron jobs (the scripts stay for the
+	// things done by hand: history, logging in, typing in a price); each
+	// one is off unless enabled, minute: every hour at that minute;
+	// user_agent: sent with every request (NED's Cloudflare refuses
+	// requests without one)
+	"fetch": {
+		"user_agent": "home-automation/1.0",
+		// the sun at home (solar_fetch.py), at day_planner.latitude and
+		// longitude, into ned (types 211-214)
+		"solar": { "enabled": true, "minute": 7, "days_ahead": 7 },
+		// German wind and sun, the temperature of De Bilt (de_weather.py;
+		// the archive: de_weather.py --archive), into ned (201-203)
+		"de_weather": { "enabled": true, "minute": 23, "days_back": 30, "days_ahead": 8 }
+	},
+
 	// the state of charge estimator (batsoc.c, the same as batsoc.php, on
 	// the same tables batstate and batconsts, so the PHP can take over
 	// again at any moment): every interval s the new rows of batstats

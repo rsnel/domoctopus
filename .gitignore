@@ -25,3 +25,4 @@ schema_sql.c
 test_schema
 test_netwatch
 test_pricefetch
+test_fetchers
