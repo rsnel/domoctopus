@@ -62,6 +62,7 @@
 #include "ned.h"
 #include "zp.h"
 #include "gas.h"
+#include "cantext.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -83,7 +84,7 @@ static volatile sig_atomic_t keep_running = 1;
  * only startup, state changes, warnings and errors are logged */
 typedef enum logsub_e {
 	LOG_HEATING, LOG_TRV, LOG_SENSORS, LOG_BOILER, LOG_MQTT, LOG_INVERTERS,
-	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_N
+	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_CANTEXT, LOG_N
 } logsub_t;
 
 typedef struct logsub_s {
@@ -106,9 +107,12 @@ static logsub_info_t logsub[LOG_N] = {
 	[LOG_P1] = { "p1", "P1", "p1_debug" },	/* the old switch */
 	[LOG_ARDUINO] = { "arduino", "Arduino" },
 	[LOG_BATTERY] = { "battery", "Battery" },
+	/* the debug text of the cluster's communication boards (CAN 0x561):
+	 * many lines (the data logger table every 5 minutes), so not with -v */
+	[LOG_CANTEXT] = { "cantext", "CAN text" },
 };
 
-/* -v: all on, the switches in HA don't turn them off */
+/* -v: all on (except CAN text), the switches in HA don't turn them off */
 static int logsub_forced = 0;
 
 #define SUBVERBOSE(sub, a, ...) do { \
@@ -531,6 +535,8 @@ typedef struct inverter_s {
 	 * published on domoctopus/<name>/cluster; protected by data.mutex
 	 * (the MQTT handlers) */
 	char *can_cmd_topic, *can_ref_topic, *can_temp_topic[CLUSTER_SLAVES], *cluster_topic;
+	char *can_text_topic;		/* <canbus>/561: the debug text */
+	cantext_t can_text;
 	/* the transformer temperature of a Sunny Island: the PTC has a bad
 	 * contact, trafo.c makes a plausible value of it with the slaves'
 	 * temperatures from the CAN bus; under trafo_mutex */
@@ -1501,7 +1507,7 @@ void on_auto_init(data_t *d, void *priv) {
 }
 
 static void logsub_set(data_t *d, logsub_info_t *l, int on) {
-	if (logsub_forced) on = 1;
+	if (logsub_forced && l != &logsub[LOG_CANTEXT]) on = 1;
 	if (!!on != !!l->on)
 		VERBOSE("verbose logging of %s %s", l->id, on ? "on" : "off");
 	l->on = !!on;
@@ -2434,6 +2440,33 @@ static void on_canbus(data_t *d, json_t *j, const char *topic, void *priv) {
 	}
 }
 
+/* a whole line of the debug text into the log (CAN text debug) */
+static void can_text_line(void *priv, const char *line) {
+	inverter_t *inv = priv;
+	char note[128];
+
+	if (*line) SUBVERBOSE(LOG_CANTEXT, "%s: CAN text: %s%s", inv->name, line,
+			cantext_event_note(line, note, sizeof(note)));
+}
+
+/* <canbus>/561: the debug text of the communication boards, a few
+ * characters per frame (any length); always put together, so the lines
+ * are whole when the switch goes on */
+static void on_canbus_text(data_t *d, json_t *j, const char *topic, void *priv) {
+	inverter_t *inv = priv;
+	const char *hex;
+	int ext = 0, rtr = 0, len;
+	uint8_t data[8];
+
+	if (!mq_unpackj(j, topic, "{s: s, s?: b, s?: b}", "data", &hex, "extended", &ext, "rtr", &rtr)) return;
+	if (ext || rtr) return;
+	if ((len = cluster_hex(hex, data, sizeof(data))) < 0) {
+		WARNING("%s: data \"%s\" is not hex (at most 8 bytes)", topic, hex);
+		return;
+	}
+	cantext_feed(&inv->can_text, data, len, can_text_line, inv);
+}
+
 /* domoctopus/<name>/modbus/<register>, payload is the value in the
  * units of the SMA documentation (13800 for 13800 W) or a tag
  * (Act, 802 or Active); several values separated by spaces or ';' go
@@ -2917,6 +2950,7 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, inv->can_ref_topic, inv, on_canbus, NULL, NULL, 0);
 		for (int n = 0; n < CLUSTER_SLAVES; n++)
 			add_topic(d, inv->can_temp_topic[n], inv, on_canbus, NULL, NULL, 0);
+		add_topic(d, inv->can_text_topic, inv, on_canbus_text, NULL, NULL, 0);
 	}
 
 	// sensors, grouped by topic
@@ -2982,6 +3016,7 @@ static void setup_inverters(data_t *d) {
 				asprintf(&inv->can_ref_topic, "%s/070", ic->canbus) == -1 ||
 				asprintf(&inv->can_temp_topic[0], "%s/191", ic->canbus) == -1 ||
 				asprintf(&inv->can_temp_topic[1], "%s/192", ic->canbus) == -1 ||
+				asprintf(&inv->can_text_topic, "%s/%03x", ic->canbus, CANTEXT_ID) == -1 ||
 				asprintf(&inv->cluster_topic, "domoctopus/%s/cluster", ic->name) == -1))
 			FATAL("out of memory");
 
@@ -12322,7 +12357,8 @@ static void usage(const char *argv0) {
 			"  -q  quiet, only print warnings and errors\n"
 			"  -v  verbose logging of all subsystems (heating, trv, sensors,\n"
 			"      boiler, mqtt, inverters, mangrid, database, p1, arduino),\n"
-			"      without it each has a switch \"<name> debug\" in HA\n"
+			"      without it each has a switch \"<name> debug\" in HA; not the\n"
+			"      debug text of CAN 0x561: only its switch \"CAN text debug\"\n"
 			"  -h  show this help\n", argv0);
 }
 
@@ -13944,7 +13980,7 @@ int main(int argc, char *argv[]) {
 				break;
 			case 'v':
 				logsub_forced = 1;
-				for (int i = 0; i < LOG_N; i++) logsub[i].on = 1;
+				for (int i = 0; i < LOG_N; i++) if (i != LOG_CANTEXT) logsub[i].on = 1;
 				break;
 			case 'h':
 				usage(argv[0]);

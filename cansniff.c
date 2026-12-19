@@ -43,6 +43,7 @@
 #include <jansson.h>
 #include "verbose.h"
 #include "candecode.h"
+#include "cantext.h"
 
 #define MAX_IDS		4096	/* standard ids and extended ids together */
 #define MAX_DISTINCT	256	/* distinct data values counted per id */
@@ -63,9 +64,8 @@ typedef struct canid_s {
 	uint64_t distinct[MAX_DISTINCT];
 	uint8_t found;		/* bit per -f value found in the last frame */
 	can_info_t info;
-	char text[512];		/* CAN_TEXT: the line so far */
-	size_t text_len;
-	char last_line[512];
+	cantext_t text;		/* CAN_TEXT: the line so far */
+	char last_line[CANTEXT_MAX];
 } canid_t;
 
 static struct {
@@ -240,36 +240,26 @@ static void summary(void) {
 	fflush(stdout);
 }
 
-/* " [text]" for an event line ("Evt(kommend): 10427 ..."), else "" */
-static const char *event_note(const char *line) {
-	static char note[128];
-	const char *p = strstr(line, "Evt(");
-	const char *text;
-	unsigned code;
+/* CAN_TEXT: collect the characters, print whole lines */
+static struct {
+	canid_t *c;
+	const frame_t *f;
+	double t;
+} text_at;
 
-	if (!p || !(p = strstr(p, "): ")) || sscanf(p + 3, "%u", &code) != 1 ||
-			!(text = can_event_text(code))) return "";
-	snprintf(note, sizeof(note), " [%s]", text);
-	return note;
+static void text_line(void *priv, const char *line) {
+	char note[128];
+	(void)priv;
+	snprintf(text_at.c->last_line, sizeof(text_at.c->last_line), "%s", line);
+	if (!s.quiet) printf("%10.3f %-5s %-8s text: %s%s\n", text_at.t, text_at.c->info.sender,
+			id_str(text_at.f->id, text_at.f->extended), line, cantext_event_note(line, note, sizeof(note)));
 }
 
-/* CAN_TEXT: collect the characters, print whole lines */
 static void text(canid_t *c, const frame_t *f, double t) {
-	for (int i = 0; i < f->dlc && f->data[i]; i++) {
-		int ch = f->data[i];
-
-		if (ch == '\r') continue;
-		if (ch != '\n' && c->text_len + 1 < sizeof(c->text)) {
-			c->text[c->text_len++] = isprint(ch) ? ch : '.';
-			continue;
-		}
-		c->text[c->text_len] = '\0';
-		strcpy(c->last_line, c->text);
-		if (!s.quiet) printf("%10.3f %-5s %-8s text: %s%s\n", t, c->info.sender,
-				id_str(f->id, f->extended), c->text, event_note(c->text));
-		c->text_len = 0;
-		if (ch != '\n') c->text[c->text_len++] = ch;	// line too long
-	}
+	text_at.c = c;
+	text_at.f = f;
+	text_at.t = t;
+	cantext_feed(&c->text, f->data, f->dlc, text_line, NULL);
 }
 
 static void frame(const frame_t *f, double when) {
