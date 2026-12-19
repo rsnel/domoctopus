@@ -12601,8 +12601,8 @@ static void fetch_done(data_t *d, int k, int problem, int downloaded, int stored
 
 	pthread_mutex_lock(&d->pf_mutex);
 	if (problem && (!f->problem || strcmp(f->result, result)))
-		WARNING("fetch %s: %s", fetch_info[k].name, result);
-	else if (!problem && f->problem) VERBOSE("fetch %s: fine again (%s)", fetch_info[k].name, result);
+		WARNING("%s: %s", fetch_info[k].name, result);
+	else if (!problem && f->problem) VERBOSE("%s: fine again (%s)", fetch_info[k].name, result);
 	if (downloaded) f->tried = now;
 	if (!problem) f->ok = now;
 	if (stored) f->stored = now;
@@ -12675,7 +12675,7 @@ static void pf_round(data_t *d) {
 			if (added) {
 				total += added;
 				snprintf(stored_day, sizeof(stored_day), "%s", date);
-				VERBOSE("price fetch: %d quarters of %s stored", added, date);
+				VERBOSE("prices: %d quarters of %s stored", added, date);
 			}
 			if (r) {
 				snprintf(result, sizeof(result), "storing %s: %s", date, err);
@@ -12909,7 +12909,7 @@ static int ned_throttle(void) {
 	while (n && t[first] <= now - NED_RATE_S) first = (first + 1)%NED_RATE_N, n--;
 	if (n == NED_RATE_N) {
 		time_t wait = t[first] + NED_RATE_S - now + 1;
-		VERBOSE("fetch ned: the rate limit of NED, waiting %ld s", (long)wait);
+		VERBOSE("ned: the rate limit of NED, waiting %ld s", (long)wait);
 		if (interruptible_sleep(wait*1000)) return -1;
 		now = time(NULL);
 		while (n && t[first] <= now - NED_RATE_S) first = (first + 1)%NED_RATE_N, n--;
@@ -12932,7 +12932,7 @@ static char *ned_get(const config_t *c, const char *url, const char *const *head
 		if (code == 200) return text;
 		if ((code == 429 || code >= 500) && attempt + 1 < 5) {
 			free(text);
-			VERBOSE("fetch ned: HTTP %ld, waiting %d s", code, 30*(attempt + 1));
+			VERBOSE("ned: HTTP %ld, waiting %d s", code, 30*(attempt + 1));
 			if (interruptible_sleep(30000*(attempt + 1))) {
 				snprintf(err, errsize, "stopping");
 				return NULL;
@@ -13035,12 +13035,12 @@ static void fetch_ned(data_t *d) {
 					else snprintf(first, sizeof(first), "%s: no data (activity %d%s)", what, acts[0],
 							na > 1 ? " and the other" : "");
 				}
-				if (records < 0) WARNING("fetch ned: %s: %s", what, err);
+				if (records < 0) WARNING("ned: %s: %s", what, err);
 			} else {
 				int m = ned_store(d, &rows, now, 3, 0);
 				if (m < 0) dberr = 1;
 				else stored += m;
-				SUBVERBOSE(LOG_DATABASE, "fetch ned: %s: %d quarters", what, records);
+				SUBVERBOSE(LOG_DATABASE, "ned: %s: %d quarters", what, records);
 			}
 			fx_rows_free(&rows);
 		}
@@ -13186,7 +13186,7 @@ static void fetch_zonneplan(data_t *d) {
 		memset(text, 0, strlen(text));
 		free(text);
 		zp_tok.dirty = 1;
-		VERBOSE("fetch zonneplan: the login refreshed");
+		VERBOSE("zonneplan: the login refreshed");
 	}
 	if (zp_tok.dirty) {
 		if (zp_token_save(d, now)) {
@@ -13447,9 +13447,9 @@ static char *gas_get(void *priv, const char *source, const char *date, char *err
 static void gas_say(void *priv, int level, const char *msg) {
 	gas_ctx_t *g = priv;
 
-	if (!level) VERBOSE("fetch gas: %s", msg);
+	if (!level) VERBOSE("gas: %s", msg);
 	else {
-		WARNING("fetch gas: %s", msg);
+		WARNING("gas: %s", msg);
 		g->warnings++;
 	}
 	if (level == 2 && !g->first[0]) snprintf(g->first, sizeof(g->first), "%s", msg);
@@ -13548,6 +13548,7 @@ static void fetch_round(data_t *d, int k) {
 void *fetch_thread(void *priv) {
 	data_t *d = priv;
 
+	verbose_set_thread_name("fetch");
 	if (interruptible_sleep(20000)) return NULL;	/* the database first */
 	while (keep_running) {
 		time_t now = time(NULL), wait = 3600;
