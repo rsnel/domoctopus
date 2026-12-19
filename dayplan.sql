@@ -22,8 +22,15 @@ CREATE TABLE IF NOT EXISTS netload (
 	netload_bat_in DOUBLE NULL,
 	netload_bat_out DOUBLE NULL,
 	netload_pv DOUBLE NULL,
-	netload_stored DOUBLE NULL
+	netload_stored DOUBLE NULL,
+	-- the heat loss of the house: of netload_hp_kwh what the aircos used
+	-- while cooling (or drying), and the heat of the inverters (their
+	-- losses, the battery drain: heat_loss in domoctopus.jsonc)
+	netload_cool_kwh DOUBLE NULL,
+	netload_inv_kwh DOUBLE NULL
 );
+ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_cool_kwh DOUBLE NULL,
+	ADD COLUMN IF NOT EXISTS netload_inv_kwh DOUBLE NULL;
 -- an older table:
 --   ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_t_in DOUBLE NULL;
 --   ALTER TABLE netload ADD COLUMN IF NOT EXISTS netload_solar_kwh DOUBLE NULL;

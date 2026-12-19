@@ -132,3 +132,20 @@ double cop_5mxm90n(int n_active, double t_out, double load, int ftxp25_on,
 
 	return cop;
 }
+
+/* cooling: the rated EER at 35 °C outside and full output */
+#define EER_RATED	4.0
+#define EER_MAX		8.0
+
+static double carnot_cool(double t_out, double load) {
+	double te = 13.0 - 4.0*load + K;		/* evaporating, °C -> K */
+	double tc = t_out + 8.0 + 6.0*load + K;		/* condensing */
+	return tc - te > 1 ? te/(tc - te) : te;
+}
+
+double eer_5mxm90n(double t_out, double load) {
+	if (load < 0.1) load = 0.1;
+	if (load > 1) load = 1;
+	double e = EER_RATED*carnot_cool(t_out, load)/carnot_cool(35.0, 1.0);
+	return e > EER_MAX ? EER_MAX : e;
+}

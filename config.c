@@ -1241,6 +1241,24 @@ static int parse_battery_soc(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* "heat_loss": what the inverters lose is heat in the house (a known
+ * part of the free heat): the battery inverters (their loss model,
+ * battery_soc.loss, and the drain of the battery) when battery_inside, the
+ * solar inverters a fraction of what they make (0: outside the house) */
+static int parse_heat_loss(config_t *c, json_t *j) {
+	int inside = 1;
+
+	c->hl_solar_loss = 0.035;	/* SMA Sunny Boy: about 96.5 % (European efficiency) */
+	c->hl_battery_inside = 1;
+	if (!j) return 0;
+	if (unpack(j, "heat_loss", "{s?: b, s?: F}", "battery_inside", &inside,
+				"solar_inverter_loss", &c->hl_solar_loss)) return -1;
+	c->hl_battery_inside = inside;
+	if (c->hl_solar_loss < 0 || c->hl_solar_loss > 0.2)
+		return fail("heat_loss", "solar_inverter_loss must be 0 to 0.2 (a fraction of what they make)");
+	return 0;
+}
+
 /* "fetch": the fetchers that replace the cron jobs; each one has enabled
  * (default false) and minute (every hour at that minute, the default as
  * the cron lines of the README) */
@@ -1380,7 +1398,8 @@ int config_load(config_t *c, const char *path) {
 	json_t *boards, *boiler, *pumps, *radiators, *sensors, *rooms, *inverters,
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
-	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL, *pricefetch = NULL, *fetch = NULL;
+	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL, *pricefetch = NULL, *fetch = NULL,
+	       *heatloss = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1433,7 +1452,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1447,8 +1466,10 @@ int config_load(config_t *c, const char *path) {
 				"fuses", &fuses, "solar_control", &solar,
 				"battery_control", &battery, "battery_plan", &plan,
 				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
-				"netwatch", &netwatch, "price_fetch", &pricefetch, "fetch", &fetch)) return -1;
+				"netwatch", &netwatch, "price_fetch", &pricefetch, "fetch", &fetch,
+				"heat_loss", &heatloss)) return -1;
 	if (parse_fetch(c, fetch)) return -1;
+	if (parse_heat_loss(c, heatloss)) return -1;
 	c->pricefetch_url = "https://price-graph.mijn.easyenergy.com/api/prices";
 	c->pricefetch_interval = 900;
 	c->pricefetch_after = 13;

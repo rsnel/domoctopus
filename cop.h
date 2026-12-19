@@ -32,4 +32,14 @@
 double cop_5mxm90n(int n_active, double t_out, double load, int ftxp25_on,
 		double *heat_kw, double *elec_kw);
 
+/* cooling EER (heat taken out of the house per kWh of electricity) of
+ * the 5MXM90N at t_out (°C) outside, the house at about 25 °C; load: the
+ * fraction of its output (1.0 full, 0.5 maintaining). Daikin gives EER
+ * 3.3..4.6 at 35 °C outside / 27 °C inside at the nominal output
+ * (depending on the indoor units) and SEER 6.84; the model: EER 4.0 at 35
+ * °C and full output, scaled with the Carnot COP of cooling (evaporating
+ * colder and condensing hotter at a higher load), at most 8. An
+ * estimate, as the heating COP */
+double eer_5mxm90n(double t_out, double load);
+
 #endif /* INCLUDE_DOMOCTOPUS_COP_H */

@@ -651,6 +651,34 @@ The status page shows them, the last days, and with the outdoor
 temperature forecast (de_weather.py, type 203: De Bilt) the heat of the
 coming days, also as m3 of gas.
 
+Each value comes with its standard error (±). With only winter days the
+outdoor temperatures lie close together, and the slope (W/K) and the
+free heat hardly separate: a steeper line with a negative free heat
+fits almost as well as the true one. A negative free heat (and a balance
+temperature above the room temperature) is that, not physics; heat that
+is counted too high (the COP model, the boiler efficiency) ends up there
+as well.
+
+Two things help, both measured from now on:
+
+- Cooling: netload_cool_kwh is the part of netload_hp_kwh the aircos used
+  while cooling or drying (one outdoor unit: all of them; per quarter the
+  fraction of the time). x the EER (cop.c: an estimate, 4.0 at 35 C
+  outside and full output, Daikin's nominal 3.3..4.6, SEER 6.84) it is
+  heat taken out: a negative heat on the same line, with negative
+  degree-hours. Days on the other side of the room temperature pin the
+  slope down; cooling days count from the last year, heating days from
+  the last 60. Last summer's quarters have no netload_cool_kwh (all heat
+  pump use counts as heating there), so this summer is the first one.
+- The inverters: netload_inv_kwh is their heat (heat_loss in the
+  configuration): the Sunny Islands with the loss model of battery_soc
+  (a + b P + c P^2 W each at P W AC each; in energy saving only the
+  master), the drain of the battery that battery_soc learned, and
+  solar_inverter_loss (0.035) of what the solar inverters make. It is a
+  known gain, added to the heat (once 7 days have it): the free heat is
+  then people and appliances only, and the status page shows the
+  inverters apart.
+
 The planner uses it in the forecast of the net load: the heat pump use
 of the same quarter of an earlier day is scaled with the heat the house
 needs then and at the forecast temperature, and with the COP at both

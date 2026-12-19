@@ -167,6 +167,13 @@
 	// (the price without VAT); default off
 	"price_fetch": { "enabled": true, "interval": 900, "after": 13 },
 
+	// the heat loss of the house (status page): what the inverters lose is
+	// heat inside, a known part of the free heat; battery_inside: the
+	// Sunny Islands (battery_soc.loss) and the drain of the battery,
+	// solar_inverter_loss: the fraction of what the solar inverters make
+	// (0: they are outside)
+	"heat_loss": { "battery_inside": true, "solar_inverter_loss": 0.035 },
+
 	// the other fetchers, instead of cron jobs (the scripts stay for the
 	// things done by hand: history, logging in, typing in a price); each
 	// one is off unless enabled, minute: every hour at that minute;

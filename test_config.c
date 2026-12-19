@@ -128,6 +128,7 @@ static void test_good(const char *path) {
 			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
+	CHECK(c.hl_battery_inside == 1 && fabs(c.hl_solar_loss - 0.035) < 1e-12, "heat_loss defaults");
 	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
 			!strcmp(c.inverters[1].canbus, "canbus"), "canbus of the si60 only");
 
@@ -347,6 +348,8 @@ static void test_broken(void) {
 			"inverters.si60: canbus is a topic prefix like \"canbus\", without a trailing / or wildcards");
 	broken("canbus wildcard", "\"canbus\": \"canbus\"", "\"canbus\": \"canbus/#\"",
 			"inverters.si60: canbus is a topic prefix like \"canbus\", without a trailing / or wildcards");
+	broken("solar inverter loss", "\"solar_inverter_loss\": 0.035", "\"solar_inverter_loss\": 0.5",
+			"heat_loss: solar_inverter_loss must be 0 to 0.2 (a fraction of what they make)");
 	broken("opening type", "\"raam_links\": { \"type\": \"window\",", "\"raam_links\": { \"type\": \"skylight\",",
 			"rooms.voorslaapkamer.openings.raam_links: type must be window or door");
 	broken("opening topic twice", "\"zigbee2mqtt/voorslaapkamerraam rechts\"", "\"zigbee2mqtt/voorslaapkamerraam links\"",

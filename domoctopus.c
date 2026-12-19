@@ -5160,6 +5160,8 @@ static struct {
 	/* for the energy table: kWh in the quarter, AC */
 	double acc_grid_in, acc_grid_out, acc_bat_in, acc_bat_out, acc_solar;
 	int acc_curtailed;		/* solar control limited them: pv unknown */
+	/* the heat loss: s the aircos cooled, kWh of heat of the inverters */
+	double acc_cool_s, acc_inv;
 	double cnt_start[3];		/* the counters at its start (dayplan_counters) */
 	int cnt_valid[3];
 	double hp_start[16];		/* per airco */
@@ -5394,6 +5396,43 @@ static double dayplan_t_out(data_t *d) {
 	return n%2 ? t[n/2] : (t[n/2 - 1] + t[n/2])/2;
 }
 
+/* the aircos cool (or dry): one outdoor unit, so all of them; 1 when a
+ * fresh one runs cooling or drying */
+static int dayplan_cooling(data_t *d) {
+	config_t *c = &d->cfg;
+	time_t now = time(NULL);
+	int cool = 0;
+
+	pthread_mutex_lock(&d->mutex);
+	for (int i = 0; i < c->no_aircos; i++) {
+		airco_t *a = &c->aircos[i];
+		if (!a->state || now - a->heard > DAYPLAN_AIRCO_FRESH) continue;
+		json_t *p = json_object_get(a->state, "power");
+		int m = am_running(json_is_boolean(p) ? json_is_true(p) : json_is_integer(p) ? json_integer_value(p) != 0 : -1,
+				json_string_value(json_object_get(a->state, "mode")));
+		if (m == AM_COOL || m == AM_DRY) cool = 1;
+	}
+	pthread_mutex_unlock(&d->mutex);
+	return cool;
+}
+
+/* W of heat of the battery inverters at p_bat W AC of the cluster: the
+ * loss model of battery_soc (per inverter a + b P + c P^2 at P W each;
+ * in energy saving only the master runs) plus the drain of the battery */
+static double dayplan_inv_heat_w(data_t *d, inverter_t *bat, double p_bat) {
+	config_t *c = &d->cfg;
+	int on = c->soc_inverters > 0 ? c->soc_inverters : 1;
+	double drain = 0, w;
+
+	if (bat->cluster_topic && monotonic_s() - bat->cluster_heard < 10 && cluster_energy_saving(&bat->cluster)) on = 1;
+	double pp = fabs(p_bat)/on;
+	w = on*(c->soc_loss[0] + c->soc_loss[1]*pp + c->soc_loss[2]*pp*pp);
+	pthread_mutex_lock(&d->solar_mutex);
+	if (d->soc_drain_ok && d->soc_drain_w > 0) drain = d->soc_drain_w;
+	pthread_mutex_unlock(&d->solar_mutex);
+	return w + drain;
+}
+
 /* the indoor temperature: the mean of the rooms that are heated (a heat
  * source, not cooling_only) with a valid temperature; NAN if none */
 static double dayplan_t_in(data_t *d) {
@@ -5458,11 +5497,15 @@ static void dayplan_measure(data_t *d, time_t t) {
 			double bin = dayplan.acc_bat_in*sc, bout = dayplan.acc_bat_out*sc;
 			double solar = dayplan.acc_solar*sc, stored;
 			my_bool stored_null;
+			// of the heat pump the part while cooling; the inverters' heat
+			double cool = null[DAYPLAN_HP] ? 0 : diff[DAYPLAN_HP]*dayplan.acc_cool_s/dayplan.acc_s;
+			double inv = dayplan.acc_inv*sc;
+			my_bool cool_null = null[DAYPLAN_HP] || !d->cfg.no_aircos;
 			pthread_mutex_lock(&d->solar_mutex);
 			stored_null = !(d->soc_est_when && now - d->soc_est_when < DAYPLAN_EST_FRESH);
 			stored = d->soc_e_kwh;
 			pthread_mutex_unlock(&d->solar_mutex);
-			MYSQL_BIND param[14] = {
+			MYSQL_BIND param[16] = {
 				{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &kwh },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &diff[DAYPLAN_HP],
@@ -5480,13 +5523,16 @@ static void dayplan_measure(data_t *d, time_t t) {
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &bout },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &solar },
 				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &stored, .is_null = &stored_null },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &cool, .is_null = &cool_null },
+				{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &inv },
 			};
 			dayplan_hist_put(start, kwh, null[DAYPLAN_HP] ? -1 : diff[DAYPLAN_HP], t_out, solar);
 			if (do_mysql_query(d, NULL, "INSERT INTO netload ( netload_start, netload_kwh, "
 						"netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh, netload_t_out, "
 						"netload_t_in, netload_solar_kwh, netload_grid_in, netload_grid_out, "
-						"netload_bat_in, netload_bat_out, netload_pv, netload_stored ) "
-						"VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ) "
+						"netload_bat_in, netload_bat_out, netload_pv, netload_stored, "
+						"netload_cool_kwh, netload_inv_kwh ) "
+						"VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ) "
 						"ON DUPLICATE KEY UPDATE netload_t_in = VALUES(netload_t_in), "
 						"netload_solar_kwh = VALUES(netload_solar_kwh), "
 						"netload_grid_in = VALUES(netload_grid_in), "
@@ -5494,6 +5540,8 @@ static void dayplan_measure(data_t *d, time_t t) {
 						"netload_bat_in = VALUES(netload_bat_in), "
 						"netload_bat_out = VALUES(netload_bat_out), "
 						"netload_pv = VALUES(netload_pv), netload_stored = VALUES(netload_stored), "
+						"netload_cool_kwh = VALUES(netload_cool_kwh), "
+						"netload_inv_kwh = VALUES(netload_inv_kwh), "
 						"netload_kwh = VALUES(netload_kwh), "
 						"netload_hp_kwh = VALUES(netload_hp_kwh), "
 						"netload_heat_kwh = VALUES(netload_heat_kwh), "
@@ -5518,6 +5566,7 @@ static void dayplan_measure(data_t *d, time_t t) {
 		dayplan.acc_kwh = dayplan.acc_s = dayplan.acc_pv = 0;
 		dayplan.acc_grid_in = dayplan.acc_grid_out = dayplan.acc_bat_in = dayplan.acc_bat_out = 0;
 		dayplan.acc_solar = 0;
+		dayplan.acc_cool_s = dayplan.acc_inv = 0;
 		dayplan.acc_curtailed = 0;
 		// the counters at the start of a quarter that is measured from its start
 		for (int k = 0; k < DAYPLAN_COUNTERS; k++) {
@@ -5550,6 +5599,9 @@ static void dayplan_measure(data_t *d, time_t t) {
 		if (p_bat > 0) dayplan.acc_bat_out += p_bat*dt/3600000;
 		else dayplan.acc_bat_in -= p_bat*dt/3600000;
 	}
+	// the heat loss of the house: the aircos cooling, the heat of the inverters
+	if (d->cfg.no_aircos && dayplan_cooling(d)) dayplan.acc_cool_s += dt;
+	if (d->cfg.hl_battery_inside) dayplan.acc_inv += dayplan_inv_heat_w(d, bat, p_bat)*dt/3600000;
 	// the solar panels, a measure of the sun (an inverter that is asleep
 	// at night makes nothing); limited by solar control: not the sun
 	for (int i = 0; i < d->no_solar; i++) {
@@ -5558,6 +5610,7 @@ static void dayplan_measure(data_t *d, time_t t) {
 		if (v->data_when && now - v->data_when < DAYPLAN_BATTERY_FRESH && v->total_power > 0) {
 			dayplan.acc_pv += v->total_power*dt/3600000;
 			dayplan.acc_solar += v->total_power*dt/3600000;
+			dayplan.acc_inv += d->cfg.hl_solar_loss*v->total_power*dt/3600000;
 		}
 		if (v->solar_written >= 0 && v->solar_written < 0.99) dayplan.acc_curtailed = 1;
 		// per minute, for the map of the panels (sky_learn_quarter)
@@ -7007,12 +7060,13 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 #define HEATLOSS_REFRESH	3600	/* s */
 #define HEATLOSS_RETRY		86400	/* s, after the query failed (no netload_t_in) */
 #define HEATLOSS_SHOW		14	/* days on the status page */
-#define HEATLOSS_DAYS		60
-#define HEATLOSS_MAXQ		(HEATLOSS_DAYS*96 + 96)
+#define HEATLOSS_DAYS		60	/* heating days: the last ones */
+#define HEATLOSS_COOL_DAYS	366	/* cooling days: the last summer too */
+#define HEATLOSS_MAXQ		(HEATLOSS_COOL_DAYS*96 + 96)
 
 static struct {
 	hl_fit_t fit;
-	hl_day_t days[61];
+	hl_day_t days[HEATLOSS_COOL_DAYS + 1];
 	int nd;
 	time_t fetched, failed;		/* monotonic */
 	double t_in;			/* C, the mean of the last day with data */
@@ -7021,8 +7075,8 @@ static struct {
 
 typedef struct heatloss_row_s {
 	long long start;
-	double heat, hp, t_in, t_out, pv;
-	my_bool heat_null, hp_null, in_null, out_null, pv_null;
+	double heat, hp, t_in, t_out, pv, cool, inv;
+	my_bool heat_null, hp_null, in_null, out_null, pv_null, cool_null, inv_null;
 	int n;
 	hl_quarter_t *q;
 } heatloss_row_t;
@@ -7033,7 +7087,8 @@ static void heatloss_row(void *priv) {
 	if (r->n == HEATLOSS_MAXQ) return;
 	r->q[r->n] = (hl_quarter_t){ .start = r->start, .heat_kwh = r->heat_null ? -1 : r->heat,
 		.hp_kwh = r->hp_null ? -1 : r->hp, .t_in = r->in_null ? NAN : r->t_in,
-		.t_out = r->out_null ? NAN : r->t_out, .pv_kwh = r->pv_null ? -1 : r->pv };
+		.t_out = r->out_null ? NAN : r->t_out, .pv_kwh = r->pv_null ? -1 : r->pv,
+		.cool_kwh = r->cool_null ? -1 : r->cool, .inv_kwh = r->inv_null ? -1 : r->inv };
 	r->n++;
 }
 
@@ -7041,6 +7096,11 @@ static void heatloss_row(void *priv) {
  * unit at half its output */
 static double heatloss_cop(double t_out) {
 	return cop_5mxm90n(1, t_out, 0.5, 0, NULL, NULL);
+}
+
+/* the EER of cooling, at half the output (as the COP) */
+static double heatloss_eer(double t_out) {
+	return eer_5mxm90n(t_out, 0.5);
 }
 
 static long long heatloss_day(long long t) {
@@ -7092,15 +7152,17 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 	// the heat loss changes with the season: the last 60 days at most
 	// (fit_days of the prices can be 400: the array would keep the oldest)
 	int hdays = c->dayplan_fit_days < HEATLOSS_DAYS ? c->dayplan_fit_days : HEATLOSS_DAYS;
-	long long from = heatloss_day(t - hdays*86400LL);
+	long long heat_from = heatloss_day(t - hdays*86400LL), from = heatloss_day(t - HEATLOSS_COOL_DAYS*86400LL);
 	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
-	MYSQL_BIND result[6] = {
+	MYSQL_BIND result[8] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.heat, .is_null = &r.heat_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.hp, .is_null = &r.hp_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t_in, .is_null = &r.in_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.t_out, .is_null = &r.out_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.pv, .is_null = &r.pv_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.cool, .is_null = &r.cool_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.inv, .is_null = &r.inv_null },
 	};
 	json_t *j, *days;
 	char *text;
@@ -7109,34 +7171,38 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 	if (heatloss.fetched && now - heatloss.fetched < HEATLOSS_REFRESH) return;
 	heatloss.fetched = now;
 	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_heat_kwh, netload_hp_kwh, "
-				"netload_t_in, netload_t_out, netload_solar_kwh FROM netload WHERE "
+				"netload_t_in, netload_t_out, netload_solar_kwh, netload_cool_kwh, netload_inv_kwh "
+				"FROM netload WHERE "
 				"netload_start >= ? ORDER BY netload_start", param, heatloss_row, &r)) {
-		VERBOSE("heat loss: unable to read netload_t_in and netload_solar_kwh (see "
-				"dayplan.sql: ALTER TABLE netload ...), trying again in a day");
+		VERBOSE("heat loss: unable to read netload_t_in, netload_solar_kwh, netload_cool_kwh and "
+				"netload_inv_kwh (see dayplan.sql: ALTER TABLE netload ...), trying again in a day");
 		heatloss.failed = now;
 		return;
 	}
 	heatloss.failed = 0;
-	heatloss.nd = hl_days(q, r.n, c->boiler_efficiency, heatloss_cop, c->no_aircos > 0,
+	heatloss.nd = hl_days(q, r.n, c->boiler_efficiency, heatloss_cop, c->no_aircos ? heatloss_eer : NULL,
+			c->no_aircos > 0,
 			heatloss_day, heatloss.days, sizeof(heatloss.days)/sizeof(heatloss.days[0]));
 	if (heatloss.nd) heatloss.t_in = heatloss.days[heatloss.nd - 1].t_in;
-	heatloss.k_pv = heatloss_kpv(d, from);
+	heatloss.k_pv = heatloss_kpv(d, heat_from);
 	int was = heatloss.fit.days;
-	if (hl_fit(heatloss.days, heatloss.nd, &heatloss.fit)) {
+	if (hl_fit(heatloss.days, heatloss.nd, heat_from, &heatloss.fit)) {
 		if (was) VERBOSE("heat loss: no fit anymore (%d days with data)", heatloss.nd);
-	} else if (!was) VERBOSE("heat loss: %.0f W/K, free heat %.0f W, %d heating days, rms %.1f "
-			"kWh/day", 1000*heatloss.fit.h, 1000*heatloss.fit.gains, heatloss.fit.days,
-			heatloss.fit.rms);
+	} else if (!was) VERBOSE("heat loss: %.0f +- %.0f W/K, free heat %.0f +- %.0f W, inverters %.0f W, "
+			"%d heating and %d cooling days, rms %.1f kWh/day", 1000*heatloss.fit.h, 1000*heatloss.fit.h_se,
+			1000*heatloss.fit.gains, 1000*heatloss.fit.gains_se, 1000*heatloss.fit.inv,
+			heatloss.fit.heat_days, heatloss.fit.cool_days, heatloss.fit.rms);
 
 	days = json_array();
 	for (int i = heatloss.nd > HEATLOSS_SHOW ? heatloss.nd - HEATLOSS_SHOW : 0; i < heatloss.nd; i++) {
 		hl_day_t *x = &heatloss.days[i];
-		json_array_append_new(days, json_pack("{s: I, s: i, s: f, s: f, s: f, s: f, s: f, s: f, s: o}",
+		json_array_append_new(days, json_pack("{s: I, s: i, s: f, s: f, s: f, s: f, s: f, s: f, s: f, s: o, s: o}",
 					"start", (json_int_t)x->start, "quarters", x->quarters,
 					"heat", round(10*x->heat)/10, "gas_heat", round(10*x->gas_heat)/10,
-					"hp_heat", round(10*x->hp_heat)/10, "dh", round(x->dh),
-					"t_in", round(10*x->t_in)/10, "t_out", round(10*x->t_out)/10,
-					"pv", isnan(x->pv) ? json_null() : json_real(round(10*x->pv)/10)));
+					"hp_heat", round(10*x->hp_heat)/10, "cool_heat", round(10*x->cool_heat)/10,
+					"dh", round(x->dh), "t_in", round(10*x->t_in)/10, "t_out", round(10*x->t_out)/10,
+					"pv", isnan(x->pv) ? json_null() : json_real(round(10*x->pv)/10),
+					"inv", isnan(x->inv) ? json_null() : json_real(round(10*x->inv)/10)));
 	}
 	j = json_pack("{s: I, s: i, s: i, s: f, s: o}", "time", (json_int_t)t,
 			"days_with_data", heatloss.nd, "days_needed", HL_MIN_DAYS,
@@ -7148,7 +7214,7 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 		for (int k = 0; k < 3; k++) {
 			long long ds = heatloss_day(day0 + k*86400LL + 43200), de = heatloss_day(ds + 86400 + 43200);
 			int n = (de - ds)/DAYPLAN_QUARTER, m = 0, mp = 0;
-			double heat = 0, sum = 0, pv = 0, tf[100], pf[100];
+			double heat = 0, cool = 0, sum = 0, pv = 0, tf[100], pf[100];
 			if (n > 100) break;
 			dayplan_t_forecast(d, ds, n, tf, 203);
 			heatloss_pv_forecast(d, ds, n, pf);
@@ -7160,12 +7226,14 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 			for (int i = 0; i < n; i++) {
 				if (isnan(tf[i])) continue;
 				heat += hl_heat(&heatloss.fit, heatloss.t_in, tf[i], pv_kw, 0.25);
+				cool += hl_cool(&heatloss.fit, heatloss.t_in, tf[i], pv_kw, 0.25);
 				sum += tf[i];
 				m++;
 			}
 			if (m < n*3/4) continue;	/* too little of the day forecast */
-			json_t *x = json_pack("{s: I, s: f, s: f, s: i}", "start", (json_int_t)ds,
-					"t_out", round(10*sum/m)/10, "heat", round(10*heat*n/m)/10, "quarters", m);
+			json_t *x = json_pack("{s: I, s: f, s: f, s: f, s: i}", "start", (json_int_t)ds,
+					"t_out", round(10*sum/m)/10, "heat", round(10*heat*n/m)/10,
+					"cool", round(10*cool*n/m)/10, "quarters", m);
 			if (!isnan(pv_kw)) json_object_set_new(x, "pv", json_real(round(10*pv_kw*24)/10));
 			json_array_append_new(fc, x);
 		}
@@ -7179,6 +7247,12 @@ static void heatloss_update(data_t *d, long long t, time_t now) {
 		json_t *ft = json_object_get(j, "fit");
 		json_object_set_new(ft, "sun", json_real(round(100*heatloss.fit.sun)/100));
 		json_object_set_new(ft, "sun_days", json_integer(heatloss.fit.sun_days));
+		json_object_set_new(ft, "w_per_k_se", json_real(round(1000*heatloss.fit.h_se)));
+		json_object_set_new(ft, "gains_w_se", json_real(round(1000*heatloss.fit.gains_se)));
+		json_object_set_new(ft, "inverters_w", json_real(round(1000*heatloss.fit.inv)));
+		json_object_set_new(ft, "inverter_days", json_integer(heatloss.fit.inv_days));
+		json_object_set_new(ft, "heat_days", json_integer(heatloss.fit.heat_days));
+		json_object_set_new(ft, "cool_days", json_integer(heatloss.fit.cool_days));
 	}
 	text = json_dumps(j, JSON_COMPACT|JSON_REAL_PRECISION(10));
 	json_decref(j);

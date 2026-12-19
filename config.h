@@ -480,6 +480,10 @@ typedef struct config_s {
 	const char *fetch_ned_key_file;
 	int fetch_zp, fetch_zp_minute;					/* zonneplan_fetch.py */
 	int fetch_gas, fetch_gas_from, fetch_gas_every;			/* egsi_fetch.php */
+
+	/* heat_loss: the losses of the inverters are heat in the house */
+	int hl_battery_inside;		/* the battery inverters (loss model) and the battery drain */
+	double hl_solar_loss;		/* of what the solar inverters make, 0: outside */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the
