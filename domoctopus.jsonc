@@ -181,13 +181,13 @@
 	// requests without one)
 	"fetch": {
 		"user_agent": "home-automation/1.0",
-		// the sun at home (solar_fetch.py), at day_planner.latitude and
+		// the sun at home (was attic/solar_fetch.py), at day_planner.latitude and
 		// longitude, into ned (types 211-214)
 		"solar": { "enabled": true, "minute": 7, "days_ahead": 7 },
 		// German wind and sun, the temperature of De Bilt (de_weather.py;
 		// the archive: de_weather.py --archive), into ned (201-203)
 		"de_weather": { "enabled": true, "minute": 23, "days_back": 30, "days_ahead": 8 },
-		// the outages of EDF's power stations (plants_fetch.py), into
+		// the outages of EDF's power stations (was attic/plants_fetch.py), into
 		// plant_outage
 		"plants": { "enabled": true, "minute": 53 },
 		// wind, solar and load of NED (ned_fetch.py), into ned; the key
@@ -291,7 +291,7 @@
 		"power_steps": 20,
 		// our panels from a model (orientation, inverter, skyline) and the
 		// radiation at home: tools/solar_export.sh, tools/solar_sky.py
-		// --model, solar_fetch.py (README); the place for the position of
+		// --model, fetch.solar (README); the place for the position of
 		// the sun; the model goes into the database (dayplan.sql),
 		// solar_model fills it when it is empty; solar_learn: the skyline
 		// learns on clear quarters (default true)

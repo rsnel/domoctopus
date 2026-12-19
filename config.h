@@ -473,9 +473,9 @@ typedef struct config_s {
 	/* the other fetchers (section "fetch"), each off by default; minute:
 	 * every hour at that minute, as cron did */
 	const char *fetch_user_agent;	/* NULL: none (NED's Cloudflare wants one) */
-	int fetch_solar, fetch_solar_minute, fetch_solar_days;		/* solar_fetch.py */
+	int fetch_solar, fetch_solar_minute, fetch_solar_days;		/* was attic/solar_fetch.py */
 	int fetch_de, fetch_de_minute, fetch_de_back, fetch_de_ahead;	/* de_weather.py */
-	int fetch_plants, fetch_plants_minute;				/* plants_fetch.py */
+	int fetch_plants, fetch_plants_minute;				/* was attic/plants_fetch.py */
 	int fetch_ned, fetch_ned_minute, fetch_ned_back, fetch_ned_ahead;	/* ned_fetch.py */
 	const char *fetch_ned_key_file;
 	int fetch_zp, fetch_zp_minute;					/* zonneplan_fetch.py */

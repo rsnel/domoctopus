@@ -606,9 +606,9 @@ typedef struct p1_data_s {
 enum { FETCH_PRICES, FETCH_SOLAR, FETCH_DE_WEATHER, FETCH_PLANTS, FETCH_NED, FETCH_ZONNEPLAN, FETCH_GAS, FETCH_N };
 static const struct { const char *name, *what, *script; } fetch_info[FETCH_N] = {
 	{ "price_fetch", "electricity prices (easyEnergy)", "get_prices.sh" },
-	{ "solar", "the sun at home (Open-Meteo)", "solar_fetch.py" },
+	{ "solar", "the sun at home (Open-Meteo)", "attic/solar_fetch.py" },
 	{ "de_weather", "German wind and sun (Open-Meteo)", "de_weather.py" },
-	{ "plants", "power station outages (EDF)", "plants_fetch.py" },
+	{ "plants", "power station outages (EDF)", "attic/plants_fetch.py" },
 	{ "ned", "wind, sun and load (NED)", "ned_fetch.py" },
 	{ "zonneplan", "Zonneplan prices", "zonneplan_fetch.py" },
 	{ "gas", "gas price per gas day", "egsi_fetch.php" },
@@ -5183,7 +5183,7 @@ static struct {
 	double pv_fc[DAYPLAN_MAX];	/* kW of our panels, from NED's forecast, NAN */
 	double cop_q[DAYPLAN_MAX];	/* the COP per quarter at the forecast temperature */
 	double pv_sky[DAYPLAN_MAX];	/* kWh of our panels, the map and the radiation at
-					   home (solar_map, solar_fetch.py), NAN: not known */
+					   home (solar_map, fetch.solar), NAN: not known */
 	int sky_quarters;		/* of the plan with pv_sky */
 	long long sky_fetched, sky_until;	/* the last forecast of the radiation: when, until */
 	/* the map in the database (solar_map_device, solar_map_cell): 0 not
@@ -6191,7 +6191,7 @@ static json_t *dayplan_de_json(void) {
 
 static void dayplan_nothing(void *priv) { }
 
-/* the outages of the French nuclear fleet (plants_fetch.py, the table
+/* the outages of the French nuclear fleet (fetch.plants, the table
  * plant_outage): per unit the largest loss at a time */
 #define PLANT_MAX	400
 #define PLANT_LIST	8		/* units listed on the status page */
@@ -6269,7 +6269,7 @@ static json_t *plants_json(data_t *d, long long now, json_t *days) {
 	failed = 0;
 	if (do_mysql_query_rows(d, fres, "SELECT COALESCE(MAX(po_fetched), 0) FROM plant_outage",
 				NULL, dayplan_nothing, NULL)) {
-		VERBOSE("no table plant_outage (plant_outage.sql, plants_fetch.py): the French "
+		VERBOSE("no table plant_outage (plant_outage.sql, fetch.plants): the French "
 				"nuclear fleet is not shown; trying again in a day");
 		failed = now;
 		return json_null();
@@ -7302,7 +7302,7 @@ static void dayplan_t_forecast(data_t *d, long long q, int n, double *out, int t
 }
 
 /* our panels per quarter from the map (solar_map) and the forecast of the
- * radiation at home (solar_fetch.py: ned 212 DNI, 213 DHI); also the power
+ * radiation at home (fetch.solar: ned 212 DNI, 213 DHI); also the power
  * for the heat loss (pv_fc, kW) where it is known */
 #define SKY_GHI		211
 #define SKY_DNI		212
@@ -7769,7 +7769,7 @@ static void dayplan_manage(data_t *d) {
 	dayplan.predicted = total - known;
 	dayplan_t_forecast(d, q, total, dayplan.t_fc, 203);
 	{
-		// the temperature at home (solar_fetch.py, 214) is better than De Bilt
+		// the temperature at home (fetch.solar, 214) is better than De Bilt
 		static double th[DAYPLAN_MAX];
 		dayplan_t_forecast(d, q, total, th, SKY_TEMP);
 		for (int k = 0; k < total; k++) if (isfinite(th[k])) dayplan.t_fc[k] = th[k];
@@ -12738,7 +12738,7 @@ static int ned_store(data_t *d, const fx_rows_t *rows, time_t now, int vdec, int
 	return stored;
 }
 
-/* the sun at home (as solar_fetch.py): every hour, the forecast of the
+/* the sun at home (as attic/solar_fetch.py did): every hour, the forecast of the
  * coming days_ahead days and the last day */
 static void fetch_solar(data_t *d) {
 	const config_t *c = &d->cfg;
@@ -12804,7 +12804,7 @@ static void fetch_de_weather(data_t *d) {
 /* a string parameter */
 #define PO_STR(s, l) { .buffer_type = MYSQL_TYPE_STRING, .buffer = (s), .buffer_length = (l), .length = &(l) }
 
-/* the outages of EDF's power stations (as plants_fetch.py): every hour
+/* the outages of EDF's power stations (as attic/plants_fetch.py did): every hour
  * the CSV of all publications, the current ones into plant_outage, what
  * has gone out of it deleted */
 static void fetch_plants(data_t *d) {

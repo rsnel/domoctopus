@@ -16,6 +16,8 @@
 import argparse, io, json, os, random, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# the scripts that domoctopus replaced completely (solar, plants) are in attic/
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "attic"))
 sys.dont_write_bytecode = True
 
 class Answer(io.BytesIO):

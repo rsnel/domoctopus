@@ -456,9 +456,10 @@ does much better for the SB15s (0.85-0.91 against 0.57-0.73). The
 skyline of the SB40 shows two buildings (13-16 degrees, a gap between
 them) and a chimney.
 
-solar_fetch.py --lat --lon --sql | mariadb stroom (every hour from cron)
-stores the forecast at home per 15 minutes (Open-Meteo: KNMI Harmonie /
-ICON-D2 first) in ned (211 GHI, 212 DNI, 213 DHI, 214 temperature). In
+The fetcher "solar" (fetch.solar, see "The other fetchers"; it was
+attic/solar_fetch.py from cron) stores the forecast at home per 15
+minutes (Open-Meteo: KNMI Harmonie / ICON-D2 first) in ned (211 GHI, 212
+DNI, 213 DHI, 214 temperature). In
 the configuration: "solar_model", "latitude", "longitude" in day_planner
 (the model is checked at startup). The status page shows the forecast of
 our panels per day and per inverter kWp, tilt and azimuth.
@@ -471,7 +472,7 @@ then be left out; "latitude" and "longitude" stay). The skyline learns
 on clear quarters (solar_learn, default true): a quarter in which every
 minute of the panels was measured, the minutes went one way without ups
 and downs (at most 5% of the mean + 20 W, clouds make them jump; the
-panels together at least 100 W) and the forecast of solar_fetch.py says
+panels together at least 100 W) and the forecast of the sun at home says
 clear (DNI at least 150 W/m2, the sun beam at least 60% of the light on
 a level surface: an even grey sky is steady too). Per inverter (sb15left
 is the device "SB15 Left": the names without spaces, in lower case) that
@@ -616,13 +617,12 @@ follow the season and the holidays of last year are learnt from.
 fit_season 0: every day the same. The holdout is then the last two weeks.
 
 The French nuclear fleet matters too (on cold, still days France imports).
-Under REMIT every outage of a big unit is published; plants_fetch.py reads
+Under REMIT every outage of a big unit is published; the fetcher
+"plants" (fetch.plants; it was attic/plants_fetch.py from cron) reads
 EDF's own export (www.edf.fr/doaat/export/light/csv, no key): per
-publication the latest version, if active, with the power that is left.
-Without --sql it prints the nuclear power unavailable per day and the
-units that are out; with --sql it fills the table plant_outage
-(plant_outage.sql), e.g. every hour from cron: plants_fetch.py --sql |
-mariadb stroom. The status page (Outlook) then shows how much of the
+publication the latest version, if active, with the power that is left,
+into the table plant_outage (plant_outage.sql). The status page (Outlook)
+then shows how much of the
 about 63 GW is out now, the largest units with the date they come back,
 and per day the power out at noon. It is not (yet) in the price model:
 over the fit_days it hardly changes, so the fit can't learn its effect.
@@ -1161,11 +1161,11 @@ The cron jobs of the fetch scripts can be done by domoctopus itself, in
 the same thread as the price fetch, each with its own switch (off by
 default) in the section "fetch" (see domoctopus.jsonc):
 
-  solar       solar_fetch.py: the sun at home (Open-Meteo), at
+  solar       attic/solar_fetch.py: the sun at home (Open-Meteo), at
               day_planner.latitude and longitude, into ned (211-214)
   de_weather  de_weather.py: German wind and sun, the temperature of De
               Bilt (Open-Meteo), into ned (201-203)
-  plants      plants_fetch.py: the outages of EDF's power stations (the
+  plants      attic/plants_fetch.py: the outages of EDF's power stations (the
               REMIT CSV), into plant_outage; the outages that are over
               or withdrawn are deleted
   ned         ned_fetch.py: wind, solar and load of the Netherlands
@@ -1205,8 +1205,12 @@ What they store is what the scripts stored with --sql: the C ports were
 compared with the scripts on the same answers (tools/test_fetch_diff.py).
 
 The scripts stay for what is done by hand (de_weather.py --archive: the
-measured past). The status page shows every fetcher under "Fetching
-(external data)": the next attempt, the last download and the result,
+measured past; ned_fetch.py --days-back: more history than 31 days,
+--probe; zonneplan_fetch.py --login --token-sql; egsi_fetch.php -i and
+--report). The two that domoctopus replaced completely are in attic/
+(solar_fetch.py, plants_fetch.py), still used by tools/test_fetch_diff.py.
+The status page shows every fetcher under "Fetching (external data)":
+the next attempt, the last download and the result,
 or "unconfigured/external" when it is off (then the script from cron,
 or nothing, does it). A problem is logged as a warning. Switch a
 fetcher on and remove its cron line, not both.
