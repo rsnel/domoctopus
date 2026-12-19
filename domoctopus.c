@@ -84,13 +84,14 @@ static volatile sig_atomic_t keep_running = 1;
  * only startup, state changes, warnings and errors are logged */
 typedef enum logsub_e {
 	LOG_HEATING, LOG_TRV, LOG_SENSORS, LOG_BOILER, LOG_MQTT, LOG_INVERTERS,
-	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_CANTEXT, LOG_N
+	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_CANTEXT, LOG_NETWATCH, LOG_N
 } logsub_t;
 
 typedef struct logsub_s {
 	const char *id;			/* domoctopus/<id>_debug/... */
 	const char *name;		/* in HA: "<name> debug" */
 	const char *unique_id;		/* NULL: domoctopus_<id>_debug */
+	int own;			/* only its own switch: not on with -v (too many lines) */
 	volatile sig_atomic_t on;
 	char state_topic[64], command_topic[64];
 } logsub_info_t;
@@ -109,10 +110,13 @@ static logsub_info_t logsub[LOG_N] = {
 	[LOG_BATTERY] = { "battery", "Battery" },
 	/* the debug text of the cluster's communication boards (CAN 0x561):
 	 * many lines (the data logger table every 5 minutes), so not with -v */
-	[LOG_CANTEXT] = { "cantext", "CAN text" },
+	[LOG_CANTEXT] = { "cantext", "CAN text", .own = 1 },
+	/* the details of netwatch: the table of every second around an
+	 * incident, the summaries, slow answers; off: its warnings only */
+	[LOG_NETWATCH] = { "netwatch", "Netwatch", .own = 1 },
 };
 
-/* -v: all on (except CAN text), the switches in HA don't turn them off */
+/* -v: all on (except CAN text and Netwatch), the switches in HA don't turn them off */
 static int logsub_forced = 0;
 
 #define SUBVERBOSE(sub, a, ...) do { \
@@ -1507,7 +1511,7 @@ void on_auto_init(data_t *d, void *priv) {
 }
 
 static void logsub_set(data_t *d, logsub_info_t *l, int on) {
-	if (logsub_forced && l != &logsub[LOG_CANTEXT]) on = 1;
+	if (logsub_forced && !l->own) on = 1;
 	if (!!on != !!l->on)
 		VERBOSE("verbose logging of %s %s", l->id, on ? "on" : "off");
 	l->on = !!on;
@@ -12432,7 +12436,8 @@ static void usage(const char *argv0) {
 			"  -v  verbose logging of all subsystems (heating, trv, sensors,\n"
 			"      boiler, mqtt, inverters, mangrid, database, p1, arduino),\n"
 			"      without it each has a switch \"<name> debug\" in HA; not the\n"
-			"      debug text of CAN 0x561: only its switch \"CAN text debug\"\n"
+			"      debug text of CAN 0x561 and the details of netwatch: only their\n"
+			"      switches \"CAN text debug\" and \"Netwatch debug\"\n"
 			"  -h  show this help\n", argv0);
 }
 
@@ -13663,9 +13668,15 @@ static json_t *netwatch_json(data_t *d) {
  * meter as soon as a datagram told its address, the "targets" of
  * "netwatch"), the log around every outage and every gap in the
  * datagrams of the energy meter, and a summary every netwatch_summary s */
+/* the lines of netwatch: its warnings always (also the events of the
+ * status page), the details with the switch "Netwatch debug"; without
+ * them the start of an incident without the promise of its table */
 static void nw_log(void *priv, int warn, const char *line) {
-	if (warn) WARNING("%s", line);
-	else VERBOSE("%s", line);
+	(void)priv;
+	if (!warn) SUBVERBOSE(LOG_NETWATCH, "%s", line);
+	else if (!logsub[LOG_NETWATCH].on && !strncmp(line, "net: incident ", 14) && strchr(line, ';'))
+		WARNING("%.*s", (int)(strchr(line, ';') - line), line);
+	else WARNING("%s", line);
 }
 
 static int nw_local(const char *h) {
@@ -14054,7 +14065,7 @@ int main(int argc, char *argv[]) {
 				break;
 			case 'v':
 				logsub_forced = 1;
-				for (int i = 0; i < LOG_N; i++) if (i != LOG_CANTEXT) logsub[i].on = 1;
+				for (int i = 0; i < LOG_N; i++) if (!logsub[i].own) logsub[i].on = 1;
 				break;
 			case 'h':
 				usage(argv[0]);

@@ -1412,6 +1412,12 @@ domoctopus device) for its periodic lines:
                     lines "si60: CAN text: ...", event lines with their
                     text from the manual; many lines (the 5 minute data
                     logger table), so not switched on by -v
+  Netwatch debug    the details of netwatch: the table of every second
+                    around an incident, the summaries, slow answers;
+                    off (the default): only its warnings (not answering,
+                    answering again, gaps of the energy meter, the start
+                    of an incident), which are also the events of the
+                    status page; not switched on by -v
 
 Topics: domoctopus/<name>_debug/command (0 or 1) and .../state
 (retained, {"state": 0|1}, read at startup).
