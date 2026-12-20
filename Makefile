@@ -82,6 +82,9 @@ test_fetchers: test_fetchers.c $(FETCHERS) openmeteo.h plants.h ned.h zp.h gas.h
 test_schema: test_schema.c schema.c schema.h schema_sql.c
 	$(CC) $(CFLAGS) -o $@ test_schema.c schema.c schema_sql.c
 
+test_beamer: test_beamer.c beamer.c beamer.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_beamer.c beamer.c
+
 test_cantext: test_cantext.c cantext.c cantext.h candecode.c candecode.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_cantext.c cantext.c candecode.c
 
@@ -100,7 +103,7 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 test_config: test_config.c config.c config.h verbose.c verbose.h batplan.c batplan.h sky.c sky.h trafo.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c batplan.c sky.c -ljansson -lpthread -lm
 
-check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext
+check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext test_beamer
 	./test_cop
 	./test_codec
 	./test_mbcmd
@@ -120,6 +123,7 @@ check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_so
 	./test_pricefetch
 	./test_fetchers
 	./test_cantext
+	./test_beamer
 
 # check the installed configuration file
 checkconfig: domoctopus
@@ -133,7 +137,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext fuse_sim status_html.c schema_sql.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext test_beamer fuse_sim status_html.c schema_sql.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep
