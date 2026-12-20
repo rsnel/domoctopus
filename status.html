@@ -196,6 +196,7 @@ a.ext { color: var(--accent); }
 	<h2 id="prices">Electricity price</h2>
 	<div class="card" id="prices_c"><p class="muted">loading…</p></div>
 	<div class="card" id="pfetch_c" style="display:none"></div>
+	<div class="card" id="beamer_c" style="display:none"></div>
 	<h2 id="energy">Energy and money</h2>
 	<div class="card tablecard" id="energy_c"><p class="muted">loading…</p></div>
 	<h2 id="heatprice">Price of heat</h2>
@@ -1330,6 +1331,7 @@ async function refresh() {
 		renderTiles(); renderRooms(); renderPumps(); renderRadiators(); renderBoards();
 		renderBoiler(); renderSensors(); renderAircos(); renderMangrid(); renderCluster(); renderSolar();
 		renderPriceFetch();
+		renderBeamer();
 		restoreDetails(open);
 		// the price charts show the plan: again when it changed
 		const plan = JSON.stringify(S.day_planner && [S.day_planner.runs, S.day_planner.mode]);
@@ -1541,6 +1543,28 @@ function segments(rows, k, len, scale) {
 // fetching (status.json price_fetch, fetches): until when the prices are
 // known, and per fetcher its state; one that is off: its script (cron)
 // or nothing does it
+/* the beamer: a Hitachi projector on a serial port, its mains on a relay */
+function renderBeamer() {
+	const box = $("beamer_c"), b = S.beamer;
+	if (!b) { box.style.display = "none"; return; }
+	box.style.display = "";
+	const cls = { "on": "on", "standby": "", "no mains": "", "warming up": "warn", "cooling down": "warn",
+		"switching on": "warn", "switching off": "warn", "cooling down (then on)": "warn" }[b.state];
+	const v = (x, unit) => x === null || x === undefined ? "–" : unit ? num(x, unit, 0) : String(x);
+	let html = '<h3>Beamer ' + pill(b.state, cls === undefined ? "bad" : cls) + '</h3>';
+	html += kv([["mains", b.mains === null ? "unknown" : b.mains ? "on" : "off"],
+		["serial port", b.port ? (b.answering ? "answering" : "not answering") : H(pill("no port", "bad") +
+			(b.port_error ? ' <span class="muted">' + esc(b.port_error) + '</span>' : ""))],
+		["input", v(b.input)], ["mode", v(b.mode)],
+		["error", b.error && b.error !== "normal" ? H(pill(b.error, "bad")) : v(b.error)],
+		["lamp", H(v(b.lamp_time, "h"))], ["filter", H(v(b.filter_time, "h"))]].concat(b.problem ?
+		[["problem", H(pill("problem", "bad") + " " + esc(b.problem))]] : []));
+	html += '<p class="muted" style="font-size:12px">' + b.counts.sent + ' commands, ' + b.counts["not understood"] +
+		' not understood (sent again), ' + b.counts["no answer"] + ' without an answer, ' + b.counts.refused +
+		' refused; every setting is in HA (the device Beamer)</p>';
+	box.innerHTML = html;
+}
+
 function renderPriceFetch() {
 	const box = $("pfetch_c"), f = S.price_fetch, fs = S.fetches;
 	if (!f && !fs) { box.style.display = "none"; return; }

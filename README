@@ -1215,6 +1215,54 @@ or "unconfigured/external" when it is off (then the script from cron,
 or nothing, does it). A problem is logged as a warning. Switch a
 fetcher on and remove its cron line, not both.
 
+The beamer ("beamer", beamer.c)
+-------------------------------
+
+A Hitachi projector (PJ-TX100) on a serial port, its mains on a relay of
+a Dingtian board. Its RS-232C manual (19200 8N1): a command is BE EF 03
+06 00, a CRC (2 bytes), action (1 Set, 2 Get, 4 Increment, 5 Decrement,
+6 Execute), 00, type (2 bytes), setting code (2 bytes); the projector
+answers 06 (done), 15 (not understood: sent again), 1C + 2 bytes (can't:
+e.g. warming up, or in standby) or 1D + 2 bytes (the value of a Get).
+The CRC is CRC-16 (polynomial 0x8005, reflected 0xA001) over the 6 bytes
+of command data, starting at 0x1C17: that gives 221 of the 225 CRCs
+printed in the manual, the other 4 are misprints (TINT Get, COLOR TEMP
+GAIN G Get and Increment, H SIZE Reset); test_beamer checks all of them,
+and that the table of beamer.c has every command of the manual and
+nothing else.
+
+The thread "beamer" opens the port (rtscts: the cable has RTS/CTS; with
+no power on the projector CTS is low and nothing goes out), flushes what
+the projector prints when it starts, waits 40 ms after every reply, and:
+
+- power ON (HA switch "Power"): the mains on, settle s, Power Get (cooling
+  down from before: wait), Power on, warming up until it says on (at most
+  warm_up s); OFF: Power off, cooling down until standby (at most
+  cool_down s), then the mains off. The mains never go off while it is
+  lit, cooling down or not answering (then it says so: switch them off
+  by hand when it really is off). The beamer_on and beamer_off scripts
+  did this with htb_status, htb_on and htb_standby.
+- polling while it has mains: the power state and the error every poll s,
+  everything every poll_all s while it is on (in standby only the error
+  and the lamp and filter time answer).
+- a select (input, mode, gamma, colour temperature, aspect, language,
+  ...): Set with its code; a value (brightness, contrast, positions,
+  keystone, user gamma points, ...): only Increment and Decrement exist,
+  so it steps until the value is there or stops changing (its limit); a
+  button (the resets, auto adjust, My Memory load/save, lamp and filter
+  time reset): Execute or Set.
+
+MQTT: domoctopus/beamer/state (retained JSON: state, mains, power, every
+value, the problem, counts), domoctopus/beamer/<id>/set (power ON/OFF, a
+select its option, a value a number, a button anything; the ids are those
+of beamer.c), and domoctopus/beamer/raw/set "AA TT TT SS SS" (hex: any
+command, also of other Hitachi models) with the reply on
+domoctopus/beamer/raw/result. HA: the device "Beamer" (via Domoctopus):
+the power switch, the state (all of it as attributes), the error, lamp
+and filter time, and every control as select, number or button
+(entity_category config); a control is unavailable while its value is
+unknown (in standby most are). The status page has a card.
+
 Watching the network ("netwatch", netwatch.c)
 ---------------------------------------------
 
