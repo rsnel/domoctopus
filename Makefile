@@ -5,7 +5,7 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h cantext.c cantext.h candecode.c candecode.h
+domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h cantext.c cantext.h candecode.c candecode.h beamer.c beamer.h
 
 # the tables and views, compiled in and applied by domoctopus when they
 # changed (schema.h); in this order: a view after what it uses

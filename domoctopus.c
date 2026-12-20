@@ -63,6 +63,7 @@
 #include "zp.h"
 #include "gas.h"
 #include "cantext.h"
+#include "beamer.h"
 #include <netdb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
@@ -2846,6 +2847,9 @@ static int trafo_any_false_stop(const inverter_t *i);
 static void on_soc_state(data_t *d, const struct mosquitto_message *msg, void *priv);
 static void on_soc_init(data_t *d, void *priv);
 
+static void on_beamer_set(data_t *d, const struct mosquitto_message *msg, void *priv);
+static void on_beamer_init(data_t *d, void *priv);
+
 static void add_config_topics(data_t *d) {
 	config_t *c = &d->cfg;
 
@@ -2922,6 +2926,7 @@ static void add_config_topics(data_t *d) {
 		add_topic(d, BC_MODE_STATE, NULL, on_battery_mode_state, NULL, NULL, 1);
 		add_topic(d, BC_SETPOINT_STATE, NULL, on_battery_setpoint_state, NULL, NULL, 1);
 		add_topic(d, BC_MODE_COMMAND, NULL, NULL, on_battery_mode_command, on_battery_init, 0);
+	if (c->beamer) add_topic(d, "domoctopus/beamer/+/set", NULL, NULL, on_beamer_set, on_beamer_init, 0);
 		add_topic(d, BC_SETPOINT_COMMAND, NULL, on_battery_setpoint_command, NULL, NULL, 0);
 	}
 
@@ -11543,12 +11548,714 @@ void *inverter_thread(void *priv) {
 	return NULL;
 }
 
-/*
-void *hitachi_thread(void *priv) {
-	data_t *d = priv;
+/* the beamer (beamer.h): a Hitachi projector on a serial port, its mains on
+ * a relay. Its own thread talks to it: the commands from MQTT (a queue),
+ * the power sequence (mains on, settle, Power on, warming up; Power off,
+ * cooling down, mains off: never the mains off while the lamp is lit or
+ * cooling down), and the polling (the power state and the error while it
+ * has mains, every setting while it is on). domoctopus/beamer/state (JSON,
+ * retained) has everything; domoctopus/beamer/<id>/set the commands */
+#define BEAMER_TOPIC		"domoctopus/beamer"
+#define BEAMER_STATE		BEAMER_TOPIC "/state"
+#define BEAMER_SET		BEAMER_TOPIC "/+/set"
+#define BEAMER_RAW_RESULT	BEAMER_TOPIC "/raw/result"
+#define BEAMER_QUEUE		32
+#define BEAMER_MAXCTL		128
+#define BEAMER_REPLY_S		0.8	/* the projector answers in tens of ms */
+#define BEAMER_GAP_MS		40	/* the manual: at least 40 ms after a reply */
+#define BEAMER_TRIES		3	/* 15h: not understood, send it again */
+#define BEAMER_SENT_FRESH	15	/* s: what was sent to the relay counts before the board reports it */
 
-	verbose_set_thread_name("hitachi");
-	*/
+enum { BQ_POWER, BQ_SELECT, BQ_VALUE, BQ_BUTTON, BQ_RAW };
+enum { BSEQ_NONE, BSEQ_ON_MAINS, BSEQ_ON_COOL, BSEQ_ON_WARM, BSEQ_OFF, BSEQ_OFF_COOL };
+
+typedef struct beamer_cmd_s {
+	int what;			/* BQ_* */
+	int ctl;			/* index in bm_controls */
+	int arg;			/* power 0/1, the option's code, the value wanted */
+	uint8_t raw[5];			/* BQ_RAW: action, type (2), setting code (2, low first) */
+} beamer_cmd_t;
+
+static struct {
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	beamer_cmd_t q[BEAMER_QUEUE];
+	int qn;
+	/* what the thread knows (under mutex) */
+	int port_ok;			/* the serial port is open */
+	char port_error[160];
+	int mains;			/* -1 unknown */
+	int answering;
+	int power;			/* -1 unknown, BM_POWER_* */
+	int seq;			/* BSEQ_* */
+	char problem[200];
+	int have[BEAMER_MAXCTL];	/* a value of its last Get */
+	int failed[BEAMER_MAXCTL];	/* its last Get: can't (1Ch) */
+	unsigned raw[BEAMER_MAXCTL];
+	long sent, naks, timeouts, fails;
+	int port_failed;		/* a read or write failed: reopen */
+	time_t last_answer;		/* monotonic */
+	char *published;		/* the last state JSON */
+} bmr = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, .mains = -1, .power = -1 };
+
+static int beamer_open(const config_t *c, char *err, size_t size) {
+	struct termios t;
+	int fd = open(c->beamer_device, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0) {
+		snprintf(err, size, "%s: %s", c->beamer_device, strerror(errno));
+		return -1;
+	}
+	if (tcgetattr(fd, &t)) {
+		snprintf(err, size, "%s: tcgetattr: %s", c->beamer_device, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	cfmakeraw(&t);
+	t.c_cflag &= ~(CSTOPB | PARENB | CRTSCTS | HUPCL);
+	t.c_cflag |= CLOCAL | CREAD | (c->beamer_rtscts ? CRTSCTS : 0);
+	t.c_cc[VMIN] = 0;
+	t.c_cc[VTIME] = 0;
+	if (cfsetspeed(&t, B19200) || tcsetattr(fd, TCSANOW, &t)) {
+		snprintf(err, size, "%s: 19200 8N1: %s", c->beamer_device, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	tcflush(fd, TCIOFLUSH);
+	return fd;
+}
+
+/* one command: its reply (BM_ACK, BM_DATA, BM_FAIL: *value), BM_NAK (not
+ * understood BEAMER_TRIES times), -1 no answer, -2 the port failed */
+static int beamer_io(int fd, int action, const uint8_t type[2], uint16_t code, unsigned *value) {
+	uint8_t p[BM_PACKET], buf[64];
+
+	bm_packet(p, action, type, code);
+	for (int attempt = 0; attempt < BEAMER_TRIES; attempt++) {
+		int n = 0, used, r = BM_MORE;
+		size_t off = 0;
+		double until = monotonic_d() + 0.3;
+
+		tcflush(fd, TCIFLUSH);		/* the test output of the projector */
+		bmr.sent++;
+		while (off < BM_PACKET) {	/* with RTS/CTS and no power: it doesn't go */
+			ssize_t w = write(fd, p + off, BM_PACKET - off);
+			if (w > 0) {
+				off += w;
+				continue;
+			}
+			if (w < 0 && errno != EAGAIN && errno != EINTR) return bmr.port_failed = 1, -2;
+			if (monotonic_d() > until) {
+				tcflush(fd, TCOFLUSH);
+				bmr.timeouts++;
+				return -1;
+			}
+			poll(&(struct pollfd){ .fd = fd, .events = POLLOUT }, 1, 50);
+		}
+		until = monotonic_d() + BEAMER_REPLY_S;
+		while ((r = bm_reply(buf, n, &used, value)) == BM_MORE) {
+			double left = until - monotonic_d();
+			struct pollfd pf = { .fd = fd, .events = POLLIN };
+			if (left <= 0) break;
+			int pr = poll(&pf, 1, (int)(left*1000) + 1);
+			if (pr < 0 && errno != EINTR) return bmr.port_failed = 1, -2;
+			if (pr <= 0) continue;
+			if (!(pf.revents & POLLIN) && (pf.revents & (POLLERR | POLLHUP | POLLNVAL)))
+				return bmr.port_failed = 1, -2;
+			ssize_t rd = read(fd, buf + n, sizeof(buf) - n);
+			if (rd < 0 && errno != EAGAIN && errno != EINTR) return bmr.port_failed = 1, -2;
+			if (rd > 0) n += rd;
+			if (n == (int)sizeof(buf)) {	/* test output: keep the end */
+				memmove(buf, buf + n - 2, 2);
+				n = 2;
+			}
+		}
+		usleep(BEAMER_GAP_MS*1000);
+		if (r == BM_MORE) {
+			bmr.timeouts++;
+			return -1;
+		}
+		if (r == BM_NAK) {
+			bmr.naks++;
+			continue;
+		}
+		if (r == BM_FAIL) bmr.fails++;
+		return r;
+	}
+	return BM_NAK;
+}
+
+/* the mains: what the board reports (what was just sent first), 1 without
+ * a relay, -1 unknown */
+static board_value_t *board_value(board_t *b, const char *sub);
+static int beamer_mains(data_t *d) {
+	config_t *c = &d->cfg;
+	relay_t *r = &c->beamer_relay;
+	int on = -1;
+	char sub[16];
+
+	if (!c->beamer_has_relay) return 1;
+	pthread_mutex_lock(&d->mutex);
+	if (r->sent && monotonic_s() - r->sent_when < BEAMER_SENT_FRESH) on = r->sent == r->active;
+	else if (r->board) {
+		snprintf(sub, sizeof(sub), "r%d", r->channel);
+		board_value_t *v = board_value(r->board, sub);
+		if (v && v->value) on = !strcasecmp(v->value, r->active) ? 1 : !strcasecmp(v->value, r->inactive) ? 0 : -1;
+	}
+	if (on < 0 && r->sent) on = r->sent == r->active;
+	pthread_mutex_unlock(&d->mutex);
+	return on;
+}
+
+static void beamer_relay(data_t *d, int on) {
+	if (!d->cfg.beamer_has_relay) return;
+	pthread_mutex_lock(&d->mutex);
+	set_relay(d, &d->cfg.beamer_relay, on);
+	pthread_mutex_unlock(&d->mutex);
+	VERBOSE("beamer: mains %s", on ? "on" : "off");
+}
+
+/* a Get of control k into bmr; the reply */
+static int beamer_get(int fd, int k) {
+	unsigned v = 0;
+	int r = beamer_io(fd, BM_GET, bm_controls[k].type, 0, &v);
+
+	pthread_mutex_lock(&bmr.mutex);
+	if (r == BM_DATA) {
+		bmr.have[k] = 1;
+		bmr.failed[k] = 0;
+		bmr.raw[k] = v;
+	} else if (r == BM_FAIL) {
+		bmr.have[k] = 0;
+		bmr.failed[k] = 1;
+	}
+	if (r == BM_DATA || r == BM_FAIL || r == BM_ACK) {
+		bmr.answering = 1;
+		bmr.last_answer = monotonic_s();
+	} else if (r == -1) bmr.answering = 0;
+	if (bm_controls[k].kind == BM_POWER && r == BM_DATA) bmr.power = v;
+	pthread_mutex_unlock(&bmr.mutex);
+	return r;
+}
+
+/* the power state: BM_POWER_*, -1 no answer */
+static int beamer_power(int fd) {
+	return beamer_get(fd, 0) == BM_DATA ? (int)bmr.raw[0] : -1;
+}
+
+static void beamer_problem(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void beamer_problem(const char *fmt, ...) {
+	va_list ap;
+	char p[200] = "";
+
+	if (fmt) {
+		va_start(ap, fmt);
+		vsnprintf(p, sizeof(p), fmt, ap);
+		va_end(ap);
+	}
+	pthread_mutex_lock(&bmr.mutex);
+	int changed = strcmp(p, bmr.problem);
+	snprintf(bmr.problem, sizeof(bmr.problem), "%s", p);
+	pthread_mutex_unlock(&bmr.mutex);
+	if (changed && *p) WARNING("beamer: %s", p);
+}
+
+static const char *beamer_state_name(int mains, int port_ok, int answering, int power, int seq) {
+	switch (seq) {
+	case BSEQ_ON_MAINS: return "switching on";
+	case BSEQ_ON_COOL: return "cooling down (then on)";
+	case BSEQ_ON_WARM: return "warming up";
+	case BSEQ_OFF: return "switching off";
+	case BSEQ_OFF_COOL: return "cooling down";
+	}
+	if (mains == 0) return "no mains";
+	if (!port_ok) return "no serial port";
+	if (!answering) return mains < 0 ? "not answering (mains unknown)" : "not answering";
+	switch (power) {
+	case BM_POWER_OFF: return "standby";
+	case BM_POWER_ON: return "on";
+	case BM_POWER_COOL: return "cooling down";
+	}
+	return "unknown";
+}
+
+/* the state JSON: everything (under bmr.mutex) */
+static json_t *beamer_json_locked(void) {
+	const char *pw[] = { "standby", "on", "cooling down" };
+	json_t *j = json_pack("{s: s, s: o, s: b, s: b, s: o, s: o, s: s?, s: {s: I, s: I, s: I, s: I}}",
+			"state", beamer_state_name(bmr.mains, bmr.port_ok, bmr.answering, bmr.power, bmr.seq),
+			"mains", bmr.mains < 0 ? json_null() : bmr.mains ? json_true() : json_false(),
+			"port", bmr.port_ok, "answering", bmr.answering,
+			"power", bmr.power >= 0 && bmr.power <= 2 && bmr.answering ? json_string(pw[bmr.power]) : json_null(),
+			"port_error", bmr.port_ok || !bmr.port_error[0] ? json_null() : json_string(bmr.port_error),
+			"problem", bmr.problem[0] ? bmr.problem : NULL,
+			"counts", "sent", (json_int_t)bmr.sent, "not understood", (json_int_t)bmr.naks,
+			"no answer", (json_int_t)bmr.timeouts, "refused", (json_int_t)bmr.fails);
+	for (int k = 1; k < bm_ncontrols; k++) {
+		const bm_control_t *c = &bm_controls[k];
+		json_t *v = json_null();
+		if (c->kind == BM_BUTTON) continue;
+		if (bmr.have[k] && bmr.answering) {
+			if (c->options) {
+				const bm_option_t *o = bm_option_by_code(c, bmr.raw[k]);
+				char unknown[16];
+				snprintf(unknown, sizeof(unknown), "0x%02X", bmr.raw[k]);
+				v = json_string(o ? o->name : unknown);
+			} else v = json_integer(bm_value(c, bmr.raw[k]));
+		}
+		json_object_set_new(j, c->id, v);
+	}
+	return j;
+}
+
+static void beamer_publish(data_t *d, int force) {
+	pthread_mutex_lock(&bmr.mutex);
+	json_t *j = beamer_json_locked();
+	char *s = json_dumps(j, JSON_COMPACT | JSON_SORT_KEYS);
+	int same = s && bmr.published && !strcmp(s, bmr.published);
+	if (s && !same) {
+		free(bmr.published);
+		bmr.published = strdup(s);
+	}
+	pthread_mutex_unlock(&bmr.mutex);
+	json_decref(j);
+	if (s && (!same || force)) mq_publishs(d->m, BEAMER_STATE, s);
+	free(s);
+}
+
+static json_t *beamer_status_json(void) {
+	pthread_mutex_lock(&bmr.mutex);
+	json_t *j = beamer_json_locked();
+	pthread_mutex_unlock(&bmr.mutex);
+	return j;
+}
+
+/* a value: step with Increment/Decrement until it is there (or doesn't
+ * change: its limit) */
+static void beamer_value(int fd, int k, int want) {
+	const bm_control_t *c = &bm_controls[k];
+	int cur, steps = 0;
+
+	if (beamer_get(fd, k) != BM_DATA) {
+		beamer_problem("%s: no value to start from", c->name);
+		return;
+	}
+	cur = bm_value(c, bmr.raw[k]);
+	while (cur != want && steps++ < 512 && keep_running) {
+		int r = beamer_io(fd, cur < want ? BM_INC : BM_DEC, c->type, 0, &(unsigned){ 0 });
+		if (r != BM_ACK || beamer_get(fd, k) != BM_DATA) {
+			beamer_problem("%s: %s at %d", c->name, r == BM_FAIL ? "refused" : "no answer", cur);
+			return;
+		}
+		int now = bm_value(c, bmr.raw[k]);
+		if (now == cur) {
+			VERBOSE("beamer: %s stops at %d (wanted %d)", c->name, cur, want);
+			return;
+		}
+		cur = now;
+	}
+	VERBOSE("beamer: %s %d", c->name, cur);
+}
+
+/* a command from the queue (not the power, that is the sequence) */
+static void beamer_command(data_t *d, int fd, const beamer_cmd_t *q) {
+	const bm_control_t *c = &bm_controls[q->ctl];
+	unsigned v = 0;
+	int r;
+
+	switch (q->what) {
+	case BQ_SELECT:
+		r = beamer_io(fd, BM_SET, c->type, q->arg, &v);
+		if (r != BM_ACK) beamer_problem("%s %s: %s", c->name, bm_option_by_code(c, q->arg)->name,
+				r == BM_FAIL ? "refused" : "no answer");
+		else VERBOSE("beamer: %s %s", c->name, bm_option_by_code(c, q->arg)->name);
+		beamer_get(fd, q->ctl);
+		break;
+	case BQ_VALUE:
+		beamer_value(fd, q->ctl, q->arg);
+		break;
+	case BQ_BUTTON:
+		r = beamer_io(fd, c->action, c->type, c->code, &v);
+		if (r != BM_ACK) beamer_problem("%s: %s", c->name, r == BM_FAIL ? "refused" : "no answer");
+		else VERBOSE("beamer: %s", c->name);
+		break;
+	case BQ_RAW: {
+		uint8_t t[2] = { q->raw[1], q->raw[2] };
+		const char *names[] = { "no answer", "", "done", "not understood", "refused", "data" };
+		r = beamer_io(fd, q->raw[0], t, q->raw[3] | q->raw[4] << 8, &v);
+		char cmd[32];
+		snprintf(cmd, sizeof(cmd), "%02X %02X %02X %02X %02X", q->raw[0], q->raw[1], q->raw[2], q->raw[3], q->raw[4]);
+		json_t *j = json_pack("{s: s, s: s, s: o}", "command", cmd,
+				"reply", r == -2 ? "port failed" : names[r + 1],
+				"value", r == BM_DATA || r == BM_FAIL ? json_integer(v) : json_null());
+		char *s = json_dumps(j, JSON_COMPACT);
+		json_decref(j);
+		if (s) mq_commands(d->m, BEAMER_RAW_RESULT, s);
+		VERBOSE("beamer: raw %s: %s", cmd, s ? s : "?");
+		free(s);
+		break;
+	}
+	}
+}
+
+/* every Get: while on all of them, in standby only what it answers then */
+static void beamer_poll_all(int fd, int on) {
+	for (int k = 0; k < bm_ncontrols && keep_running; k++) {
+		const bm_control_t *c = &bm_controls[k];
+		if (c->kind == BM_BUTTON) continue;
+		if (!on && c->kind != BM_SENSOR && c->kind != BM_POWER) continue;
+		if (beamer_get(fd, k) == -1) return;	/* gone */
+		pthread_mutex_lock(&bmr.mutex);
+		int queued = bmr.qn;
+		pthread_mutex_unlock(&bmr.mutex);
+		if (queued) return;			/* the commands first, the rest next time */
+	}
+}
+
+void *beamer_thread(void *priv) {
+	data_t *d = priv;
+	config_t *c = &d->cfg;
+	int fd = -1, seq = BSEQ_NONE, last_mains = -2;
+	double next_open = 0, next_poll = 0, next_all = 0, seq_at = 0, next_publish = 0;
+	char err[160];
+
+	verbose_set_thread_name("beamer");
+	while (keep_running) {
+		double now = monotonic_d();
+		beamer_cmd_t cmd;
+		int have = 0, want = -1;
+
+		if (fd < 0 && now >= next_open) {
+			if ((fd = beamer_open(c, err, sizeof(err))) < 0) {
+				next_open = now + 30;
+				pthread_mutex_lock(&bmr.mutex);
+				if (strcmp(bmr.port_error, err)) WARNING("beamer: %s", err);
+				snprintf(bmr.port_error, sizeof(bmr.port_error), "%s", err);
+				pthread_mutex_unlock(&bmr.mutex);
+			} else VERBOSE("beamer: %s open", c->beamer_device);
+			pthread_mutex_lock(&bmr.mutex);
+			bmr.port_ok = fd >= 0;
+			if (fd >= 0) bmr.port_error[0] = '\0';
+			pthread_mutex_unlock(&bmr.mutex);
+		}
+		int mains = beamer_mains(d);
+		pthread_mutex_lock(&bmr.mutex);
+		bmr.mains = mains;
+		if (mains == 0) {		/* nothing to know */
+			bmr.answering = 0;
+			bmr.power = -1;
+			memset(bmr.have, 0, sizeof(bmr.have));
+			memset(bmr.failed, 0, sizeof(bmr.failed));
+		}
+		if (bmr.qn) {
+			cmd = bmr.q[0];
+			memmove(bmr.q, bmr.q + 1, --bmr.qn*sizeof(*bmr.q));
+			have = 1;
+		}
+		pthread_mutex_unlock(&bmr.mutex);
+		if (mains != last_mains && mains == 1) next_poll = now + c->beamer_settle;	/* it starts */
+		last_mains = mains;
+
+		// the power: the sequence
+		if (have && cmd.what == BQ_POWER) {
+			want = cmd.arg;
+			have = 0;
+			beamer_problem("%s", "");
+			VERBOSE("beamer: power %s", want ? "on" : "off");
+			if (want) {
+				if (mains != 1) beamer_relay(d, 1);
+				seq = BSEQ_ON_MAINS;
+				seq_at = mains == 1 ? now - c->beamer_settle : now;
+			} else {
+				seq = BSEQ_OFF;
+				seq_at = now;
+			}
+		}
+		if (seq != BSEQ_NONE && fd >= 0) {
+			int p;
+			switch (seq) {
+			case BSEQ_ON_MAINS:
+				if (now - seq_at < c->beamer_settle) break;
+				p = beamer_power(fd);
+				if (p == BM_POWER_ON) seq = BSEQ_NONE;
+				else if (p == BM_POWER_COOL) seq = BSEQ_ON_COOL;
+				else if (p == BM_POWER_OFF) {
+					int r = beamer_io(fd, BM_SET, bm_controls[0].type, BM_POWER_ON, &(unsigned){ 0 });
+					if (r == BM_ACK) {
+						seq = BSEQ_ON_WARM;
+						seq_at = now;
+					} else if (r == BM_FAIL) {
+						beamer_problem("Power on refused");
+						seq = BSEQ_NONE;
+					}
+				} else if (now - seq_at > c->beamer_settle + 15) {
+					beamer_problem("not answering %d s after the mains went on", (int)(now - seq_at));
+					seq = BSEQ_NONE;
+				}
+				break;
+			case BSEQ_ON_COOL:		/* switched off just before: cool down first */
+				p = beamer_power(fd);
+				if (p == BM_POWER_OFF) {
+					seq = BSEQ_ON_MAINS;
+					seq_at = now - c->beamer_settle;
+				} else if (p == BM_POWER_ON) seq = BSEQ_NONE;
+				break;
+			case BSEQ_ON_WARM:
+				p = beamer_power(fd);
+				if (p == BM_POWER_ON) {
+					seq = BSEQ_NONE;
+					next_all = now + 5;
+					VERBOSE("beamer: on after %.0f s", now - seq_at);
+				} else if (now - seq_at > c->beamer_warm_up) {
+					beamer_problem("not on %d s after Power on", (int)(now - seq_at));
+					seq = BSEQ_NONE;
+				}
+				break;
+			case BSEQ_OFF:
+				p = beamer_power(fd);
+				if (p == BM_POWER_ON) {
+					int r = beamer_io(fd, BM_SET, bm_controls[0].type, BM_POWER_OFF, &(unsigned){ 0 });
+					if (r == BM_ACK) {
+						seq = BSEQ_OFF_COOL;
+						seq_at = now;
+					} else if (now - seq_at > c->beamer_warm_up + 10) {	/* refused: warming up */
+						beamer_problem("Power off refused for %d s", (int)(now - seq_at));
+						seq = BSEQ_NONE;
+					}
+				} else if (p == BM_POWER_COOL) {
+					seq = BSEQ_OFF_COOL;
+					seq_at = now;
+				} else if (p == BM_POWER_OFF) {
+					beamer_relay(d, 0);
+					seq = BSEQ_NONE;
+				} else if (mains == 0) seq = BSEQ_NONE;
+				else {
+					beamer_problem("not answering: the mains stay on (it may be lit; switch them off by hand "
+							"when it really is off)");
+					seq = BSEQ_NONE;
+				}
+				break;
+			case BSEQ_OFF_COOL:
+				p = beamer_power(fd);
+				if (p == BM_POWER_OFF) {
+					VERBOSE("beamer: cooled down after %.0f s", now - seq_at);
+					beamer_relay(d, 0);
+					seq = BSEQ_NONE;
+				} else if (now - seq_at > c->beamer_cool_down) {
+					beamer_problem("still not cooled down after %d s: the mains stay on", (int)(now - seq_at));
+					seq = BSEQ_NONE;
+				}
+				break;
+			}
+		} else if (seq != BSEQ_NONE && fd < 0) {
+			beamer_problem("no serial port: %s", err);
+			seq = BSEQ_NONE;
+		}
+		pthread_mutex_lock(&bmr.mutex);
+		bmr.seq = seq;
+		pthread_mutex_unlock(&bmr.mutex);
+
+		// a command (the projector on and the mains on)
+		if (have && fd >= 0) beamer_command(d, fd, &cmd);
+		else if (have) beamer_problem("%s: no serial port", bm_controls[cmd.ctl].name);
+
+		// the polling
+		if (fd >= 0 && mains != 0 && seq == BSEQ_NONE && now >= next_poll) {
+			int p = beamer_power(fd);
+			if (p >= 0) beamer_get(fd, bm_control("error") - bm_controls);
+			next_poll = now + c->beamer_poll;
+			if (p >= 0 && now >= next_all) {
+				beamer_poll_all(fd, p == BM_POWER_ON);
+				next_all = now + c->beamer_poll_all;
+			}
+		}
+		if (fd >= 0 && bmr.port_failed) {	/* unplugged: open it again */
+			WARNING("beamer: %s failed, opening it again", c->beamer_device);
+			close(fd);
+			fd = -1;
+			bmr.port_failed = 0;
+			next_open = now + 5;
+			pthread_mutex_lock(&bmr.mutex);
+			bmr.port_ok = 0;
+			snprintf(bmr.port_error, sizeof(bmr.port_error), "%s: failed", c->beamer_device);
+			pthread_mutex_unlock(&bmr.mutex);
+		}
+		beamer_publish(d, now >= next_publish);
+		if (now >= next_publish) next_publish = now + 300;
+
+		// wait: a command, or the next step
+		struct timespec ts;
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_nsec += seq != BSEQ_NONE ? 1000000000L : 500000000L;
+		if (seq == BSEQ_NONE) ts.tv_sec++;
+		while (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec++;
+			ts.tv_nsec -= 1000000000L;
+		}
+		pthread_mutex_lock(&bmr.mutex);
+		if (!bmr.qn && keep_running) pthread_cond_timedwait(&bmr.cond, &bmr.mutex, &ts);
+		pthread_mutex_unlock(&bmr.mutex);
+	}
+	if (fd >= 0) close(fd);
+	return NULL;
+}
+
+/* domoctopus/beamer/<id>/set: power ON/OFF, a select its option, a value
+ * a number, a button anything, raw "AA TT TT SS SS" (hex) */
+static void beamer_queue(const beamer_cmd_t *q) {
+	pthread_mutex_lock(&bmr.mutex);
+	if (bmr.qn < BEAMER_QUEUE) bmr.q[bmr.qn++] = *q;
+	else WARNING("beamer: too many commands, %s dropped", bm_controls[q->ctl].id);
+	pthread_cond_signal(&bmr.cond);
+	pthread_mutex_unlock(&bmr.mutex);
+}
+
+static void on_beamer_set(data_t *d, const struct mosquitto_message *msg, void *priv) {
+	char id[64], payload[64];
+	const char *p = msg->topic + strlen(BEAMER_TOPIC "/"), *e = strchr(p, '/');
+	beamer_cmd_t q = { 0 };
+	(void)d; (void)priv;
+
+	if (!e || e - p >= (int)sizeof(id) || msg->payloadlen < 0 || msg->payloadlen >= (int)sizeof(payload)) return;
+	snprintf(id, sizeof(id), "%.*s", (int)(e - p), p);
+	snprintf(payload, sizeof(payload), "%.*s", msg->payloadlen, (const char*)msg->payload);
+	if (!strcmp(id, "raw")) {
+		unsigned b[5];
+		if (sscanf(payload, "%x %x %x %x %x", &b[0], &b[1], &b[2], &b[3], &b[4]) != 5) {
+			WARNING("%s: \"%s\": 5 bytes in hex: action, type (2), setting code (2, low first)", msg->topic, payload);
+			return;
+		}
+		q.what = BQ_RAW;
+		for (int i = 0; i < 5; i++) q.raw[i] = b[i];
+		beamer_queue(&q);
+		return;
+	}
+	const bm_control_t *c = bm_control(id);
+	if (!c) {
+		WARNING("%s: unknown beamer control \"%s\"", msg->topic, id);
+		return;
+	}
+	q.ctl = c - bm_controls;
+	switch (c->kind) {
+	case BM_POWER:
+		q.what = BQ_POWER;
+		if (!strcasecmp(payload, "ON") || !strcmp(payload, "1")) q.arg = 1;
+		else if (!strcasecmp(payload, "OFF") || !strcmp(payload, "0")) q.arg = 0;
+		else {
+			WARNING("%s: \"%s\": ON or OFF", msg->topic, payload);
+			return;
+		}
+		break;
+	case BM_SELECT: {
+		const bm_option_t *o = bm_option_by_name(c, payload);
+		if (!o || o->get_only) {
+			WARNING("%s: \"%s\" is not an option of %s%s", msg->topic, payload, c->name, o ? " that can be set" : "");
+			return;
+		}
+		q.what = BQ_SELECT;
+		q.arg = o->code;
+		break;
+	}
+	case BM_VALUE: {
+		char *end;
+		long v = strtol(payload, &end, 10);
+		if (end == payload || (*end && *end != '.') || v < -32768 || v > 65535) {
+			WARNING("%s: \"%s\" is not a number", msg->topic, payload);
+			return;
+		}
+		q.what = BQ_VALUE;
+		q.arg = v;
+		break;
+	}
+	case BM_BUTTON:
+		q.what = BQ_BUTTON;
+		break;
+	default:
+		WARNING("%s: %s can't be set", msg->topic, c->name);
+		return;
+	}
+	beamer_queue(&q);
+}
+
+/* Home Assistant: the device "Beamer" with every control */
+static void beamer_discovery_one(data_t *d, const char *component, const bm_control_t *c, json_t *dev,
+		const char *avail_template, json_t *extra) {
+	char topic[160], uid[96], cmd[96], tmpl[128];
+
+	snprintf(uid, sizeof(uid), "domoctopus_beamer_%s", c->id);
+	snprintf(topic, sizeof(topic), "homeassistant/%s/%s/config", component, uid);
+	snprintf(cmd, sizeof(cmd), BEAMER_TOPIC "/%s/set", c->id);
+	snprintf(tmpl, sizeof(tmpl), "{{ value_json['%s'] }}", c->id);
+	json_t *j = json_pack("{s: s, s: s, s: s, s: O, s: s, s: [{s: s}, {s: s, s: s}]}",
+			"unique_id", uid, "name", c->name, "state_topic", BEAMER_STATE, "device", dev,
+			"availability_mode", "all", "availability", "topic", "domoctopus/status",
+			"topic", BEAMER_STATE, "value_template", avail_template);
+	if (strcmp(component, "sensor")) json_object_set_new(j, "command_topic", json_string(cmd));
+	if (strcmp(component, "button")) json_object_set_new(j, "value_template", json_string(tmpl));
+	else json_object_del(j, "state_topic");
+	if (c->config) json_object_set_new(j, "entity_category", json_string("config"));
+	if (extra) json_object_update(j, extra);
+	char *s = json_dumps(j, JSON_COMPACT);
+	if (s) mq_publishs(d->m, topic, s);
+	free(s);
+	json_decref(j);
+	json_decref(extra);
+}
+
+static void on_beamer_init(data_t *d, void *priv) {
+	config_t *c = &d->cfg;
+	char tmpl[160];
+	(void)priv;
+	json_t *dev = json_pack("{s: [s], s: s, s: s, s: s, s: s}", "identifiers", "domoctopus_beamer",
+			"name", c->beamer_name, "manufacturer", "Hitachi", "model", "PJ-TX100", "via_device", "0");
+	const char *on = "{{ 'online' if value_json.power == 'on' else 'offline' }}";
+
+	// the power: the sequence; the state
+	json_t *j = json_pack("{s: s, s: s, s: s, s: s, s: s, s: O, s: s}", "unique_id", "domoctopus_beamer_power",
+			"name", "Power", "command_topic", BEAMER_TOPIC "/power/set", "state_topic", BEAMER_STATE,
+			"value_template", "{{ 'ON' if value_json.state in ['on', 'warming up', 'switching on', "
+			"'cooling down (then on)'] else 'OFF' }}", "device", dev,
+			"availability_topic", "domoctopus/status");
+	char *s = json_dumps(j, JSON_COMPACT);
+	if (s) mq_publishs(d->m, "homeassistant/switch/domoctopus_beamer_power/config", s);
+	free(s);
+	json_decref(j);
+	j = json_pack("{s: s, s: s, s: s, s: s, s: s, s: O, s: s}", "unique_id", "domoctopus_beamer_state",
+			"name", "State", "state_topic", BEAMER_STATE, "value_template", "{{ value_json.state }}",
+			"json_attributes_topic", BEAMER_STATE, "device", dev, "availability_topic", "domoctopus/status");
+	s = json_dumps(j, JSON_COMPACT);
+	if (s) mq_publishs(d->m, "homeassistant/sensor/domoctopus_beamer_state/config", s);
+	free(s);
+	json_decref(j);
+
+	for (int k = 1; k < bm_ncontrols; k++) {
+		const bm_control_t *b = &bm_controls[k];
+		snprintf(tmpl, sizeof(tmpl), "{{ 'online' if value_json['%s'] is not none else 'offline' }}", b->id);
+		switch (b->kind) {
+		case BM_SELECT: {
+			json_t *o = json_array();
+			for (const bm_option_t *x = b->options; x->name; x++) json_array_append_new(o, json_string(x->name));
+			beamer_discovery_one(d, "select", b, dev, tmpl, json_pack("{s: o}", "options", o));
+			break;
+		}
+		case BM_VALUE:
+			beamer_discovery_one(d, "number", b, dev, tmpl, json_pack("{s: i, s: i, s: i, s: s, s: s?}",
+					"min", b->is_unsigned ? 0 : -255, "max", 255, "step", 1, "mode", "box",
+					"unit_of_measurement", b->unit));
+			break;
+		case BM_SENSOR:
+			beamer_discovery_one(d, "sensor", b, dev, tmpl, b->unit ? json_pack("{s: s, s: s, s: s}",
+					"unit_of_measurement", b->unit, "state_class", "total_increasing",
+					"entity_category", "diagnostic") : NULL);
+			break;
+		case BM_BUTTON:
+			beamer_discovery_one(d, "button", b, dev, on, NULL);
+			break;
+		}
+	}
+	json_decref(dev);
+	beamer_publish(d, 1);
+}
 
 /* status page: GET / is the page, GET /status.json what it shows */
 extern const char status_html[];
@@ -11866,6 +12573,7 @@ static json_t *status_json(data_t *d) {
 		json_object_set_new(s, "solar_inverters", a);
 		if (c->pricefetch) json_object_set_new(s, "price_fetch", pricefetch_json(d));
 		json_object_set_new(s, "fetches", fetches_json(d));
+		if (c->beamer) json_object_set_new(s, "beamer", beamer_status_json());
 	}
 
 	if (c->plan_mode != PLAN_MODE_OFF) {
@@ -14039,7 +14747,7 @@ int main(int argc, char *argv[]) {
 	http_t *http = NULL;
 	pthread_t mysql;
 	pthread_t emeter, netwatch;
-	pthread_t mangrid; //, hitachi;
+	pthread_t mangrid, beamer;
 	pthread_t soc;
 	pthread_t *inverter_threads, *modbus_io;
 	const char *config_path = CONFIG_DEFAULT_PATH;
@@ -14228,6 +14936,7 @@ int main(int argc, char *argv[]) {
 	int fetching = 0;
 	for (int k = 0; k < FETCH_N; k++) if (fetch_on(&data.cfg, k)) fetching = 1;
 	if (fetching) pthread_create(&pricefetch, NULL, &fetch_thread, &data);
+	if (data.cfg.beamer) pthread_create(&beamer, NULL, &beamer_thread, &data);
 
 	if (data.cfg.soc_mode != SOC_MODE_OFF)
 		pthread_create(&soc, NULL, &soc_thread, &data);
@@ -14307,6 +15016,13 @@ int main(int argc, char *argv[]) {
 	if (fetching) {
 		pthread_join(pricefetch, NULL);
 		VERBOSE("fetch thread exited");
+	}
+	if (data.cfg.beamer) {
+		pthread_mutex_lock(&bmr.mutex);
+		pthread_cond_signal(&bmr.cond);
+		pthread_mutex_unlock(&bmr.mutex);
+		pthread_join(beamer, NULL);
+		VERBOSE("beamer thread exited");
 	}
 
 	VERBOSE("waiting on mangrid thread");

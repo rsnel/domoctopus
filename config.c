@@ -1259,6 +1259,37 @@ static int parse_heat_loss(config_t *c, json_t *j) {
 	return 0;
 }
 
+/* "beamer": a Hitachi projector (PJ-TX100) on a serial port, the relay
+ * of its mains optional */
+static int parse_beamer(config_t *c, json_t *j, json_t *boards) {
+	json_t *relay = NULL;
+	int rtscts = 1;
+
+	c->beamer_name = "Beamer";
+	c->beamer_settle = 3;
+	c->beamer_warm_up = 60;
+	c->beamer_cool_down = 180;
+	c->beamer_poll = 10;
+	c->beamer_poll_all = 60;
+	if (!j) return 0;
+	if (unpack(j, "beamer", "{s: s, s?: b, s?: o, s?: s, s?: i, s?: i, s?: i, s?: i, s?: i}",
+				"device", &c->beamer_device, "rtscts", &rtscts, "relay", &relay,
+				"name", &c->beamer_name, "settle", &c->beamer_settle, "warm_up", &c->beamer_warm_up,
+				"cool_down", &c->beamer_cool_down, "poll", &c->beamer_poll,
+				"poll_all", &c->beamer_poll_all)) return -1;
+	c->beamer_rtscts = rtscts;
+	if (relay) {
+		if (parse_relay(relay, "beamer: relay", boards, "on", "off", &c->beamer_relay)) return -1;
+		c->beamer_has_relay = 1;
+	}
+	if (c->beamer_settle < 0 || c->beamer_settle > 60) return fail("beamer", "settle must be 0 to 60 s");
+	if (c->beamer_warm_up < 5 || c->beamer_cool_down < 5) return fail("beamer", "warm_up and cool_down must be 5 s or more");
+	if (c->beamer_poll < 1 || c->beamer_poll_all < c->beamer_poll)
+		return fail("beamer", "poll must be 1 s or more, poll_all at least poll");
+	c->beamer = 1;
+	return 0;
+}
+
 /* "fetch": the fetchers that replace the cron jobs; each one has enabled
  * (default false) and minute (every hour at that minute, the default as
  * the cron lines of the README) */
@@ -1399,7 +1430,7 @@ int config_load(config_t *c, const char *path) {
 	       *mqtt, *database, *serial, *emeter, *login, *aircos = NULL, *dummy, *airco_defaults = NULL,
 	       *http = NULL, *maint = NULL, *heat_price = NULL, *fuses = NULL, *solar = NULL, *battery = NULL,
 	       *plan = NULL, *soc = NULL, *dayplan = NULL, *trafo = NULL, *netwatch = NULL, *pricefetch = NULL, *fetch = NULL,
-	       *heatloss = NULL;
+	       *heatloss = NULL, *beamer = NULL;
 	struct stat st;
 	FILE *f;
 	char *buf;
@@ -1452,7 +1483,7 @@ int config_load(config_t *c, const char *path) {
 	// in a later version, the parts that refer to them in rooms too
 	if (unpack(c->root, "top level", "{s: s, s: o, s: o, s: o, s: o, s: o, s: o, s: o, "
 				"s: o, s: o, s: o, s: o, s: o, "
-				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
+				"s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o, s?: o}",
 				"timezone", &c->timezone, "mqtt", &mqtt,
 				"database", &database, "serial", &serial,
 				"emeter", &emeter, "sma_login", &login,
@@ -1467,7 +1498,7 @@ int config_load(config_t *c, const char *path) {
 				"battery_control", &battery, "battery_plan", &plan,
 				"battery_soc", &soc, "day_planner", &dayplan, "transformer", &trafo,
 				"netwatch", &netwatch, "price_fetch", &pricefetch, "fetch", &fetch,
-				"heat_loss", &heatloss)) return -1;
+				"heat_loss", &heatloss, "beamer", &beamer)) return -1;
 	if (parse_fetch(c, fetch)) return -1;
 	if (parse_heat_loss(c, heatloss)) return -1;
 	c->pricefetch_url = "https://price-graph.mijn.easyenergy.com/api/prices";
@@ -1567,7 +1598,8 @@ int config_load(config_t *c, const char *path) {
 			parse_radiators(c, radiators, boards) ||
 			parse_sensors(c, sensors) ||
 			parse_rooms(c, rooms) ||
-			parse_inverters(c, inverters, login)) return -1;
+			parse_inverters(c, inverters, login) ||
+			parse_beamer(c, beamer, boards)) return -1;
 	for (int k = 0; k < c->netwatch_modbus_n; k++) {
 		int found = 0;
 		for (int i = 0; i < c->no_inverters; i++)

@@ -484,6 +484,19 @@ typedef struct config_s {
 	/* heat_loss: the losses of the inverters are heat in the house */
 	int hl_battery_inside;		/* the battery inverters (loss model) and the battery drain */
 	double hl_solar_loss;		/* of what the solar inverters make, 0: outside */
+
+	/* beamer: a Hitachi projector over RS-232C (beamer.h), its mains on a relay */
+	int beamer;			/* configured */
+	const char *beamer_device;	/* the serial port */
+	int beamer_rtscts;		/* hardware flow control (the cable has RTS/CTS) */
+	int beamer_has_relay;
+	relay_t beamer_relay;		/* active = mains on */
+	const char *beamer_name;	/* in HA */
+	int beamer_settle;		/* s after the mains go on before it answers */
+	int beamer_warm_up;		/* s at most from Power on until on */
+	int beamer_cool_down;		/* s at most from standby until it has cooled down */
+	int beamer_poll;		/* s: the power state, the error, while it has mains */
+	int beamer_poll_all;		/* s: all the settings, while it is on */
 } config_t;
 
 /* read and check the configuration; on error return -1, with the

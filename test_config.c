@@ -129,6 +129,9 @@ static void test_good(const char *path) {
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
 	CHECK(c.hl_battery_inside == 1 && fabs(c.hl_solar_loss - 0.035) < 1e-12, "heat_loss defaults");
+	CHECK(c.beamer && !strcmp(c.beamer_device, "/dev/ttyUSB_RB") && c.beamer_rtscts && c.beamer_has_relay &&
+			c.beamer_relay.channel == 6 && c.beamer_relay.board && !strcmp(c.beamer_relay.active, "ON") &&
+			c.beamer_settle == 3 && c.beamer_cool_down == 180, "beamer: device, relay, timings");
 	CHECK(!c.inverters[0].canbus && c.inverters[1].canbus &&
 			!strcmp(c.inverters[1].canbus, "canbus"), "canbus of the si60 only");
 
@@ -348,6 +351,10 @@ static void test_broken(void) {
 			"inverters.si60: canbus is a topic prefix like \"canbus\", without a trailing / or wildcards");
 	broken("canbus wildcard", "\"canbus\": \"canbus\"", "\"canbus\": \"canbus/#\"",
 			"inverters.si60: canbus is a topic prefix like \"canbus\", without a trailing / or wildcards");
+	broken("beamer relay board", "\"board\": \"dingtian01\", \"channel\": 6", "\"board\": \"nope\", \"channel\": 6",
+			"beamer: relay: unknown relay board \"nope\"");
+	broken("beamer poll", "\"poll\": 10, \"poll_all\": 60", "\"poll\": 10, \"poll_all\": 5",
+			"beamer: poll must be 1 s or more, poll_all at least poll");
 	broken("solar inverter loss", "\"solar_inverter_loss\": 0.035", "\"solar_inverter_loss\": 0.5",
 			"heat_loss: solar_inverter_loss must be 0 to 0.2 (a fraction of what they make)");
 	broken("opening type", "\"raam_links\": { \"type\": \"window\",", "\"raam_links\": { \"type\": \"skylight\",",

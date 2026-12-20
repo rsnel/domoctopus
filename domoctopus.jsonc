@@ -174,6 +174,18 @@
 	// (0: they are outside)
 	"heat_loss": { "battery_inside": true, "solar_inverter_loss": 0.035 },
 
+	// a Hitachi projector (PJ-TX100) on a serial port (19200 8N1, the cable
+	// with RTS/CTS: rtscts), its mains on a relay (optional); in HA the
+	// device "Beamer": power (mains on, wait settle s, Power on; off: Power
+	// off, cooling down, then the mains off), the state, every setting of
+	// its RS-232C manual; poll: the state while it has mains, poll_all:
+	// every setting while it is on
+	"beamer": {
+		"device": "/dev/ttyUSB_RB", "rtscts": true,
+		"relay": { "board": "dingtian01", "channel": 6, "on": "ON", "off": "OFF" },
+		"name": "Beamer", "settle": 3, "warm_up": 60, "cool_down": 180, "poll": 10, "poll_all": 60
+	},
+
 	// the other fetchers, instead of cron jobs (the scripts stay for the
 	// things done by hand: history, logging in, typing in a price); each
 	// one is off unless enabled, minute: every hour at that minute;
