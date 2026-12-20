@@ -1261,7 +1261,10 @@ domoctopus/beamer/raw/result. HA: the device "Beamer" (via Domoctopus):
 the power switch, the state (all of it as attributes), the error, lamp
 and filter time, and every control as select, number or button
 (entity_category config); a control is unavailable while its value is
-unknown (in standby most are). The status page has a card.
+unknown (in standby most are). The status page has a card, with the most
+recent replies (the same command with the same reply counted, so the
+polling doesn't push the rest out; what went wrong in orange); with the
+switch "Beamer debug" every command and reply goes into the log.
 
 Watching the network ("netwatch", netwatch.c)
 ---------------------------------------------
@@ -1466,6 +1469,11 @@ domoctopus device) for its periodic lines:
                     answering again, gaps of the energy meter, the start
                     of an incident), which are also the events of the
                     status page; not switched on by -v
+  Beamer debug      every command to the beamer with its bytes and the
+                    reply ("beamer: Get Power: BE EF ... -> 1D 01 00 (data
+                    1)"), and what it says by itself (its test output at
+                    power on); many lines while it is on (the polling), so
+                    not switched on by -v
 
 Topics: domoctopus/<name>_debug/command (0 or 1) and .../state
 (retained, {"state": 0|1}, read at startup).

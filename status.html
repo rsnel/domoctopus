@@ -1305,6 +1305,7 @@ function nedChart(hours) {
 // re-rendering would close the <details> that are open, so remember them
 // a <details> by its card (its title, or its id) and its summary
 function detailsKey(d) {
+	if (d.dataset.key) return d.dataset.key;	/* the heading may change (a state in it) */
 	const c = d.closest(".card"), t = c && c.querySelector("h3, b, .mono");
 	return (t ? t.textContent : c ? c.id : "") + "|" + d.querySelector("summary").textContent.replace(/\(.*/, "");
 }
@@ -1562,6 +1563,17 @@ function renderBeamer() {
 	html += '<p class="muted" style="font-size:12px">' + b.counts.sent + ' commands, ' + b.counts["not understood"] +
 		' not understood (sent again), ' + b.counts["no answer"] + ' without an answer, ' + b.counts.refused +
 		' refused; every setting is in HA (the device Beamer)</p>';
+	if (b.recent && b.recent.length) {
+		const hms = t => new Date(t*1000).toLocaleTimeString("en-GB");
+		html += '<details data-key="beamer_recent"><summary>the most recent replies (' + b.recent.length +
+			')</summary><table style="font-size:12px"><tr><th>last</th><th>command</th><th>reply</th><th>meaning</th>' +
+			'<th class="num">×</th></tr>' + b.recent.map(r => '<tr><td>' + hms(r.t) + '</td><td title="' + esc(r.sent) + '">' +
+			esc(r.command) + '</td><td><code>' + (r.reply ? esc(r.reply) : "–") + '</code></td><td>' +
+			(/no answer|refused|not understood|can't/.test(r.result) ? pill(r.result, "warn") : esc(r.result)) +
+			'</td><td class="num">' + r.count + '</td></tr>').join("") + '</table>' +
+			'<p class="muted" style="font-size:12px">the same command with the same reply is counted; the bytes sent ' +
+			'when you point at a command; every one in the log with the switch "Beamer debug" in HA</p></details>';
+	}
 	box.innerHTML = html;
 }
 

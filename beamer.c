@@ -16,6 +16,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include "beamer.h"
@@ -227,6 +228,30 @@ const bm_option_t *bm_option_by_code(const bm_control_t *c, unsigned code) {
 	if (!c->options) return NULL;
 	for (const bm_option_t *o = c->options; o->name; o++) if (o->code == code) return o;
 	return NULL;
+}
+
+const char *bm_describe(char *buf, size_t size, int action, const uint8_t type[2], unsigned code) {
+	static const char *actions[] = { NULL, "Set", "Get", NULL, "Increment", "Decrement", "Execute" };
+	const bm_control_t *c = NULL;
+
+	for (int i = 0; i < bm_ncontrols && !c; i++) {
+		const bm_control_t *x = &bm_controls[i];
+		if (x->type[0] != type[0] || x->type[1] != type[1]) continue;
+		if (x->kind == BM_BUTTON && (action != x->action || (action == BM_SET && code != x->code))) continue;
+		if (x->kind != BM_BUTTON && action == BM_EXEC) continue;
+		c = x;
+	}
+	if (!c || action < 1 || action > 6 || !actions[action]) {
+		snprintf(buf, size, "action %02X, type %02X %02X, code %04X", action, type[0], type[1], code);
+		return buf;
+	}
+	if (c->kind == BM_BUTTON) snprintf(buf, size, "%s", c->name);
+	else if (action == BM_SET && c->kind == BM_POWER) snprintf(buf, size, "Power %s", code ? "on" : "off");
+	else if (action == BM_SET && bm_option_by_code(c, code))
+		snprintf(buf, size, "Set %s %s", c->name, bm_option_by_code(c, code)->name);
+	else if (action == BM_SET) snprintf(buf, size, "Set %s %u", c->name, code);
+	else snprintf(buf, size, "%s %s", actions[action], c->name);
+	return buf;
 }
 
 int bm_value(const bm_control_t *c, unsigned raw) {

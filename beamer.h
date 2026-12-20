@@ -80,6 +80,10 @@ const bm_control_t *bm_control(const char *id);
 const bm_option_t *bm_option_by_name(const bm_control_t *c, const char *name);
 const bm_option_t *bm_option_by_code(const bm_control_t *c, unsigned code);
 
+/* a command in words: "Get Brightness", "Set Input S-VIDEO", "Execute
+ * Brightness reset", else its bytes ("action 02, type 12 34, code 0000") */
+const char *bm_describe(char *buf, size_t size, int action, const uint8_t type[2], unsigned code);
+
 /* the value of a Get of c (signed unless is_unsigned) */
 int bm_value(const bm_control_t *c, unsigned raw);
 

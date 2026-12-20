@@ -85,7 +85,7 @@ static volatile sig_atomic_t keep_running = 1;
  * only startup, state changes, warnings and errors are logged */
 typedef enum logsub_e {
 	LOG_HEATING, LOG_TRV, LOG_SENSORS, LOG_BOILER, LOG_MQTT, LOG_INVERTERS,
-	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_CANTEXT, LOG_NETWATCH, LOG_N
+	LOG_MANGRID, LOG_DATABASE, LOG_P1, LOG_ARDUINO, LOG_BATTERY, LOG_CANTEXT, LOG_NETWATCH, LOG_BEAMER, LOG_N
 } logsub_t;
 
 typedef struct logsub_s {
@@ -115,6 +115,8 @@ static logsub_info_t logsub[LOG_N] = {
 	/* the details of netwatch: the table of every second around an
 	 * incident, the summaries, slow answers; off: its warnings only */
 	[LOG_NETWATCH] = { "netwatch", "Netwatch", .own = 1 },
+	/* every command to the beamer and its reply, what it says by itself */
+	[LOG_BEAMER] = { "beamer", "Beamer", .own = 1 },
 };
 
 /* -v: all on (except CAN text and Netwatch), the switches in HA don't turn them off */
@@ -11565,6 +11567,14 @@ void *inverter_thread(void *priv) {
 #define BEAMER_GAP_MS		40	/* the manual: at least 40 ms after a reply */
 #define BEAMER_TRIES		3	/* 15h: not understood, send it again */
 #define BEAMER_SENT_FRESH	15	/* s: what was sent to the relay counts before the board reports it */
+#define BEAMER_RECENT		24	/* the exchanges on the status page (the same ones counted) */
+
+/* a command and its reply (or what the beamer said by itself) */
+typedef struct beamer_recent_s {
+	time_t t;			/* unix, the last one */
+	int count;
+	char cmd[64], sent[40], reply[100], result[32];
+} beamer_recent_t;
 
 enum { BQ_POWER, BQ_SELECT, BQ_VALUE, BQ_BUTTON, BQ_RAW };
 enum { BSEQ_NONE, BSEQ_ON_MAINS, BSEQ_ON_COOL, BSEQ_ON_WARM, BSEQ_OFF, BSEQ_OFF_COOL };
@@ -11596,6 +11606,8 @@ static struct {
 	int port_failed;		/* a read or write failed: reopen */
 	time_t last_answer;		/* monotonic */
 	char *published;		/* the last state JSON */
+	beamer_recent_t recent[BEAMER_RECENT];	/* the newest first */
+	int nrecent;
 } bmr = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, .mains = -1, .power = -1 };
 
 static int beamer_open(const config_t *c, char *err, size_t size) {
@@ -11625,18 +11637,76 @@ static int beamer_open(const config_t *c, char *err, size_t size) {
 	return fd;
 }
 
+/* bytes as hex ("1D 01 00"), with the text when there is any */
+static void beamer_hex(char *out, size_t size, const uint8_t *b, int n) {
+	size_t o = 0;
+	int text = 0;
+
+	out[0] = '\0';
+	for (int i = 0; i < n && o + 4 < size; i++) {
+		o += snprintf(out + o, size - o, "%s%02X", i ? " " : "", b[i]);
+		if (isalpha(b[i])) text = 1;
+	}
+	if (text && o + 6 < size) {
+		o += snprintf(out + o, size - o, " (\"");
+		for (int i = 0; i < n && o + 3 < size; i++) out[o++] = isprint(b[i]) ? b[i] : '.';
+		snprintf(out + o, size - o, "\")");
+	}
+}
+
+/* into the log (Beamer debug) and the recent ones: the same command with
+ * the same reply counted, moved to the front */
+static void beamer_record(const char *cmd, const char *sent, const char *reply, const char *result) {
+	beamer_recent_t r = { .t = time(NULL), .count = 1 };
+	int k;
+
+	SUBVERBOSE(LOG_BEAMER, "beamer: %s%s%s -> %s (%s)", cmd, *sent ? ": " : "", sent, *reply ? reply : "nothing", result);
+	snprintf(r.cmd, sizeof(r.cmd), "%s", cmd);
+	snprintf(r.sent, sizeof(r.sent), "%s", sent);
+	snprintf(r.reply, sizeof(r.reply), "%s", reply);
+	snprintf(r.result, sizeof(r.result), "%s", result);
+	pthread_mutex_lock(&bmr.mutex);
+	for (k = 0; k < bmr.nrecent; k++)
+		if (!strcmp(bmr.recent[k].cmd, r.cmd) && !strcmp(bmr.recent[k].reply, r.reply) &&
+				!strcmp(bmr.recent[k].result, r.result)) break;
+	if (k < bmr.nrecent) r.count = bmr.recent[k].count + 1;
+	else if (bmr.nrecent < BEAMER_RECENT) k = bmr.nrecent++;
+	else k = BEAMER_RECENT - 1;
+	memmove(bmr.recent + 1, bmr.recent, k*sizeof(*bmr.recent));
+	bmr.recent[0] = r;
+	pthread_mutex_unlock(&bmr.mutex);
+}
+
+/* what the beamer said by itself (the test output at power on, ...) */
+static void beamer_drain(int fd) {
+	uint8_t b[64];
+	int n = 0;
+	ssize_t r;
+	char hex[100];
+
+	while (n < (int)sizeof(b) && (r = read(fd, b + n, sizeof(b) - n)) > 0) n += r;
+	if (!n) return;
+	beamer_hex(hex, sizeof(hex), b, n);
+	beamer_record("(by itself)", "", hex, "ignored");
+	tcflush(fd, TCIFLUSH);		/* more than that: gone */
+}
+
 /* one command: its reply (BM_ACK, BM_DATA, BM_FAIL: *value), BM_NAK (not
  * understood BEAMER_TRIES times), -1 no answer, -2 the port failed */
 static int beamer_io(int fd, int action, const uint8_t type[2], uint16_t code, unsigned *value) {
 	uint8_t p[BM_PACKET], buf[64];
 
+	char cmd[64], sent[40], hex[100], result[32];
+
 	bm_packet(p, action, type, code);
+	bm_describe(cmd, sizeof(cmd), action, type, code);
+	beamer_hex(sent, sizeof(sent), p, BM_PACKET);
 	for (int attempt = 0; attempt < BEAMER_TRIES; attempt++) {
 		int n = 0, used, r = BM_MORE;
 		size_t off = 0;
 		double until = monotonic_d() + 0.3;
 
-		tcflush(fd, TCIFLUSH);		/* the test output of the projector */
+		beamer_drain(fd);		/* the test output of the projector */
 		bmr.sent++;
 		while (off < BM_PACKET) {	/* with RTS/CTS and no power: it doesn't go */
 			ssize_t w = write(fd, p + off, BM_PACKET - off);
@@ -11648,6 +11718,7 @@ static int beamer_io(int fd, int action, const uint8_t type[2], uint16_t code, u
 			if (monotonic_d() > until) {
 				tcflush(fd, TCOFLUSH);
 				bmr.timeouts++;
+				beamer_record(cmd, sent, "", "can't send (no CTS)");
 				return -1;
 			}
 			poll(&(struct pollfd){ .fd = fd, .events = POLLOUT }, 1, 50);
@@ -11670,6 +11741,15 @@ static int beamer_io(int fd, int action, const uint8_t type[2], uint16_t code, u
 				n = 2;
 			}
 		}
+		beamer_hex(hex, sizeof(hex), buf, n);
+		switch (r) {
+		case BM_MORE: snprintf(result, sizeof(result), "no answer"); break;
+		case BM_ACK: snprintf(result, sizeof(result), "done"); break;
+		case BM_NAK: snprintf(result, sizeof(result), "not understood"); break;
+		case BM_FAIL: snprintf(result, sizeof(result), "refused (%04X)", *value); break;
+		case BM_DATA: snprintf(result, sizeof(result), "data %u", *value); break;
+		}
+		beamer_record(cmd, sent, hex, result);
 		usleep(BEAMER_GAP_MS*1000);
 		if (r == BM_MORE) {
 			bmr.timeouts++;
@@ -11825,7 +11905,14 @@ static void beamer_publish(data_t *d, int force) {
 
 static json_t *beamer_status_json(void) {
 	pthread_mutex_lock(&bmr.mutex);
-	json_t *j = beamer_json_locked();
+	json_t *j = beamer_json_locked(), *recent = json_array();
+	for (int k = 0; k < bmr.nrecent; k++) {
+		beamer_recent_t *r = &bmr.recent[k];
+		json_array_append_new(recent, json_pack("{s: I, s: i, s: s, s: s, s: s, s: s}", "t", (json_int_t)r->t,
+					"count", r->count, "command", r->cmd, "sent", r->sent, "reply", r->reply,
+					"result", r->result));
+	}
+	json_object_set_new(j, "recent", recent);
 	pthread_mutex_unlock(&bmr.mutex);
 	return j;
 }
@@ -12058,6 +12145,8 @@ void *beamer_thread(void *priv) {
 		// a command (the projector on and the mains on)
 		if (have && fd >= 0) beamer_command(d, fd, &cmd);
 		else if (have) beamer_problem("%s: no serial port", bm_controls[cmd.ctl].name);
+
+		if (fd >= 0) beamer_drain(fd);
 
 		// the polling
 		if (fd >= 0 && mains != 0 && seq == BSEQ_NONE && now >= next_poll) {

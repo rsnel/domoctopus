@@ -376,6 +376,21 @@ int main(void) {
 	CHECK(bm_option_by_name(bm_control("input"), "s-video")->code == 2 &&
 			!strcmp(bm_option_by_code(bm_control("mode"), 0x10)->name, "CUSTOM") &&
 			bm_option_by_code(bm_control("mode"), 0x10)->get_only, "options by name and code");
+	char d[96];
+	CHECK(!strcmp(bm_describe(d, sizeof(d), BM_GET, (const uint8_t[]){ 0x03, 0x20 }, 0), "Get Brightness") &&
+			!strcmp(bm_describe(d, sizeof(d), BM_SET, (const uint8_t[]){ 0x00, 0x20 }, 2), "Set Input S-VIDEO") &&
+			!strcmp(bm_describe(d, sizeof(d), BM_SET, (const uint8_t[]){ 0x00, 0x60 }, 1), "Power on") &&
+			!strcmp(bm_describe(d, sizeof(d), BM_EXEC, (const uint8_t[]){ 0x00, 0x70 }, 0), "Brightness reset") &&
+			!strcmp(bm_describe(d, sizeof(d), BM_SET, (const uint8_t[]){ 0x15, 0x20 }, 1), "My memory save 2") &&
+			!strcmp(bm_describe(d, sizeof(d), BM_INC, (const uint8_t[]){ 0x07, 0x20 }, 0), "Increment Keystone V") &&
+			!strcmp(bm_describe(d, sizeof(d), BM_SET, (const uint8_t[]){ 0x12, 0x34 }, 5), "action 01, type 12 34, code 0005"),
+			"a command in words (unknown: its bytes)");
+	int named = 1;
+	for (int i = 0; i < NMANUAL; i++) {
+		uint8_t t[2] = { manual[i].t0, manual[i].t1 };
+		if (!strncmp(bm_describe(d, sizeof(d), manual[i].action, t, manual[i].s), "action ", 7)) named = 0;
+	}
+	CHECK(named, "every command of the manual has a name");
 	printf("test_beamer: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }
