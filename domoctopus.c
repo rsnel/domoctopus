@@ -293,6 +293,7 @@ typedef struct mysql_s {
 	MYSQL *mysql;
 	mysql_command_t *first, **last;
 	shashtbl_t stmts;
+	int nstmts;		/* in stmts (the mysql thread only) */
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
 	int stopped; /* set by mysql thread on exit, protected by mutex */
@@ -3674,7 +3675,13 @@ typedef struct stmt_s {
 	shashtbl_elt_t elt;
 	MYSQL_STMT *stmt;
 	unsigned int field_count;
+	char *key;			/* a copy of the query: the key of the cache */
 } stmt_t;
+
+/* the cache of prepared statements: queries with their values in the text
+ * (ned, zonneplan) are each a statement of their own, so at this many it
+ * is emptied (the server allows max_prepared_stmt_count, 16382) */
+#define STMT_CACHE_MAX	512
 
 /* the connection is gone (not an error of the query): reconnect */
 static int mysql_lost(unsigned int err) {
@@ -3718,13 +3725,25 @@ void mysql_loop(data_t *d) {
 			//VERBOSE("do request: %s", c->query);
 			stmt_t *stmt = shashtbl_search_elt_bykey(&m->stmts, c->query);
 			if (!stmt) {
+				char *key;
 				SUBVERBOSE(LOG_DATABASE, "stmt not found, make new: %s", c->query);
-				stmt = shashtbl_alloc_and_add_elt(&m->stmts, c->query);
+				if (++m->nstmts > STMT_CACHE_MAX) {
+					SUBVERBOSE(LOG_DATABASE, "%d prepared statements: the cache emptied", m->nstmts - 1);
+					shashtbl_empty(&m->stmts);
+					m->nstmts = 1;
+				}
+				// the key must be a copy: the caller's query may be a
+				// buffer that is gone (or holds another query) later
+				if (!(key = strdup(c->query))) FATAL("out of memory");
+				stmt = shashtbl_alloc_and_add_elt(&m->stmts, key);
+				stmt->key = key;
+				stmt->stmt = NULL;
 
 				if (!(stmt->stmt = mysql_stmt_init(m->mysql))) {
 					WARNING("mysql_stmt_init(): %s", mysql_error(d->sql.mysql));
 					// don't keep a cache entry without statement
-					shashtbl_del_elt(&m->stmts, stmt);
+					shashtbl_del_elt(&m->stmts, stmt);	/* freed by free_stmt */
+					m->nstmts--;
 					stmt = NULL;
 					goto end;
 				}
@@ -3734,7 +3753,8 @@ void mysql_loop(data_t *d) {
 					lost = mysql_lost(mysql_stmt_errno(stmt->stmt));
 					// remove it, otherwise every later request with this
 					// query would execute an unprepared statement
-					shashtbl_del_elt(&m->stmts, stmt);
+					shashtbl_del_elt(&m->stmts, stmt);	/* freed by free_stmt */
+					m->nstmts--;
 					stmt = NULL;
 					goto end;
 				}
@@ -3751,8 +3771,14 @@ void mysql_loop(data_t *d) {
 			}
 
 			if (mysql_stmt_execute(stmt->stmt)) {
-				WARNING("mysql_stmt_execute: %s", mysql_stmt_error(stmt->stmt));
+				WARNING("mysql_stmt_execute(\"%s\"): ERR%u: %s (prepared with %u columns)", c->query,
+						mysql_stmt_errno(stmt->stmt), mysql_stmt_error(stmt->stmt), stmt->field_count);
 				lost = mysql_lost(mysql_stmt_errno(stmt->stmt));
+				// prepared again next time (a statement the server
+				// changed since, or a stale one)
+				shashtbl_del_elt(&m->stmts, stmt);	/* freed by free_stmt */
+				m->nstmts--;
+				stmt = NULL;
 				goto end;
 			}
 
@@ -3882,8 +3908,9 @@ static void stop_mysql(data_t *d) {
 
 void free_stmt(void *s) {
 	if (((stmt_t*)s)->stmt && mysql_stmt_close(((stmt_t*)s)->stmt))
-		WARNING("mysql_statement_close: error");
+		SUBVERBOSE(LOG_DATABASE, "mysql_statement_close: error (the connection is gone)");
 
+	free(((stmt_t*)s)->key);
 	free(s);
 }
 
@@ -4042,6 +4069,7 @@ void *mysql_thread(void *priv) {
 		// prepared statements don't survive a reconnect, without
 		// this every query fails after the first lost connection
 		shashtbl_empty(&m->stmts);
+		m->nstmts = 0;
 
 		mq_publishf(d->m, "domoctopus/mysql/status", "disconnected");
 	}
