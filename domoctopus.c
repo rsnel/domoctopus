@@ -4457,12 +4457,10 @@ int open_serial_canon(const char *dev) {
 
 	struct serial_struct serinfo;
 
-	if (ioctl(fd, TIOCGSERIAL, &serinfo) < 0) {
-		WARNING("cannot get serial info from %s: %s", dev, strerror(errno));
-		goto fail;
-	}
-
-	if (serinfo.closing_wait > 50) WARNING("closing_wait=%.2fs on %s, this wastes time on shutdown", serinfo.closing_wait/100., dev);
+	// only for the closing_wait check: not every tty has it (a pty)
+	if (ioctl(fd, TIOCGSERIAL, &serinfo) < 0)
+		VERBOSE("cannot get serial info from %s: %s", dev, strerror(errno));
+	else if (serinfo.closing_wait > 50) WARNING("closing_wait=%.2fs on %s, this wastes time on shutdown", serinfo.closing_wait/100., dev);
 
         if (tcgetattr(fd, &serial_port_settings) == -1) {
                 WARNING("tcgetattr %s: %s", dev, strerror(errno));
@@ -10192,10 +10190,9 @@ start:
 		if ((fds->fd = open_serial_canon(d->cfg.serial_p1)) == -1)
 			continue;
 		VERBOSE("connection open");
+		err_cnt = 0;	/* telegrams with a wrong checksum in a row */
 
 		while (keep_running) {
-			err_cnt = 0;
-
 			if (sizeof(buf) - buf_len == 0) {
 				WARNING("buffer full, this should not happen");
 				break;
@@ -10220,17 +10217,22 @@ start:
 				break;
 			}
 
-			if (buf[buf_len] == '!') {
+			if (buf[buf_len] == '!' && buf_len == 0) {
+				// the end of a telegram whose start we didn't see (or
+				// threw away because it was broken): nothing to check
+				SUBVERBOSE(LOG_P1, "end of a telegram without its start, ignored");
+				first = 0;
+			} else if (buf[buf_len] == '!') {
 
 				clock_gettime(CLOCK_REALTIME_COARSE, &clock_realtime_coarse);
 				time_ms = clock_realtime_coarse.tv_sec*1000 + clock_realtime_coarse.tv_nsec/1000000;
 				if (buf_len + ret < sizeof(buf) - 1) {
-					err_cnt = 0;
 	                                buf[buf_len+ret] = '\0';
 					ret = sscanf(&buf[buf_len + 1], "%04X", &crc);
                                 	if (ret == 1 && calc_crc16(buf, buf_len + 1) == crc) {
 						SUBVERBOSE(LOG_P1, "%.*s", buf_len, buf);
 						buf_len = 0;
+						err_cnt = 0;
 						json_t *out2 = json_object();
 						if (!out2) {
 							WARNING("unable to allocate empty json object");
@@ -10382,7 +10384,15 @@ start:
 					break; // reconnect
 				}
 				first = 0;
-                	} else if (buf_len == 0 && buf[0] == '/') {
+                	} else if (buf[buf_len] == '/') {
+				// the start of a telegram; if one was still busy, its
+				// end ("!" + checksum) was lost: start over with this
+				// one instead of mixing the two ("double entry?")
+				if (buf_len > 0) {
+					WARNING("new telegram before the end of the previous one, previous one discarded");
+					memmove(buf, buf + buf_len, ret);
+					buf_len = 0;
+				}
                         	for (int i = 0; i < sizeof(parse)/sizeof(*parse); i++) {
                                		parse[i].value = NULL;
                                 	parse[i].value_len = 0;
