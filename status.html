@@ -1714,8 +1714,17 @@ function planStrips() {
 	// the quarters it doesn't have yet from what was seen
 	const hist = new Map(((P && P.plan_hist) || []).map(h => [h[0], h]));
 	for (const [k, h] of seenPlan) if (!hist.has(k) && k < first) hist.set(k, h);
-	const past = [...hist.values()].sort((a, b) => a[0] - b[0]).filter(h => h[0] < first).map(h => ({ start: h[0], end: h[0] + 900,
-		command: h[1], heat: h[2], power: h[3], predicted: false, past: true }));
+	// the past quarters of CHARGE and DISCHARGE: the power the battery
+	// really had (kWh of the quarter in energy.json x 4: a pulse or a
+	// limit of the fuses included), else the decided power
+	const measured = new Map(((E && E.quarter) || []).map(r => [r.start, r]));
+	const past = [...hist.values()].sort((a, b) => a[0] - b[0]).filter(h => h[0] < first).map(h => {
+		const m = measured.get(h[0]);
+		const kwh = m && (h[1] === "CHARGE" ? m.bat_in : h[1] === "DISCHARGE" ? m.bat_out : null);
+		const real = kwh === null || kwh === undefined ? null : 4*kwh;
+		return { start: h[0], end: h[0] + 900, command: h[1], heat: h[2], decided: h[3],
+			measured: real, power: real !== null ? real : h[3], predicted: false, past: true };
+	});
 	if (!live.length && !past.length) return { battery: null, heat: null };
 	const end = dp.predicted_until || dp.until;
 	const runs = past.concat(live.map((r, i) => ({ ...r,
@@ -1740,9 +1749,12 @@ function planStrips() {
 	const battery = { items: merge("cmdp", r => {
 			const a = ACT[r.command] || [r.command, "hold"], g = actFill(a[1], r.power, pmax);
 			return { label: a[0], cls: a[1], fill: g ? g.fill : null, pale: g ? g.pale : false,
-				title: "battery: " + r.command + (r.power ? " at " + r.power.toFixed(1) + " kW" : "") +
-					(r.past ? " (decided)" : " planned") + pred(r) };
-		}), legend: 'battery plan: ' + grad("chg") + 'charge ' + grad("dis") + 'discharge (light: slow, dark: full power) ' +
+				title: "battery: " + r.command + (r.past ?
+					(r.decided ? " decided at " + r.decided.toFixed(1) + " kW" : " decided") +
+					(r.measured !== null && r.measured !== undefined ? ", " + r.measured.toFixed(1) + " kW measured" : "") :
+					(r.power ? " at " + r.power.toFixed(1) + " kW" : "") + " planned") + pred(r) };
+		}), legend: 'battery plan: ' + grad("chg") + 'charge ' + grad("dis") + 'discharge (light: slow, dark: full power; ' +
+			'the past: as measured) ' +
 			pale("chg") + 'no discharge ' + pale("dis") + 'no charge ' + pale("zero") + 'zero ' + sw("line") + 'idle' +
 			(dp.mode === "on" ? '' : ' <span class="muted">(dry run)</span>') };
 	const heat = dp.heat === undefined && !past.some(r => r.heat) ? null : { items: merge("heat", r => r.heat === null ?
@@ -1805,6 +1817,7 @@ async function refreshEnergy() {
 		E = { error: "no connection with domoctopus: " + e.message };
 	}
 	renderEnergy();
+	if (P && !P.error) renderPrices();	/* the strip: the measured power of the past */
 }
 
 refreshEnergy();

@@ -13054,16 +13054,27 @@ static json_t *plan_history(data_t *d, long long from) {
 			.is_null = &r.heat_null },
 		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.power, .is_null = &r.power_null },
 	};
-	static int no_power;	/* no column dayplan_power: the query without it */
+	// the query with dayplan_power failed (no column, see dayplan.sql, or
+	// the database had a problem): without it for an hour, then again (a
+	// failure for good would leave the history without power, no gradient
+	// in the strip, until a restart)
+	static time_t no_power;
+	time_t mono = monotonic_s();
 
 	r.rows = json_array();
-	if (!no_power && !do_mysql_query_rows(d, result, "SELECT dayplan_start, dayplan_command, "
-				"dayplan_heat, dayplan_power FROM dayplan WHERE dayplan_start >= ? AND "
-				"dayplan_start < ? ORDER BY dayplan_start", param, plan_hist_row, &r))
-		return r.rows;
+	if (no_power && mono - no_power >= 3600) no_power = 0;
+	if (!no_power) {
+		r.power_null = 0;
+		if (!do_mysql_query_rows(d, result, "SELECT dayplan_start, dayplan_command, "
+					"dayplan_heat, dayplan_power FROM dayplan WHERE dayplan_start >= ? AND "
+					"dayplan_start < ? ORDER BY dayplan_start", param, plan_hist_row, &r))
+			return r.rows;
+		VERBOSE("day planner: the history of the plan without dayplan_power (ALTER TABLE in "
+				"dayplan.sql?), trying again in an hour");
+		no_power = mono ? mono : 1;
+	}
 	json_decref(r.rows);
 	r.rows = json_array();
-	no_power = 1;
 	r.power_null = 1;
 	if (do_mysql_query_rows(d, result, "SELECT dayplan_start, dayplan_command, dayplan_heat "
 				"FROM dayplan WHERE dayplan_start >= ? AND dayplan_start < ? ORDER BY "
