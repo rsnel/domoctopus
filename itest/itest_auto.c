@@ -46,6 +46,10 @@ static void battery(double p, double soc) {
 	inverter_t *b = data.battery;
 	b->l1.power = b->l2.power = b->l3.power = p/3;
 	b->total_power = p; b->battery_soc = soc; b->battery_voltage = 52.1;
+	b->grid_status = SMA_GriConn;	/* on the grid: controlled */
+	// our own estimate of the state of charge (else nothing discharges)
+	data.soc_est = soc;
+	data.soc_est_when = monotonic_d();
 	b->data_when = monotonic_d();
 }
 static void plan(void) { mangrid_manage(&data, MANGRID_EMETER); }
@@ -53,6 +57,7 @@ static void plan(void) { mangrid_manage(&data, MANGRID_EMETER); }
 int main(int argc, char *argv[]) {
 	verbose_init(argv[0]); verbose = 0;
 	strenum_init(&hvacmode, hvacmode_elts, 6, 58, hvacmode_lookup, 3);
+	setvbuf(stdout, NULL, _IONBF, 0);
 	if (config_load(&data.cfg, argv[1])) { fprintf(stderr, "%s\n", data.cfg.error); return 1; }
 	data.cfg.plan_mode = PLAN_MODE_ON;
 	data.cfg.solar_mode = SOLAR_MODE_OFF;
@@ -62,6 +67,7 @@ int main(int argc, char *argv[]) {
 	shashtbl_init_simple(&data.topics, 5, 1);
 	add_config_topics(&data);
 	data.battery->io.connected = 1;
+	data.sql.down = 1;	/* no database: its requests fail at once */
 
 	fake_n = 0;
 	on_battery_init(&data, NULL);
@@ -87,7 +93,9 @@ int main(int argc, char *argv[]) {
 	char *p = strstr(pend, "40149=");
 	long first = p ? strtol(p + 6, NULL, 10) : 0;
 	CHECK(first > -9000 && first < 0, "charging less");
-	meter(6530, 300, 300); // 30 W more load: 90 W less charging
+	// (a move towards the fuse is written at once: the setpoint of the
+	// fuse is at the edge of what it allows; away from it there is room)
+	meter(6470, 300, 300); // 30 W less load: 90 W more charging allowed
 	plan();
 	CHECK(!*pending(), "a move below 100 W: not written");
 	meter(6600, 300, 300); // 300 W less charging
