@@ -124,7 +124,7 @@ static void test_good(const char *path) {
 			c.plan_derate_min == 4000 && c.plan_bumpy_power == 4000 && c.plan_bumpy_hold == 1800 && c.dayplan_heat_min_run == 3600 &&
 			c.dayplan_lossmodel && c.dayplan_lc[0] == 29 && c.dayplan_lc[2] == 6.68 &&
 			c.dayplan_ld[1] == 1.5 && c.dayplan_nlev == 20 && c.dayplan_frac[0] == 1 &&
-			c.dayplan_frac[1] == 0.95 && fabs(c.dayplan_frac[19] - 0.05) < 1e-12,
+			c.dayplan_frac[1] == 0.95 && fabs(c.dayplan_frac[19] - 0.05) < 1e-12 && c.dayplan_pulse == 1,
 			"day_planner, power 0: max_power of battery_plan");
 	CHECK(c.inverters[0].rated_power == 4000 && c.inverters[2].rated_power == 1500 &&
 			c.inverters[1].rated_power == 6000, "rated_power by model");
@@ -326,6 +326,8 @@ static void test_broken(void) {
 			"netwatch: targets: router must be a host name or address");
 	broken("dayplan fit_level", "\"fit_level\": 3,", "\"fit_level\": 31,",
 			"day_planner: fit_level must be between 0 (off) and 30 days");
+	broken("dayplan pulse not a boolean", "\"pulse\": true", "\"pulse\": 1",
+			"day_planner");
 	broken("dayplan power_steps", "\"power_steps\": 20", "\"power_steps\": 33",
 			"day_planner: power_steps must be between 1 and 32");
 	broken("airco send", "\"send\": \"dry_run\",", "\"send\": \"yes\",",

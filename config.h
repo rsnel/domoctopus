@@ -418,6 +418,8 @@ typedef struct config_s {
 	int dayplan_lossmodel;		/* 1: dayplan_lc, dayplan_ld instead of eta */
 	double dayplan_lc[3], dayplan_ld[3];	/* W, W/kW, W/kW^2 (tools/battery_fit.py) */
 	int dayplan_nlev;		/* power levels of CHARGE and DISCHARGE */
+	int dayplan_pulse;		/* 1: a CHARGE below the most efficient power is
+					   that power for part of the quarter (dayplan.h) */
 	double dayplan_frac[32];	/* of power, [0] = 1 (DP_LEVELS_MAX) */
 	double dayplan_standby;		/* W DC lost all the time */
 	int dayplan_standby_learned;	/* 1: the drain learned by battery_soc (once it

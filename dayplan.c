@@ -64,15 +64,32 @@ double dp_dc_out(const dp_params_t *p, double a) {
 	return a + dp_loss(p->ld, a);
 }
 
-/* the most AC (at most amax) that stores at most room DC */
-static double dp_ac_for_room(const dp_params_t *p, double amax, double room) {
+double dp_pulse_ac(const dp_params_t *p) {
+	if (!p->pulse || !p->lossmodel || !(p->lc[0] > 0) || !(p->lc[2] > 0)) return 0;
+	return dp_min(sqrt(p->lc[0]/p->lc[2])/4, p->pmax);
+}
+
+double dp_dc_in_charge(const dp_params_t *p, double a) {
+	double ap = dp_pulse_ac(p);
+
+	if (a <= 0) return 0;
+	if (ap <= 0 || a >= ap) return dp_dc_in(p, a);
+	// a/ap of the quarter at P*, the rest idle (its loss is p->loss,
+	// which every command has)
+	return a/ap*dp_dc_in(p, ap);
+}
+
+/* the most AC (at most amax) that stores at most room DC; pulse: as a
+ * CHARGE (dp_dc_in_charge), else following the net load (dp_dc_in) */
+static double dp_ac_for_room(const dp_params_t *p, double amax, double room, int pulse) {
 	double a = amax;
+	double (*in)(const dp_params_t *, double) = pulse ? dp_dc_in_charge : dp_dc_in;
 
 	if (room <= 0) return 0;
-	if (dp_dc_in(p, amax) <= room) return amax;
+	if (in(p, amax) <= room) return amax;
 	// the efficiency at the power, twice (it hardly changes)
 	for (int k = 0; k < 3; k++) {
-		double eff = a > 0 ? dp_dc_in(p, a)/a : 0;
+		double eff = a > 0 ? in(p, a)/a : 0;
 		if (eff <= 0) return 0;
 		a = dp_min(amax, room/eff);
 	}
@@ -98,9 +115,9 @@ double dp_step(const dp_params_t *p, int cmdl, double e, double net, double *gri
 
 	switch (DP_CMD(cmdl)) {
 	case BP_CHARGE:
-		a = dp_ac_for_room(p, pm, p->emax - e);
+		a = dp_ac_for_room(p, pm, p->emax - e, 1);
 		*grid = net + a;
-		return e + dp_dc_in(p, a) - p->loss;
+		return e + dp_dc_in_charge(p, a) - p->loss;
 	case BP_DISCHARGE:
 		a = dp_ac_for_e(p, pm, e);
 		*grid = net - a;
@@ -116,7 +133,7 @@ double dp_step(const dp_params_t *p, int cmdl, double e, double net, double *gri
 		/* fall through, ZERO also charges */
 	case BP_NODISC:
 		if (net < 0) {
-			a = dp_ac_for_room(p, dp_min(-net, p->pmax), p->emax - e);
+			a = dp_ac_for_room(p, dp_min(-net, p->pmax), p->emax - e, 0);
 			e += dp_dc_in(p, a);
 			g += a;
 		}

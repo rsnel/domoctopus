@@ -511,6 +511,20 @@ status page, and into dayplan_power (ALTER in dayplan.sql). The forecast
 of the state of charge uses the same model. eta remains for valuing what
 is left at the end and for dp_within.
 
+Charging in pulses (day_planner.pulse, default true): the fixed part of
+the loss (c0) makes charging very slowly inefficient: per kWh the loss is
+lowest at P* = sqrt(c0/c2) kW (2.1 kW with the setting below). When the
+planner wants a CHARGE below P* (e.g. 0.7 kW, 5%), battery_plan charges
+at P* until the energy of that quarter (the planned power x 15 min,
+measured as the AC power of the battery inverter) is in, and is IDLE for
+the rest of the quarter. The planner counts on this: a CHARGE below P*
+loses that part of the loss of a quarter at P*, so it is as efficient as
+one at P* (a little better than before; the gain is small, the planner
+seldom charges that slowly for long). The status page shows the progress
+("as 2.1 kW for part of the quarter (120 of 172 Wh)"). Only CHARGE:
+following the net load (ZERO, NODISC) is not pulsed, and DISCHARGE isn't
+either. false: the planned power for the whole quarter.
+
 The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
 EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin
 (manual commands: 129); with the 2027 prices (no saldering) 85 and 77.

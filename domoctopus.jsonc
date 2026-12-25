@@ -295,12 +295,14 @@
 	// at a power of 100%, then down in power_steps equal steps (20: 5%
 	// steps, max 32), or a list power_levels (fractions of power, 1
 	// first): slower is more efficient, the most profitable one is
-	// chosen (without loss the power makes no difference)
+	// chosen (without loss the power makes no difference); pulse (default
+	// true): a CHARGE below the most efficient power sqrt(c0/c2) kW of the
+	// loss is done at that power for part of the quarter (README)
 	"day_planner": { "mode": "dry_run", "margin": 0.05, "power": 0, "eta": 0.926,
 		"standby": 100, "standby_learned": true, "levels": 121, "days": 7, "heat_pump": true,
 		"extend": 24, "fit_days": 400, "fit_season": 30, "fit_level": 3, "heat_min_run": 3600,
 		"loss": { "charge": [ 29, 0.0, 6.68 ], "discharge": [ 43, 1.5, 6.84 ] },
-		"power_steps": 20,
+		"power_steps": 20, "pulse": true,
 		// our panels from a model (orientation, inverter, skyline) and the
 		// radiation at home: tools/solar_export.sh, tools/solar_sky.py
 		// --model, fetch.solar (README); the place for the position of

@@ -430,6 +430,82 @@ static void test_levels(void) {
 	dp_free(&pl);
 }
 
+/* pulse: a CHARGE below the most efficient power as that power for part
+ * of the quarter */
+static void test_pulse(void) {
+	dp_params_t p = params();
+	double lc[3] = { 29, 0, 6.68 }, ld[3] = { 43, 1.5, 6.84 };
+
+	p.lossmodel = 1;
+	memcpy(p.lc, lc, sizeof(lc));
+	memcpy(p.ld, ld, sizeof(ld));
+	p.nlev = 20;
+	for (int l = 0; l < 20; l++) p.frac[l] = 1 - l/20.0;
+	p.emax = 30;
+	p.loss = 0;
+	p.levels = 151;
+
+	CHECK(dp_pulse_ac(&p) == 0, "pulse off: no pulse");
+	p.pulse = 1;
+	double ap = dp_pulse_ac(&p);
+	CHECK(fabs(ap - sqrt(29/6.68)/4) < 1e-12, "P* = sqrt(c0/c2): %.3f kW", 4*ap);
+	{
+		dp_params_t q = p;
+		q.lossmodel = 0;
+		CHECK(dp_pulse_ac(&q) == 0, "no loss model: no pulse");
+		q = p;
+		q.lc[0] = 0;
+		CHECK(dp_pulse_ac(&q) == 0, "no fixed loss: no pulse");
+		q = p;
+		q.pmax = 0.3;
+		CHECK(dp_pulse_ac(&q) == 0.3, "P* above pmax: pmax");
+	}
+
+	// P* is the most efficient power: per kWh less loss than a bit
+	// slower and a bit faster
+	double eff = dp_dc_in(&p, ap)/ap;
+	CHECK(eff > dp_dc_in(&p, 0.9*ap)/(0.9*ap) && eff > dp_dc_in(&p, 1.1*ap)/(1.1*ap),
+			"P* is the most efficient continuous power");
+	// below P*: the efficiency of P*, better than continuous
+	double a = 0.05*p.pmax;	/* 5 %: 0.69 kW */
+	CHECK(fabs(dp_dc_in_charge(&p, a) - a*eff) < 1e-12, "below P*: as P* for a/P* of the quarter");
+	CHECK(dp_dc_in_charge(&p, a) > dp_dc_in(&p, a), "below P*: more stored than continuously "
+			"(%.4f against %.4f kWh)", dp_dc_in_charge(&p, a), dp_dc_in(&p, a));
+	CHECK(dp_dc_in_charge(&p, 2*ap) == dp_dc_in(&p, 2*ap) && dp_dc_in_charge(&p, ap) == dp_dc_in(&p, ap),
+			"at and above P*: continuous");
+	CHECK(dp_dc_in_charge(&p, 0) == 0, "nothing: nothing");
+
+	// the step: CHARGE at 5 % pulsed, ZERO (the net load) not
+	double g, e2 = dp_step(&p, BP_CHARGE | 19 << DP_LEVEL_SHIFT, 0, 0, &g);
+	CHECK(fabs(g - a) < 1e-12 && fabs(e2 - a*eff) < 1e-12, "CHARGE at 5 %%: pulsed");
+	e2 = dp_step(&p, BP_ZERO, 0, -a, &g);
+	CHECK(fabs(e2 - dp_dc_in(&p, a)) < 1e-12 && fabs(g) < 1e-12, "a surplus (ZERO): not pulsed");
+	// the room limits a pulsed CHARGE too
+	e2 = dp_step(&p, BP_CHARGE | 19 << DP_LEVEL_SHIFT, 29.95, 0, &g);
+	CHECK(fabs(e2 - 30) < 1e-9 && g < a, "a pulsed CHARGE until full: %.4f kWh, %.4f AC", e2, g);
+
+	// a plan that wants a little: 2 kWh of room and 16 cheap quarters:
+	// with pulse it costs less (the plan knows it stores more per kWh)
+	enum { N = 48 };
+	dp_quarter_t q[N];
+	dp_plan_t pl;
+	double cost[2];
+	for (int t = 0; t < N; t++) {
+		q[t].net = 0;
+		q[t].buy = q[t].sell = t < 16 ? 0.20 + 0.0005*t : 0.30;
+	}
+	p.emax = 2;
+	for (int v = 0; v < 2; v++) {
+		dp_params_t pv = p;
+		pv.pulse = v;
+		CHECK(dp_plan(&pv, q, N, 0.30*0.95, &pl) == 0, "plan, a little room");
+		cost[v] = pl.value0;
+		dp_free(&pl);
+	}
+	printf("  a little room: %.4f EUR continuous, %.4f EUR pulsed\n", cost[0], cost[1]);
+	CHECK(cost[1] < cost[0], "pulsed: cheaper");
+}
+
 static void test_heat_runs(void) {
 	// a dip of the heat pump price for 2 quarters among gas: with runs of
 	// at least 4 quarters (1 h) the heat pump must be cheaper over the
@@ -591,6 +667,7 @@ int main(void) {
 	test_weighted();
 	test_holidays();
 	test_levels();
+	test_pulse();
 	test_deficit();
 	test_heat_runs();
 	test_step();

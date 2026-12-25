@@ -986,9 +986,10 @@ static int parse_day_planner(config_t *c, json_t *j) {
 	c->dayplan_sky_learn = 1;
 	int steps = 20;
 	c->dayplan_nlev = 0;
+	c->dayplan_pulse = 1;
 	if (!j) return 0;
 	if (unpack(j, "day_planner", "{s?: s, s?: F, s?: F, s?: F, s?: F, s?: i, s?: o, s?: i, s?: b, "
-				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b, s?: s, s?: i, s?: b}",
+				"s?: i, s?: i, s?: i, s?: F, s?: o, s?: o, s?: i, s?: i, s?: s, s?: F, s?: F, s?: b, s?: s, s?: i, s?: b, s?: b}",
 				"mode", &mode, "margin", &c->dayplan_margin,
 				"power", &c->dayplan_power, "eta", &c->dayplan_eta,
 				"standby", &c->dayplan_standby, "levels", &c->dayplan_levels,
@@ -1000,7 +1001,8 @@ static int parse_day_planner(config_t *c, json_t *j) {
 				"solar_model", &solar_map, "latitude", &c->dayplan_lat,
 				"longitude", &c->dayplan_lon, "solar_learn", &c->dayplan_sky_learn,
 				"solar_map", &old_map, "fit_level", &c->dayplan_fit_level,
-				"standby_learned", &c->dayplan_standby_learned)) return -1;
+				"standby_learned", &c->dayplan_standby_learned,
+				"pulse", &c->dayplan_pulse)) return -1;
 	if (old_map)
 		return fail("day_planner", "solar_map (the map of before) is replaced by solar_model: "
 				"make it with tools/solar_sky.py --model");

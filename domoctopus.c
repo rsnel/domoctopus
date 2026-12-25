@@ -6682,6 +6682,17 @@ static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
 	memcpy(p->ld, c->dayplan_ld, sizeof(p->ld));
 	p->nlev = c->dayplan_nlev;
 	for (int l = 0; l < DP_LEVELS_MAX; l++) p->frac[l] = l < c->dayplan_nlev ? c->dayplan_frac[l] : 1;
+	p->pulse = c->dayplan_pulse;
+}
+
+/* W AC of the most efficient charging power P* at which a slower CHARGE
+ * of the day planner is done for part of the quarter, 0: no pulse */
+static double dayplan_pulse_w(const config_t *c) {
+	dp_params_t p = { .pulse = c->dayplan_pulse, .lossmodel = c->dayplan_lossmodel,
+		.pmax = c->dayplan_power/4000 };
+
+	memcpy(p.lc, c->dayplan_lc, sizeof(p.lc));
+	return 4000*dp_pulse_ac(&p);
 }
 
 /* " at 6.9 kW", or "" */
@@ -8451,7 +8462,7 @@ static void plan_manage(data_t *d) {
 		limit = "bumpy transformer reading";
 	} else bumpy = NULL;
 	// the day planner: CHARGE or DISCHARGE at a lower power (more efficient)
-	double dp_power = NAN;
+	double dp_power = NAN, max_power_dp = p.max_power;
 	if (c->dayplan_mode == PLAN_MODE_ON && dayplan_command() >= 0) {
 		dp_power = dayplan_command_power();
 		if (dp_power < p.max_power) {
@@ -8480,7 +8491,51 @@ static void plan_manage(data_t *d) {
 	in.vbat = bat->battery_voltage;
 	pthread_mutex_unlock(&bat->mutex);
 
+	// pulse: the day planner charges slower than the most efficient power
+	// P*; then P* until the energy of the quarter (its power x 15 min) is
+	// in, and IDLE for the rest of the quarter (the planner counted on it:
+	// dp_dc_in_charge); the energy is the AC charging power measured
+	static struct { long long q; double wh, last; } pulse = { .last = NAN };
+	double pulse_w = NAN, pulse_target = NAN;
+	int pulse_done = 0;
+	{
+		time_t t = time(NULL);
+		long long q = t - t%DAYPLAN_QUARTER;
+		double pw = dayplan_pulse_w(c);
+		if (q != pulse.q) {
+			pulse.q = q;
+			pulse.wh = 0;
+			pulse.last = NAN;
+		}
+		if (dp_in_control && in.command == BP_CHARGE && dp_power > 0 && pw > dp_power) {
+			if (in.battery_valid && !isnan(pulse.last)) {
+				double dt = fmin(now_d - pulse.last, 30);
+				double charging = -(in.battery[0] + in.battery[1] + in.battery[2]);
+				if (dt > 0 && charging > 0) pulse.wh += charging*dt/3600;
+			}
+			pulse.last = now_d;
+			pulse_w = fmin(pw, max_power_dp);
+			pulse_target = dp_power*DAYPLAN_QUARTER/3600;
+			if (pulse.wh >= pulse_target) {
+				pulse_done = 1;
+				in.command = BP_IDLE;
+			} else {
+				p.max_power = pulse_w;
+				limit = "the day planner (charging at the most efficient power for part of the quarter)";
+			}
+		} else pulse.last = NAN;
+	}
+
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
+	if (!isnan(pulse_w)) {
+		size_t len = strlen(reason);
+		if (pulse_done) snprintf(reason + len, sizeof(reason) - len, "; the day planner's "
+				"%.0f W of this quarter is in (%.0f Wh, charged at %.0f W): idle for "
+				"the rest of the quarter", dp_power, pulse.wh, pulse_w);
+		else snprintf(reason + len, sizeof(reason) - len, "; the day planner's %.0f W as "
+				"%.0f W for part of the quarter (%.0f of %.0f Wh in)", dp_power, pulse_w,
+				pulse.wh, pulse_target);
+	}
 	if (bumpy && (o.effective == BP_CHARGE || o.effective == BP_DISCHARGE)) {
 		size_t len = strlen(reason);
 		snprintf(reason + len, sizeof(reason) - len, "; the transformer reading of the %s "
@@ -8542,6 +8597,10 @@ static void plan_manage(data_t *d) {
 		int cmd = dayplan_command();
 		json_object_set_new(j, "dayplan", cmd >= 0 ? json_string(bp_command_name(cmd)) : json_null());
 		json_object_set_new(j, "dayplan_power", isnan(dp_power) ? json_null() : json_real(dp_power));
+		// pulse: charging at the most efficient power for part of the quarter
+		json_object_set_new(j, "pulse", isnan(pulse_w) ? json_null() : json_pack("{s: f, s: f, s: f, s: b}",
+				"power", pulse_w, "wh", round(pulse.wh), "target_wh", round(pulse_target),
+				"done", pulse_done));
 		json_object_set_new(j, "command_source", c->dayplan_mode == PLAN_MODE_ON && cmd >= 0 ?
 				json_string("day_planner") : json_string("commands"));
 	}
