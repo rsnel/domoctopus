@@ -25,11 +25,19 @@ Keep them free of private data: no hostnames, addresses, serials or
 places of a real installation, only what the example config has.
 
 The tests:
+- itest_aircomode: the aircos: modes from HA, heat pump or gas, cooling,
+  remote control, conflicts
 - itest_beamer: the beamer thread against a simulated Hitachi projector
   (MQTT, Home Assistant, power sequence, polling, replies)
+- itest_cluster: the Sunny Island cluster from CAN frames (power
+  reference, phases, slave temperatures, HA)
 - itest_fetch: the fetchers that replaced cron jobs (solar, de_weather)
   against a fake Open-Meteo
 - itest_p1: the P1 thread against a simulated smart meter (a lost end of
   a telegram, wrong checksums)
 - itest_pulse: the battery plan with a slow CHARGE or DISCHARGE of the
   day planner: the most efficient power for part of the quarter
+- itest_soc: the state of charge estimator (batsoc) in the daemon: HA,
+  batconsts and batstate
+- itest_solar: solar control: prices, energy meter and fuses to the
+  limits of the solar inverters (41255)
