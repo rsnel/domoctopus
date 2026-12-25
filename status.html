@@ -893,7 +893,8 @@ function renderSolar() {
 			const rng = bp.lo === null ? "– (no meter)" : num(bp.lo, "W", 0) + " … " + num(bp.hi, "W", 0);
 			const src = bp.command_source === "day_planner" ? "from the day planner" +
 				(bp.dayplan_power ? " at " + (bp.dayplan_power/1000).toFixed(1) + " kW" : "") +
-				(bp.pulse ? (bp.pulse.done ? ", done this quarter (" + bp.pulse.wh + " Wh), idle for the rest" :
+				(bp.pulse ? (bp.pulse.done ? ", done this quarter (" + bp.pulse.wh + " Wh " +
+					(bp.pulse.command === "DISCHARGE" ? "out" : "in") + "), idle for the rest" :
 					", as " + (bp.pulse.power/1000).toFixed(1) + " kW for part of the quarter (" +
 					bp.pulse.wh + " of " + bp.pulse.target_wh + " Wh)") : "") :
 				"from the table commands" + (!("dayplan" in bp) ? "" : bp.dayplan === null ? " (the day planner has no plan)" :

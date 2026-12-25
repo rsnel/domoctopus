@@ -34,11 +34,11 @@
  * - CHARGE and DISCHARGE at one of nlev powers, frac[l] x pmax (frac[0]:
  *   1): with the loss model slower is more efficient, so on a calm day
  *   it charges slower over more quarters
- * - pulse: below the most efficient charging power P* = sqrt(c0/c2) kW
- *   (the fixed loss c0 weighs more at a low power), CHARGE at P* for part
- *   of the quarter and idle the rest (the battery plan does that): the
- *   loss is that part of the loss of a quarter at P*, so a slow CHARGE is
- *   as efficient as one at P*
+ * - pulse: below the most efficient power P* = sqrt(c0/c2) kW of a
+ *   direction (the fixed loss c0 weighs more at a low power), CHARGE or
+ *   DISCHARGE at P* for part of the quarter and idle the rest (the battery
+ *   plan does that): the loss is that part of the loss of a quarter at P*,
+ *   so a slow CHARGE or DISCHARGE is as efficient as one at P*
  * - the cost of the grid: import x buy, export x sell
  *
  * Dynamic programming over a grid of levels values of E, backwards from
@@ -70,8 +70,8 @@ typedef struct dp_params_s {
 	int nlev;		/* powers of CHARGE and DISCHARGE, 1..DP_LEVELS_MAX
 				   (0: 1), e.g. 20: 100%, 95%, .. 5% */
 	double frac[DP_LEVELS_MAX];	/* of pmax, frac[0] = 1 */
-	int pulse;		/* 1: CHARGE below P* as P* for part of the quarter
-				   (only with lossmodel) */
+	int pulse;		/* 1: CHARGE and DISCHARGE below P* as P* for part
+				   of the quarter (only with lossmodel) */
 	double pmax;		/* AC kWh per quarter, CHARGE and DISCHARGE and ZERO */
 	double loss;		/* DC kWh per quarter */
 	double deficit;		/* EUR per DC kWh below the reserve (E < 0: the
@@ -113,13 +113,17 @@ double dp_frac(const dp_params_t *p, int cmdl);
 double dp_dc_in(const dp_params_t *p, double a);
 double dp_dc_out(const dp_params_t *p, double a);
 
-/* AC kWh of a quarter at the most efficient charging power P* (at most
- * pmax), 0: no pulse (pulse off, no loss model, c0 or c2 is 0); a CHARGE
- * below it is done as P* for part of the quarter */
-double dp_pulse_ac(const dp_params_t *p);
+/* AC kWh of a quarter at the most efficient power P* of cmd (BP_CHARGE:
+ * lc, BP_DISCHARGE: ld; at most pmax), 0: no pulse (pulse off, no loss
+ * model, c0 or c2 is 0, another command); a CHARGE or DISCHARGE below it
+ * is done as P* for part of the quarter */
+double dp_pulse_ac(const dp_params_t *p, int cmd);
 /* DC kWh stored by a CHARGE of a kWh AC in one quarter: dp_dc_in, or with
  * pulse below P* that part of a quarter at P* */
 double dp_dc_in_charge(const dp_params_t *p, double a);
+/* DC kWh taken by a DISCHARGE of a kWh AC in one quarter: dp_dc_out, or
+ * with pulse below P* that part of a quarter at P* */
+double dp_dc_out_discharge(const dp_params_t *p, double a);
 /* one quarter: E and the command (with its level), returns the new E
  * (not clipped) and the grid (AC kWh, + import) in *grid */
 double dp_step(const dp_params_t *p, int cmd, double e, double net, double *grid);

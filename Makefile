@@ -1,11 +1,13 @@
 CFLAGS=-Wall -I/usr/include/modbus -g
 LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
-.PHONY: all clean install restore check checkconfig regs
+.PHONY: all clean install restore check itest checkconfig regs
 
 all: domoctopus strenum_helper
 
-domoctopus: domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h cantext.c cantext.h candecode.c candecode.h beamer.c beamer.h
+DOMOCTOPUS_DEPS = domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h cantext.c cantext.h candecode.c candecode.h beamer.c beamer.h
+
+domoctopus: $(DOMOCTOPUS_DEPS)
 
 # the tables and views, compiled in and applied by domoctopus when they
 # changed (schema.h); in this order: a view after what it uses
@@ -126,6 +128,17 @@ check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_so
 	./test_beamer
 
 # check the installed configuration file
+# integration tests (itest/README): the whole daemon, domoctopus.c
+# included with its main renamed, against fakes of mosquitto, libmodbus,
+# MariaDB, curl and libev (itest/fakes.c), with the example config; only
+# jansson is real; built and logged in ITEST_DIR (default
+# /tmp/domoctopus-itest), one line per test; make itest ITESTS=itest_p1
+ITEST_MODULES = $(filter-out domoctopus.c,$(filter %.c,$(DOMOCTOPUS_DEPS)))
+ITESTS = $(basename $(notdir $(wildcard itest/itest_*.c)))
+
+itest: $(ITEST_MODULES)
+	@CC="$(CC)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" ITEST_MODULES="$(ITEST_MODULES)" sh itest/run.sh $(ITESTS)
+
 checkconfig: domoctopus
 	./domoctopus -t -c /etc/domoctopus/domoctopus.jsonc
 

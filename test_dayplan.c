@@ -445,20 +445,20 @@ static void test_pulse(void) {
 	p.loss = 0;
 	p.levels = 151;
 
-	CHECK(dp_pulse_ac(&p) == 0, "pulse off: no pulse");
+	CHECK(dp_pulse_ac(&p, BP_CHARGE) == 0, "pulse off: no pulse");
 	p.pulse = 1;
-	double ap = dp_pulse_ac(&p);
+	double ap = dp_pulse_ac(&p, BP_CHARGE);
 	CHECK(fabs(ap - sqrt(29/6.68)/4) < 1e-12, "P* = sqrt(c0/c2): %.3f kW", 4*ap);
 	{
 		dp_params_t q = p;
 		q.lossmodel = 0;
-		CHECK(dp_pulse_ac(&q) == 0, "no loss model: no pulse");
+		CHECK(dp_pulse_ac(&q, BP_CHARGE) == 0, "no loss model: no pulse");
 		q = p;
 		q.lc[0] = 0;
-		CHECK(dp_pulse_ac(&q) == 0, "no fixed loss: no pulse");
+		CHECK(dp_pulse_ac(&q, BP_CHARGE) == 0, "no fixed loss: no pulse");
 		q = p;
 		q.pmax = 0.3;
-		CHECK(dp_pulse_ac(&q) == 0.3, "P* above pmax: pmax");
+		CHECK(dp_pulse_ac(&q, BP_CHARGE) == 0.3, "P* above pmax: pmax");
 	}
 
 	// P* is the most efficient power: per kWh less loss than a bit
@@ -484,6 +484,24 @@ static void test_pulse(void) {
 	e2 = dp_step(&p, BP_CHARGE | 19 << DP_LEVEL_SHIFT, 29.95, 0, &g);
 	CHECK(fabs(e2 - 30) < 1e-9 && g < a, "a pulsed CHARGE until full: %.4f kWh, %.4f AC", e2, g);
 
+	// DISCHARGE: P* of the discharge loss, sqrt(43/6.84) kW
+	double dp_ = dp_pulse_ac(&p, BP_DISCHARGE);
+	CHECK(fabs(dp_ - sqrt(43/6.84)/4) < 1e-12, "DISCHARGE: P* = %.3f kW", 4*dp_);
+	CHECK(dp_pulse_ac(&p, BP_ZERO) == 0 && dp_pulse_ac(&p, BP_IDLE) == 0, "other commands: no pulse");
+	double effo = dp_dc_out(&p, dp_)/dp_;
+	CHECK(effo < dp_dc_out(&p, 0.9*dp_)/(0.9*dp_) && effo < dp_dc_out(&p, 1.1*dp_)/(1.1*dp_),
+			"DISCHARGE: P* is the most efficient continuous power");
+	CHECK(fabs(dp_dc_out_discharge(&p, a) - a*effo) < 1e-12 && dp_dc_out_discharge(&p, a) < dp_dc_out(&p, a),
+			"DISCHARGE below P*: less DC taken (%.4f against %.4f kWh)", dp_dc_out_discharge(&p, a),
+			dp_dc_out(&p, a));
+	CHECK(dp_dc_out_discharge(&p, 2*dp_) == dp_dc_out(&p, 2*dp_), "DISCHARGE above P*: continuous");
+	e2 = dp_step(&p, BP_DISCHARGE | 19 << DP_LEVEL_SHIFT, 10, 0, &g);
+	CHECK(fabs(g + a) < 1e-12 && fabs(e2 - (10 - a*effo)) < 1e-12, "DISCHARGE at 5 %%: pulsed");
+	e2 = dp_step(&p, BP_ZERO, 10, a, &g);
+	CHECK(fabs(e2 - (10 - dp_dc_out(&p, a))) < 1e-12, "a deficit (ZERO): not pulsed");
+	e2 = dp_step(&p, BP_DISCHARGE | 19 << DP_LEVEL_SHIFT, 0.05, 0, &g);
+	CHECK(fabs(e2) < 1e-9 && g > -a, "a pulsed DISCHARGE until empty: %.4f kWh, %.4f AC", e2, g);
+
 	// a plan that wants a little: 2 kWh of room and 16 cheap quarters:
 	// with pulse it costs less (the plan knows it stores more per kWh)
 	enum { N = 48 };
@@ -504,6 +522,20 @@ static void test_pulse(void) {
 	}
 	printf("  a little room: %.4f EUR continuous, %.4f EUR pulsed\n", cost[0], cost[1]);
 	CHECK(cost[1] < cost[0], "pulsed: cheaper");
+
+	// discharging a little: 2 kWh, dear quarters spread over the day,
+	// it can't be charged again
+	for (int t = 0; t < N; t++) q[t].buy = q[t].sell = t%4 == 0 ? 0.40 : 0.20;
+	p.modes = 1 << BP_IDLE | 1 << BP_DISCHARGE;
+	for (int v = 0; v < 2; v++) {
+		dp_params_t pv = p;
+		pv.pulse = v;
+		CHECK(dp_plan(&pv, q, N, 0, &pl) == 0, "plan, a little to discharge");
+		cost[v] = pl.value[pl.levels - 1];	/* t = 0, E = emax (2 kWh) */
+		dp_free(&pl);
+	}
+	printf("  a little to discharge: %.4f EUR continuous, %.4f EUR pulsed\n", cost[0], cost[1]);
+	CHECK(cost[1] < cost[0], "pulsed DISCHARGE: more earned");
 }
 
 static void test_heat_runs(void) {

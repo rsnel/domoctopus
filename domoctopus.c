@@ -6685,14 +6685,16 @@ static void dayplan_params(data_t *d, double emax, dp_params_t *p) {
 	p->pulse = c->dayplan_pulse;
 }
 
-/* W AC of the most efficient charging power P* at which a slower CHARGE
- * of the day planner is done for part of the quarter, 0: no pulse */
-static double dayplan_pulse_w(const config_t *c) {
+/* W AC of the most efficient power P* of CHARGE or DISCHARGE (cmd) at
+ * which a slower one of the day planner is done for part of the quarter,
+ * 0: no pulse */
+static double dayplan_pulse_w(const config_t *c, int cmd) {
 	dp_params_t p = { .pulse = c->dayplan_pulse, .lossmodel = c->dayplan_lossmodel,
 		.pmax = c->dayplan_power/4000 };
 
 	memcpy(p.lc, c->dayplan_lc, sizeof(p.lc));
-	return 4000*dp_pulse_ac(&p);
+	memcpy(p.ld, c->dayplan_ld, sizeof(p.ld));
+	return 4000*dp_pulse_ac(&p, cmd);
 }
 
 /* " at 6.9 kW", or "" */
@@ -8491,27 +8493,33 @@ static void plan_manage(data_t *d) {
 	in.vbat = bat->battery_voltage;
 	pthread_mutex_unlock(&bat->mutex);
 
-	// pulse: the day planner charges slower than the most efficient power
-	// P*; then P* until the energy of the quarter (its power x 15 min) is
-	// in, and IDLE for the rest of the quarter (the planner counted on it:
-	// dp_dc_in_charge); the energy is the AC charging power measured
-	static struct { long long q; double wh, last; } pulse = { .last = NAN };
+	// pulse: the day planner charges or discharges slower than the most
+	// efficient power P* of that direction; then P* until the energy of
+	// the quarter (its power x 15 min) is in (or out), and IDLE for the
+	// rest of the quarter (the planner counted on it: dp_dc_in_charge,
+	// dp_dc_out_discharge); the energy is the AC power of the battery
+	// inverter measured in that direction
+	static struct { long long q; int cmd; double wh, last; } pulse = { .last = NAN };
 	double pulse_w = NAN, pulse_target = NAN;
-	int pulse_done = 0;
+	int pulse_done = 0, pulse_cmd = in.command;
 	{
 		time_t t = time(NULL);
 		long long q = t - t%DAYPLAN_QUARTER;
-		double pw = dayplan_pulse_w(c);
-		if (q != pulse.q) {
+		double pw = dayplan_pulse_w(c, in.command);
+		// a new quarter, or the other direction: from 0
+		if (q != pulse.q || in.command != pulse.cmd) {
 			pulse.q = q;
+			pulse.cmd = in.command;
 			pulse.wh = 0;
 			pulse.last = NAN;
 		}
-		if (dp_in_control && in.command == BP_CHARGE && dp_power > 0 && pw > dp_power) {
+		if (dp_in_control && (in.command == BP_CHARGE || in.command == BP_DISCHARGE) &&
+				dp_power > 0 && pw > dp_power) {
 			if (in.battery_valid && !isnan(pulse.last)) {
 				double dt = fmin(now_d - pulse.last, 30);
-				double charging = -(in.battery[0] + in.battery[1] + in.battery[2]);
-				if (dt > 0 && charging > 0) pulse.wh += charging*dt/3600;
+				double w = in.battery[0] + in.battery[1] + in.battery[2];	/* + delivering */
+				if (in.command == BP_CHARGE) w = -w;
+				if (dt > 0 && w > 0) pulse.wh += w*dt/3600;
 			}
 			pulse.last = now_d;
 			pulse_w = fmin(pw, max_power_dp);
@@ -8521,7 +8529,9 @@ static void plan_manage(data_t *d) {
 				in.command = BP_IDLE;
 			} else {
 				p.max_power = pulse_w;
-				limit = "the day planner (charging at the most efficient power for part of the quarter)";
+				limit = pulse_cmd == BP_CHARGE ?
+					"the day planner (charging at the most efficient power for part of the quarter)" :
+					"the day planner (discharging at the most efficient power for part of the quarter)";
 			}
 		} else pulse.last = NAN;
 	}
@@ -8529,12 +8539,15 @@ static void plan_manage(data_t *d) {
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
 	if (!isnan(pulse_w)) {
 		size_t len = strlen(reason);
+		int ch = pulse_cmd == BP_CHARGE;
 		if (pulse_done) snprintf(reason + len, sizeof(reason) - len, "; the day planner's "
-				"%.0f W of this quarter is in (%.0f Wh, charged at %.0f W): idle for "
-				"the rest of the quarter", dp_power, pulse.wh, pulse_w);
-		else snprintf(reason + len, sizeof(reason) - len, "; the day planner's %.0f W as "
-				"%.0f W for part of the quarter (%.0f of %.0f Wh in)", dp_power, pulse_w,
-				pulse.wh, pulse_target);
+				"%s at %.0f W of this quarter is done (%.0f Wh %s at %.0f W): idle for "
+				"the rest of the quarter", bp_command_name(pulse_cmd), dp_power, pulse.wh,
+				ch ? "charged" : "discharged", pulse_w);
+		else snprintf(reason + len, sizeof(reason) - len, "; the day planner's %s at %.0f W "
+				"as %.0f W for part of the quarter (%.0f of %.0f Wh %s)",
+				bp_command_name(pulse_cmd), dp_power, pulse_w, pulse.wh, pulse_target,
+				ch ? "in" : "out");
 	}
 	if (bumpy && (o.effective == BP_CHARGE || o.effective == BP_DISCHARGE)) {
 		size_t len = strlen(reason);
@@ -8598,9 +8611,9 @@ static void plan_manage(data_t *d) {
 		json_object_set_new(j, "dayplan", cmd >= 0 ? json_string(bp_command_name(cmd)) : json_null());
 		json_object_set_new(j, "dayplan_power", isnan(dp_power) ? json_null() : json_real(dp_power));
 		// pulse: charging at the most efficient power for part of the quarter
-		json_object_set_new(j, "pulse", isnan(pulse_w) ? json_null() : json_pack("{s: f, s: f, s: f, s: b}",
-				"power", pulse_w, "wh", round(pulse.wh), "target_wh", round(pulse_target),
-				"done", pulse_done));
+		json_object_set_new(j, "pulse", isnan(pulse_w) ? json_null() : json_pack("{s: s, s: f, s: f, s: f, s: b}",
+				"command", bp_command_name(pulse_cmd), "power", pulse_w, "wh", round(pulse.wh),
+				"target_wh", round(pulse_target), "done", pulse_done));
 		json_object_set_new(j, "command_source", c->dayplan_mode == PLAN_MODE_ON && cmd >= 0 ?
 				json_string("day_planner") : json_string("commands"));
 	}

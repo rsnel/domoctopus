@@ -1,0 +1,35 @@
+Integration tests: the whole daemon against fakes
+
+	make itest			all of them
+	make itest ITESTS=itest_p1	one
+
+Every itest_*.c includes domoctopus.c with its main renamed, so it can
+call the static functions and threads of the daemon directly, and links
+the modules of the daemon (ITEST_MODULES in the Makefile) with fakes.c
+instead of the libraries: mosquitto (every publish goes into fake_log as
+"PUB topic=payload"), libmodbus (registers read 0), the MariaDB client
+(every query succeeds without rows; a test that needs the database
+serves the request queue itself), curl (fake_curl_answer gives the body
+per URL) and libev. Only jansson is real. fakes.h has what a test sees of
+the fakes. A serial device (P1, the beamer) is a pty.
+
+The tests run with the example config (domoctopus.jsonc) from the top of
+the source tree, so they need no database, broker, inverters or network.
+run.sh builds them in ITEST_DIR (default /tmp/domoctopus-itest), writes
+their output to ITEST_DIR/<test>.log and prints the last line of each,
+which must say "ALL OK", "passed" or "0 failures"; with a failure make
+itest fails. Write the last line after silencing stderr (threads of the
+daemon may still log) and flush stdout before _exit.
+
+Keep them free of private data: no hostnames, addresses, serials or
+places of a real installation, only what the example config has.
+
+The tests:
+- itest_beamer: the beamer thread against a simulated Hitachi projector
+  (MQTT, Home Assistant, power sequence, polling, replies)
+- itest_fetch: the fetchers that replaced cron jobs (solar, de_weather)
+  against a fake Open-Meteo
+- itest_p1: the P1 thread against a simulated smart meter (a lost end of
+  a telegram, wrong checksums)
+- itest_pulse: the battery plan with a slow CHARGE or DISCHARGE of the
+  day planner: the most efficient power for part of the quarter

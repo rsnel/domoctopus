@@ -64,13 +64,23 @@ double dp_dc_out(const dp_params_t *p, double a) {
 	return a + dp_loss(p->ld, a);
 }
 
-double dp_pulse_ac(const dp_params_t *p) {
-	if (!p->pulse || !p->lossmodel || !(p->lc[0] > 0) || !(p->lc[2] > 0)) return 0;
-	return dp_min(sqrt(p->lc[0]/p->lc[2])/4, p->pmax);
+double dp_pulse_ac(const dp_params_t *p, int cmd) {
+	const double *k = cmd == BP_CHARGE ? p->lc : cmd == BP_DISCHARGE ? p->ld : NULL;
+
+	if (!k || !p->pulse || !p->lossmodel || !(k[0] > 0) || !(k[2] > 0)) return 0;
+	return dp_min(sqrt(k[0]/k[2])/4, p->pmax);
+}
+
+double dp_dc_out_discharge(const dp_params_t *p, double a) {
+	double ap = dp_pulse_ac(p, BP_DISCHARGE);
+
+	if (a <= 0) return 0;
+	if (ap <= 0 || a >= ap) return dp_dc_out(p, a);
+	return a/ap*dp_dc_out(p, ap);
 }
 
 double dp_dc_in_charge(const dp_params_t *p, double a) {
-	double ap = dp_pulse_ac(p);
+	double ap = dp_pulse_ac(p, BP_CHARGE);
 
 	if (a <= 0) return 0;
 	if (ap <= 0 || a >= ap) return dp_dc_in(p, a);
@@ -96,14 +106,16 @@ static double dp_ac_for_room(const dp_params_t *p, double amax, double room, int
 	return a;
 }
 
-/* the most AC out (at most amax) that takes at most e DC */
-static double dp_ac_for_e(const dp_params_t *p, double amax, double e) {
+/* the most AC out (at most amax) that takes at most e DC; pulse: as a
+ * DISCHARGE (dp_dc_out_discharge), else following the net load */
+static double dp_ac_for_e(const dp_params_t *p, double amax, double e, int pulse) {
 	double a = amax;
+	double (*out)(const dp_params_t *, double) = pulse ? dp_dc_out_discharge : dp_dc_out;
 
 	if (e <= 0) return 0;
-	if (dp_dc_out(p, amax) <= e) return amax;
+	if (out(p, amax) <= e) return amax;
 	for (int k = 0; k < 3; k++) {
-		double r = a > 0 ? dp_dc_out(p, a)/a : 0;
+		double r = a > 0 ? out(p, a)/a : 0;
 		if (r <= 0) return 0;
 		a = dp_min(amax, e/r);
 	}
@@ -119,13 +131,13 @@ double dp_step(const dp_params_t *p, int cmdl, double e, double net, double *gri
 		*grid = net + a;
 		return e + dp_dc_in_charge(p, a) - p->loss;
 	case BP_DISCHARGE:
-		a = dp_ac_for_e(p, pm, e);
+		a = dp_ac_for_e(p, pm, e, 1);
 		*grid = net - a;
-		return e - dp_dc_out(p, a) - p->loss;
+		return e - dp_dc_out_discharge(p, a) - p->loss;
 	case BP_ZERO:
 	case BP_NOCHRG:
 		if (net > 0) {
-			a = dp_ac_for_e(p, dp_min(net, p->pmax), e);
+			a = dp_ac_for_e(p, dp_min(net, p->pmax), e, 0);
 			e -= dp_dc_out(p, a);
 			g -= a;
 		}
