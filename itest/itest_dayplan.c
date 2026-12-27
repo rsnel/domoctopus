@@ -129,9 +129,11 @@ static void answer(mysql_command_t *c) {
 		c->row(c->row_priv);
 	} else if (strstr(q, "FROM ned WHERE ned_type = ?")) {
 		/* the outdoor temperature forecast (203), NED's solar (2: 1 MWh
-		 * a quarter from 10:00 to 14:00 UTC when there is sun) */
+		 * a quarter from 10:00 to 14:00 UTC when there is sun); nothing of
+		 * the other types (the temperature at home, 214, and the sky of
+		 * fetch.solar: without them De Bilt's 203 is used) */
 		long long typ = *(long long*)p[0].buffer, from = *(long long*)p[1].buffer, to = *(long long*)p[2].buffer;
-		for (long long t = from; t < to; t += 900) {
+		for (long long t = from; (typ == 203 || typ == 2) && t < to; t += 900) {
 			int h = t/3600%24;
 			if (typ == 203 && isnan(t_forecast)) break;
 			if (typ == 2 && !sun) break;
