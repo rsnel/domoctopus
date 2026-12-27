@@ -5239,6 +5239,10 @@ static struct {
 	long long cmd_start;		/* 0: none */
 	int cmd;
 	int cmd_full;			/* with its power level (dayplan.h) */
+	// what the battery plan did with a CHARGE or DISCHARGE in the quarter
+	// q (bp_follow: floor or cap, the seconds following the load, Wh of a
+	// pulse, NAN: none), stored in dayplan when it is over (v_follow)
+	struct { long long q; bp_follow_t rule; double follow_s, pulse_wh, last; int warned; } fol;
 	double cmd_power;		/* W AC of CHARGE and DISCHARGE, NAN: others */
 	double cmd_net;			/* kWh, the net load the plan expects then (+ import) */
 	double cmd_e;
@@ -6787,6 +6791,30 @@ static json_t *dayplan_price_json(double x) {
 }
 
 /* store the command of the quarter in the table dayplan */
+/* what the battery plan did with the planner's CHARGE or DISCHARGE in the
+ * quarter that is over (dayplan.fol): into its row of dayplan (v_follow) */
+static void dayplan_store_follow(data_t *d) {
+	long long start = dayplan.fol.q;
+	const char *rule = dayplan.fol.rule == BP_FOLLOW_FLOOR ? "floor" : "cap";
+	unsigned long len = strlen(rule);
+	double fs = dayplan.fol.follow_s, pwh = dayplan.fol.pulse_wh;
+	my_bool pwh_null = isnan(pwh);
+	MYSQL_BIND param[4] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = (char *)rule, .buffer_length = len, .length = &len },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &fs },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pwh, .is_null = &pwh_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+	};
+
+	dayplan.fol.q = 0;
+	if (do_mysql_query(d, NULL, "UPDATE dayplan SET dayplan_follow = ?, dayplan_follow_s = ?, "
+				"dayplan_pulse_wh = ? WHERE dayplan_start = ?", param) < 0) {
+		if (!dayplan.fol.warned) WARNING("day planner: unable to store what the battery plan "
+				"did in dayplan (the columns dayplan_follow...: see dayplan.sql)");
+		dayplan.fol.warned = 1;
+	} else dayplan.fol.warned = 0;
+}
+
 static void dayplan_store(data_t *d, double soc) {
 	long long start = dayplan.cmd_start, until = dayplan.plan_until;
 	const char *name = bp_command_name(dayplan.cmd);
@@ -7767,6 +7795,7 @@ static void dayplan_manage(data_t *d) {
 	int newq = q != dayplan.cmd_start, changed, known = 0;
 	dp_params_t p;
 
+	if (dayplan.fol.q && dayplan.fol.q < q) dayplan_store_follow(d);
 	sky_db_check(d, now);
 	dayplan_measure(d, t);
 	dayplan_hist_load(d, now);
@@ -8571,6 +8600,24 @@ static void plan_manage(data_t *d) {
 			pulse.last = NAN;
 			pulse.following = 0;
 		}
+	}
+
+	// the tally of the quarter (stored by dayplan_manage when it is over)
+	if (dp_in_control && (pulse_cmd == BP_CHARGE || pulse_cmd == BP_DISCHARGE) &&
+			(follow != BP_FOLLOW_NONE || pulse_done)) {
+		time_t t = time(NULL);
+		long long q = t - t%DAYPLAN_QUARTER;
+		if (dayplan.fol.q != q) {
+			dayplan.fol.q = q;
+			dayplan.fol.rule = BP_FOLLOW_FLOOR;
+			dayplan.fol.follow_s = 0;
+			dayplan.fol.pulse_wh = NAN;
+			dayplan.fol.last = NAN;
+		}
+		if (follow != BP_FOLLOW_NONE) dayplan.fol.rule = follow;
+		if (!isnan(dayplan.fol.last) && pulse.following) dayplan.fol.follow_s += fmin(now_d - dayplan.fol.last, 30);
+		dayplan.fol.last = now_d;
+		if (!isnan(pulse_w)) dayplan.fol.pulse_wh = round(10*pulse.wh)/10;
 	}
 
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
@@ -13258,6 +13305,54 @@ static void energy_row(void *priv) {
 	json_array_append_new(r->rows, o);
 }
 
+/* the planner's CHARGE and DISCHARGE and the rules of the battery plan
+ * (v_follow, dayplan.sql) since from: per command and rule */
+typedef struct follow_row_s {
+	char command[17], rule[9];
+	unsigned long command_len, rule_len;
+	my_bool rule_null;
+	long long quarters, pulses;
+	double v[5];
+	my_bool null[5];
+	json_t *rows;
+} follow_row_t;
+
+static void follow_row(void *priv) {
+	follow_row_t *r = priv;
+	static const char *names[5] = { "follow_h", "wrong_kwh", "wrong_eur", "both_kwh", "both_eur" };
+	json_t *o = json_pack("{s: s#, s: o, s: I, s: I}", "command", r->command, (int)r->command_len,
+			"rule", r->rule_null ? json_null() : json_stringn(r->rule, r->rule_len),
+			"quarters", (json_int_t)r->quarters, "pulses", (json_int_t)r->pulses);
+
+	for (int k = 0; k < 5; k++) json_object_set_new(o, names[k], r->null[k] ? json_null() :
+			json_real(round(1000*r->v[k])/1000));
+	json_array_append_new(r->rows, o);
+}
+
+static json_t *follow_json(data_t *d, long long from) {
+	follow_row_t r = { .rows = json_array() };
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[9] = {
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.command, .buffer_length = sizeof(r.command) - 1,
+			.length = &r.command_len },
+		{ .buffer_type = MYSQL_TYPE_STRING, .buffer = r.rule, .buffer_length = sizeof(r.rule) - 1,
+			.length = &r.rule_len, .is_null = &r.rule_null },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.quarters },
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.pulses },
+	};
+
+	for (int k = 0; k < 5; k++) result[4 + k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE,
+		.buffer = &r.v[k], .is_null = &r.null[k] };
+	if (do_mysql_query_rows(d, result, "SELECT command, follow, COUNT(*), SUM(pulse_wh IS NOT NULL), "
+				"SUM(follow_s)/3600, SUM(wrong_kwh), SUM(wrong_eur), SUM(both_kwh), SUM(both_eur) "
+				"FROM v_follow WHERE start >= ? GROUP BY command, follow ORDER BY 1, 2",
+				param, follow_row, &r)) {
+		json_decref(r.rows);
+		return json_null();
+	}
+	return r.rows;
+}
+
 static json_t *energy_json(data_t *d) {
 	static const struct { const char *name, *group; long long back; } per[] = {
 		{ "quarter", "start", 0 },
@@ -13298,6 +13393,10 @@ static json_t *energy_json(data_t *d) {
 		}
 		json_object_set_new(j, per[i].name, r.rows);
 	}
+	// the rules of the battery plan with the planner's CHARGE and
+	// DISCHARGE (v_follow; null: not there, see dayplan.sql)
+	json_object_set_new(j, "follow", json_pack("{s: o, s: o}", "today", follow_json(d, today),
+				"week", follow_json(d, today - 6*86400LL)));
 	json_object_set_new(j, "now", json_integer(now));
 	return j;
 }

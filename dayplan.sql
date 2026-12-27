@@ -56,10 +56,22 @@ CREATE TABLE IF NOT EXISTS dayplan (
 	dayplan_eprice DOUBLE NULL,			-- EUR/kWh electricity at the margin
 	dayplan_gas_heat DOUBLE NULL,			-- EUR/kWh heat from gas
 	dayplan_cop DOUBLE NULL,
-	dayplan_power DOUBLE NULL			-- W AC of CHARGE and DISCHARGE (power levels)
+	dayplan_power DOUBLE NULL,			-- W AC of CHARGE and DISCHARGE (power levels)
+	-- what the battery plan did with a CHARGE or DISCHARGE (bp_follow,
+	-- stored at the end of the quarter; NULL: no CHARGE or DISCHARGE, or
+	-- the planner not in control): floor (at least the power, the plan
+	-- expects no import while discharging / no export while charging) or
+	-- cap (at most the power); the seconds it followed the load (floor: a
+	-- bigger load covered, cap: only a smaller one); Wh of a pulse (NULL:
+	-- no pulse)
+	dayplan_follow VARCHAR(8) NULL,
+	dayplan_follow_s DOUBLE NULL,
+	dayplan_pulse_wh DOUBLE NULL
 );
--- an existing table:
---   ALTER TABLE dayplan ADD COLUMN IF NOT EXISTS dayplan_power DOUBLE NULL;
+ALTER TABLE dayplan ADD COLUMN IF NOT EXISTS dayplan_power DOUBLE NULL,
+	ADD COLUMN IF NOT EXISTS dayplan_follow VARCHAR(8) NULL,
+	ADD COLUMN IF NOT EXISTS dayplan_follow_s DOUBLE NULL,
+	ADD COLUMN IF NOT EXISTS dayplan_pulse_wh DOUBLE NULL;
 
 -- the planner next to the commands, per quarter (with the net load)
 CREATE OR REPLACE VIEW v_dayplan AS
@@ -70,6 +82,29 @@ SELECT dayplan_start, FROM_UNIXTIME(dayplan_start) AS quarter, dayplan_command,
 	dayplan_eprice/dayplan_cop AS hp_heat_price, dayplan_gas_heat,
 	netload_kwh, netload_hp_kwh, netload_heat_kwh, netload_dhw_kwh
 FROM dayplan LEFT JOIN netload ON netload_start = dayplan_start;
+
+-- the planner's CHARGE and DISCHARGE per quarter with what the meter
+-- counted (it counts import and export apart): to judge the rules of the
+-- battery plan (floor: at least the power, cap: at most)
+--   wrong_kwh: import during a DISCHARGE, export during a CHARGE
+--   wrong_eur: what it was worth: the import at buy, the export at sell
+--   both_kwh: import and export in the same quarter (the smaller of the
+--     two), both_eur: that x (buy - sell), what doing both cost
+CREATE OR REPLACE VIEW v_follow AS
+SELECT dayplan_start AS start, FROM_UNIXTIME(dayplan_start) AS quarter,
+	dayplan_command AS command, dayplan_power AS power, dayplan_forecast AS forecast,
+	dayplan_follow AS follow, dayplan_follow_s AS follow_s, dayplan_pulse_wh AS pulse_wh,
+	netload_grid_in AS grid_in, netload_grid_out AS grid_out,
+	netload_bat_in AS bat_in, netload_bat_out AS bat_out,
+	buy/100000 AS buy, sell/100000 AS sell,
+	IF(dayplan_command = 'DISCHARGE', netload_grid_in, netload_grid_out) AS wrong_kwh,
+	IF(dayplan_command = 'DISCHARGE', netload_grid_in*buy, netload_grid_out*sell)/100000 AS wrong_eur,
+	LEAST(netload_grid_in, netload_grid_out) AS both_kwh,
+	LEAST(netload_grid_in, netload_grid_out)*(buy - sell)/100000 AS both_eur
+FROM dayplan
+JOIN netload ON netload_start = dayplan_start
+LEFT JOIN v_electricity_price ON epex_start = dayplan_start
+WHERE dayplan_command IN ('CHARGE', 'DISCHARGE') AND netload_grid_in IS NOT NULL;
 
 -- the energy table of the status page (/energy.json), per quarter: kWh and
 -- EUR with the prices of the quarter (price_views.sql; EUR/kWh)

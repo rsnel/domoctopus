@@ -528,6 +528,23 @@ reason says what it does, domoctopus/battery/plan has "follow". With the
 forecast right the battery does the planned power either way, so the
 planner's model needs nothing for it.
 
+To judge the rules (is "at most" worth it, or would "at least" always be
+better?) domoctopus keeps what it did: at the end of every quarter of
+the planner's CHARGE or DISCHARGE it stores the rule (dayplan_follow:
+floor or cap), how long it followed the load or surplus
+(dayplan_follow_s) and the Wh of a pulse (dayplan_pulse_wh) in its row
+of dayplan. The view v_follow (dayplan.sql) puts that next to what the
+meter counted in the quarter (netload_grid_in/out) and the prices:
+wrong_kwh is the import during a DISCHARGE or the export during a CHARGE
+(wrong_eur at buy or sell), both_kwh what was imported and exported in
+one quarter (both_eur: x (buy - sell)). The status page has it per
+command and rule for today and 7 days ("Battery steering", from
+energy.json "follow"). "At most" quarters with a lot imported are where
+"at least" would have used more of the battery; whether that was a loss
+depends on what the energy was worth later. For an analysis:
+	mysqldump stroom dayplan netload > follow.sql
+or SELECT * FROM v_follow (with the prices).
+
 Pulses (day_planner.pulse, default true): the fixed part of the loss
 (c0) makes charging or discharging very slowly inefficient: per kWh the
 loss is lowest at P* = sqrt(c0/c2) kW of that direction (charging 2.1

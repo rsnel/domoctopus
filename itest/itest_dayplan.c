@@ -10,6 +10,9 @@
  * cheap night, a dear evening), the inserts are counted */
 static int price_days = 2, price_queries, netload_inserts, dayplan_inserts, sql_fail;
 static double netload_t_in = NAN, t_forecast = NAN;
+static int follow_updates;		/* UPDATE dayplan SET dayplan_follow */
+static char *follow_rule;
+static long long follow_start;
 static double netload_kwh, netload_e[5];	/* grid in, out, battery in, out, solar */
 static int sun;		/* the fake has sun in its heat loss data and NED solar */
 static int zp_missing, zp_queries;	/* no views of Zonneplan; queries that used them */
@@ -179,6 +182,18 @@ static void answer(mysql_command_t *c) {
 			*r[7].is_null = 1;	/* the heat of the inverters unknown */
 			c->row(c->row_priv);
 		}
+	} else if (strstr(q, "FROM v_follow")) {
+		/* the rules of the battery plan: one group, DISCHARGE at most */
+		strcpy((char *)r[0].buffer, "DISCHARGE"); *r[0].length = 9;
+		strcpy((char *)r[1].buffer, "cap"); *r[1].length = 3; *r[1].is_null = 0;
+		*(long long*)r[2].buffer = 5;
+		*(long long*)r[3].buffer = 0;
+		for (int k = 0; k < 5; k++) { *(double*)r[4 + k].buffer = k + 0.5; *r[4 + k].is_null = 0; }
+		c->row(c->row_priv);
+	} else if (!strncmp(q, "UPDATE dayplan SET dayplan_follow", 33)) {
+		follow_updates++;
+		follow_rule = strndup((char *)p[0].buffer, *p[0].length);
+		follow_start = *(long long*)p[3].buffer;
 	} else if (!strncmp(q, "SELECT netload_start", 20) || strstr(q, "FROM commands") ||
 			!strncmp(q, "UPDATE dayplan SET dayplan_power", 32)) {
 	} else if (!strncmp(q, "INSERT INTO netload", 19)) {
@@ -386,8 +401,28 @@ int main(int argc, char *argv[]) {
 				strstr(txt, "\"pv\":1.0,") && strstr(txt, "\"loss\":null") &&
 				strstr(txt, "\"benefit_eur\":12.0") && strstr(txt, "\"priced\":4.0"),
 				"energy.json: per quarter, hour, day, month, year");
+		CHECK(txt && strstr(txt, "\"follow\":{\"today\":[{\"command\":\"DISCHARGE\",\"rule\":\"cap\",\"quarters\":5,") &&
+				json_array_size(json_object_get(json_object_get(e, "follow"), "week")) == 1,
+				"energy.json: the rules of the battery plan (v_follow), today and 7 days");
 		free(txt);
 		json_decref(e);
+	}
+	{	// the tally of a quarter that is over goes into its row of dayplan
+		time_t t = time(NULL);
+		long long q = t - t%DAYPLAN_QUARTER;
+		dayplan.fol.q = q - DAYPLAN_QUARTER;
+		dayplan.fol.rule = BP_FOLLOW_CAP;
+		dayplan.fol.follow_s = 120;
+		dayplan.fol.pulse_wh = NAN;
+		int n = follow_updates;
+		dayplan_manage(&data);
+		CHECK(follow_updates == n + 1 && follow_rule && !strcmp(follow_rule, "cap") &&
+				follow_start == q - DAYPLAN_QUARTER && dayplan.fol.q == 0,
+				"the rule of a quarter that is over: stored in dayplan");
+		dayplan.fol.q = q;	/* this quarter: not yet */
+		dayplan_manage(&data);
+		CHECK(follow_updates == n + 1 && dayplan.fol.q == q, "this quarter's: not yet");
+		dayplan.fol.q = 0;
 	}
 	heatloss.fetched = 0;
 	heatloss_update(&data, time(NULL), monotonic_s());

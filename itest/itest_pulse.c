@@ -144,6 +144,11 @@ static void follow(void) {
 			load - battery_out);
 	json_decref(j);
 
+	// the tally of the quarter (stored in dayplan when it is over): the
+	// last rule, the seconds following the load
+	CHECK(dayplan.fol.q == dayplan.cmd_start && dayplan.fol.rule == BP_FOLLOW_CAP && dayplan.fol.follow_s > 0,
+			"the tally of the quarter: %s, %.2f s following", bp_follow_name(dayplan.fol.rule), dayplan.fol.follow_s);
+
 	// slow, but a load in the forecast: steady, no pulse (the inverter
 	// runs anyway); the plan expects import: at most 20 W
 	command(BP_DISCHARGE, 20, 400);
@@ -199,6 +204,8 @@ static void run(int cmd, double pstar) {
 			pstar, 5*3600/pstar);
 	CHECK(wh >= 5 && wh < 5.5, "%s: %.1f Wh", name, wh);
 	CHECK(idle_after > 30, "%s: then IDLE (%d times)", name, idle_after);
+	CHECK(dayplan.fol.pulse_wh >= 5 && dayplan.fol.pulse_wh < 5.5, "%s: the pulse in the tally (%.1f Wh)", name,
+			dayplan.fol.pulse_wh);
 	j = plan();
 	CHECK(json_is_true(json_object_get(json_object_get(j, "pulse"), "done")) && battery_out == 0,
 			"%s: stays idle (%s)", name, str(j, "label"));

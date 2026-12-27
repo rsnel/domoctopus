@@ -184,7 +184,7 @@ a.ext { color: var(--accent); }
 	<span class="meta" id="meta">loading…</span>
 	<span id="grid"></span>
 	<nav>
-		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
+		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#follow">steering</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
 		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">temperatures</a><a href="#solar">solar control</a><a href="#network">network</a><a href="status.json">json</a>
 	</nav>
@@ -199,6 +199,8 @@ a.ext { color: var(--accent); }
 	<div class="card" id="beamer_c" style="display:none"></div>
 	<h2 id="energy">Energy and money</h2>
 	<div class="card tablecard" id="energy_c"><p class="muted">loading…</p></div>
+	<h2 id="follow">Battery steering: CHARGE and DISCHARGE against the meter</h2>
+	<div class="card tablecard" id="follow_c"><p class="muted">loading…</p></div>
 	<h2 id="heatprice">Price of heat</h2>
 	<div class="card" id="heat_c"><p class="muted">loading…</p></div>
 	<h2 id="rooms">Rooms</h2>
@@ -1809,6 +1811,39 @@ function renderEnergy() {
 		b.onclick = () => { energyPeriod = b.dataset.p; renderEnergy(); };
 }
 
+/* the planner's CHARGE and DISCHARGE and the rules of the battery plan
+ * (floor: at least the power, cap: at most), from v_follow: how much went
+ * the wrong way (import while discharging, export while charging) and how
+ * much was both imported and exported in one quarter */
+function renderFollow() {
+	const box = document.getElementById("follow_c");
+	const F = E && !E.error ? E.follow : null;
+	if (!F || !Array.isArray(F.week)) {
+		box.morph = '<p class="muted">' + (E && !E.error ? 'not there (the view v_follow and the columns dayplan_follow... ' +
+			'of dayplan.sql)' : esc(E ? E.error : "loading…")) + '</p>';
+		return;
+	}
+	const f = (v, d) => v === null || v === undefined ? "–" : v.toFixed(d);
+	const rule = r => r.rule === "floor" ? "at least the power" : r.rule === "cap" ? "at most the power" : "not steered";
+	const wrong = r => r.command === "DISCHARGE" ? "imported" : "exported";
+	const rows = (label, list) => !list.length ? '<tr><td>' + label + '</td><td colspan="9" class="muted">no CHARGE or DISCHARGE</td></tr>' :
+		list.map((r, i) => '<tr>' + (i ? '<td></td>' : '<td>' + label + '</td>') + '<td>' + esc(r.command) + '</td><td>' + rule(r) +
+			'</td><td class="num">' + r.quarters + '</td><td class="num">' + f(r.follow_h, 2) + '</td><td class="num">' + r.pulses +
+			'</td><td class="num" title="' + wrong(r) + '">' + f(r.wrong_kwh, 2) + '</td><td class="num">' + f(r.wrong_eur, 2) +
+			'</td><td class="num">' + f(r.both_kwh, 2) + '</td><td class="num">' + f(r.both_eur, 2) + '</td></tr>').join("");
+	box.morph = '<table><tr><th rowspan="2"></th><th rowspan="2">command</th><th rowspan="2">rule</th>' +
+		'<th class="num" rowspan="2">quarters</th><th class="num" rowspan="2">following (h)</th><th class="num" rowspan="2">pulsed</th>' +
+		'<th class="grp" colspan="2">the wrong way</th><th class="grp" colspan="2">both ways</th></tr>' +
+		'<tr><th class="num">kWh</th><th class="num">EUR</th><th class="num">kWh</th><th class="num">EUR</th></tr>' +
+		rows("today", F.today || []) + rows("7 days", F.week) + '</table>' +
+		'<p class="muted" style="font-size:12px">rule: at least the power where the plan expects no import while discharging ' +
+		'(no export while charging), a bigger load (surplus) covered (taken); at most the power where it expects that, a smaller ' +
+		'one is all; following: the hours it covered or took the load instead of the power; the wrong way: imported during a ' +
+		'DISCHARGE (at buy), exported during a CHARGE (at sell); both ways: imported and exported in one quarter (the smaller), ' +
+		'× (buy − sell) what doing both cost. "at most" quarters with much imported (exported) are where "at least" would have ' +
+		'used (stored) more of the battery.</p>';
+}
+
 async function refreshEnergy() {
 	try {
 		const r = await fetch("energy.json", { cache: "no-store" });
@@ -1817,6 +1852,7 @@ async function refreshEnergy() {
 		E = { error: "no connection with domoctopus: " + e.message };
 	}
 	renderEnergy();
+	renderFollow();
 	if (P && !P.error) renderPrices();	/* the strip: the measured power of the past */
 }
 
