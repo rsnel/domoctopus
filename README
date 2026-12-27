@@ -511,20 +511,40 @@ status page, and into dayplan_power (ALTER in dayplan.sql). The forecast
 of the state of charge uses the same model. eta remains for valuing what
 is left at the end and for dp_within.
 
+Never import and export in one quarter: the meter counts import and
+export apart (without salderen, from 2027, that costs buy - sell per
+kWh), so the day planner's CHARGE and DISCHARGE follow the house where
+the plan doesn't expect otherwise. A DISCHARGE where the plan expects
+export (the forecast load below its power) does at least its power: a
+bigger load is covered (NOCHRG: the cluster's Zero Export) instead of
+imported. One where the plan expects import (a bigger load, the battery
+covering part of it on purpose: its energy is worth more later) does at
+most its power: a smaller load is all it delivers (NOCHRG), nothing is
+exported. CHARGE the same way with the solar surplus: where the plan
+expects import at least its power, a bigger surplus taken (NODISC);
+where it expects export at most its power, a smaller surplus only that.
+The switch has a hysteresis of 100 W (bp_follow in batplan.c); the
+reason says what it does, domoctopus/battery/plan has "follow". With the
+forecast right the battery does the planned power either way, so the
+planner's model needs nothing for it.
+
 Pulses (day_planner.pulse, default true): the fixed part of the loss
 (c0) makes charging or discharging very slowly inefficient: per kWh the
 loss is lowest at P* = sqrt(c0/c2) kW of that direction (charging 2.1
 kW, discharging 2.5 kW with the setting below). When the planner wants a
-CHARGE or DISCHARGE below P* (e.g. 0.7 kW, 5%), battery_plan does it at
-P* until the energy of that quarter (the planned power x 15 min,
-measured as the AC power of the battery inverter in that direction) is
-in or out, and is IDLE for the rest of the quarter. The planner counts on
-this: below P* it loses that part of the loss of a quarter at P*, so it
-is as efficient as P* (a little better than before; the gain is small,
-the planner seldom goes that slowly for long). The status page shows the
-progress ("as 2.1 kW for part of the quarter (120 of 172 Wh)"), and
-domoctopus/battery/plan "pulse". Following the net load (ZERO, NODISC,
-NOCHRG) is not pulsed. false: the planned power for the whole quarter.
+CHARGE or DISCHARGE below P* and the inverter has nothing to follow in
+that quarter (no load in the forecast for a DISCHARGE, no surplus for a
+CHARGE; a load while charging goes through the grid, not the inverter),
+battery_plan does it at P* until the energy of that quarter (the planned
+power x 15 min, measured as the AC power of the battery inverter in
+that direction) is in or out, and for the rest of the quarter only takes
+a surplus (NODISC) or covers a load (NOCHRG) that comes up. The planner
+counts on this: below P* it loses that part of the loss of a quarter at
+P*, so it is as efficient as P*. With something to follow the inverter
+runs all quarter anyway, the loss is convex in the power, and a steady
+power is best: no pulse. The status page shows the progress ("as 2.1 kW
+for part of the quarter (120 of 172 Wh)"), and domoctopus/battery/plan
+"pulse". false: the planned power for the whole quarter.
 
 The backtest on Sep 2025 - Nov 2026 (2026 prices): 136
 EUR/month with 9 kW, 213 with 13.8 kW, 187 with 13.8 kW and 5 ct margin

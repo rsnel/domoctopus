@@ -5240,13 +5240,14 @@ static struct {
 	int cmd;
 	int cmd_full;			/* with its power level (dayplan.h) */
 	double cmd_power;		/* W AC of CHARGE and DISCHARGE, NAN: others */
+	double cmd_net;			/* kWh, the net load the plan expects then (+ import) */
 	double cmd_e;
 	/* the command planned for the next quarter, from the energy the plan
 	 * expects then: used at its start until the planner made the real one
 	 * (that takes seconds: prices, the fit of NED); without it the battery
 	 * plan fell back to the table commands for those seconds */
 	int cmd_next, cmd_next_valid;
-	double cmd_next_power;
+	double cmd_next_power, cmd_next_net;
 	/* the gas price per gas day, EUR/m3 */
 	int gn;
 	long long gstart[DAYPLAN_GAS_MAX];
@@ -7879,6 +7880,7 @@ static void dayplan_manage(data_t *d) {
 		dayplan.cmd_full = dp_command_qfull(&p, &dayplan.plan, dayplan.q, 0, e);
 		dayplan.cmd = DP_CMD(dayplan.cmd_full);
 		dayplan.cmd_power = dayplan_power_of(c, &p, dayplan.cmd_full);
+		dayplan.cmd_net = dayplan.q[0].net;
 		dayplan.cmd_e = e;
 		// a new choice, or none before it: it starts now
 		if (dayplan.heat[0] != dayplan.cmd_heat || prev != q - DAYPLAN_QUARTER)
@@ -7905,6 +7907,7 @@ static void dayplan_manage(data_t *d) {
 		int full = dp_command_qfull(&p, &dayplan.plan, dayplan.q, 1, fmin(emax, fmax(0, e1)));
 		dayplan.cmd_next = DP_CMD(full);
 		dayplan.cmd_next_power = dayplan_power_of(c, &p, full);
+		dayplan.cmd_next_net = dayplan.q[1].net;
 		dayplan.cmd_next_valid = 1;
 	}
 
@@ -8253,6 +8256,14 @@ static double dayplan_command_power(void) {
 	return w == 1 ? dayplan.cmd_power : w == 2 ? dayplan.cmd_next_power : NAN;
 }
 
+/* the net load (kWh, + import) the planner expects in this quarter, NAN:
+ * no command */
+static double dayplan_command_net(void) {
+	int w = dayplan_which();
+
+	return w == 1 ? dayplan.cmd_net : w == 2 ? dayplan.cmd_next_net : NAN;
+}
+
 /* the command of the planner for this quarter, -1: none */
 static int dayplan_command(void) {
 	int w = dayplan_which();
@@ -8493,57 +8504,94 @@ static void plan_manage(data_t *d) {
 	in.vbat = bat->battery_voltage;
 	pthread_mutex_unlock(&bat->mutex);
 
-	// pulse: the day planner charges or discharges slower than the most
-	// efficient power P* of that direction; then P* until the energy of
-	// the quarter (its power x 15 min) is in (or out), and IDLE for the
-	// rest of the quarter (the planner counted on it: dp_dc_in_charge,
-	// dp_dc_out_discharge); the energy is the AC power of the battery
-	// inverter measured in that direction
-	static struct { long long q; int cmd; double wh, last; } pulse = { .last = NAN };
-	double pulse_w = NAN, pulse_target = NAN;
+	// the day planner's CHARGE or DISCHARGE, so that it doesn't import and
+	// export in one quarter (the meter counts both apart, they cost buy -
+	// sell): what the plan expects of the quarter (its net load against
+	// the power) decides between at least the power (a bigger load or
+	// surplus covered or taken: NOCHRG or NODISC while it is bigger) and at
+	// most the power (a smaller one is all: NOCHRG or NODISC); bp_follow
+	//
+	// pulse: slower than the most efficient power P* of that direction,
+	// with nothing for the inverter to follow in the forecast (DISCHARGE
+	// without a load, CHARGE without a surplus: dp_dc_out_discharge,
+	// dp_dc_in_charge): P* until the energy of the quarter (its power x 15
+	// min, the AC power of the battery inverter in that direction) is in
+	// or out, then NODISC or NOCHRG for the rest of the quarter (idle, but
+	// a surplus or load that comes up is still taken or covered)
+	static struct { long long q; int cmd, following; double wh, last; } pulse = { .last = NAN };
+	double pulse_w = NAN, pulse_target = NAN, follow_power = NAN, est = NAN;
 	int pulse_done = 0, pulse_cmd = in.command;
+	bp_follow_t follow = BP_FOLLOW_NONE;
 	{
 		time_t t = time(NULL);
 		long long q = t - t%DAYPLAN_QUARTER;
 		double pw = dayplan_pulse_w(c, in.command);
+		double net = dayplan_command_net()*4000;	/* W, the forecast */
+		int ch = in.command == BP_CHARGE;
 		// a new quarter, or the other direction: from 0
 		if (q != pulse.q || in.command != pulse.cmd) {
 			pulse.q = q;
 			pulse.cmd = in.command;
+			pulse.following = 0;
 			pulse.wh = 0;
 			pulse.last = NAN;
 		}
-		if (dp_in_control && (in.command == BP_CHARGE || in.command == BP_DISCHARGE) &&
-				dp_power > 0 && pw > dp_power) {
+		if (in.meter_valid && in.battery_valid)
+			est = in.grid[0] + in.grid[1] + in.grid[2] + in.battery[0] + in.battery[1] +
+				in.battery[2] + p.bias;
+		if (dp_in_control && (in.command == BP_CHARGE || in.command == BP_DISCHARGE) && dp_power > 0) {
+			// what the battery follows (the load or the surplus) in
+			// the forecast, W; not known: at least the power
+			double fw = ch ? -net : net;
+			follow = isnan(fw) || fw <= dp_power ? BP_FOLLOW_FLOOR : BP_FOLLOW_CAP;
+			follow_power = dp_power;
 			if (in.battery_valid && !isnan(pulse.last)) {
 				double dt = fmin(now_d - pulse.last, 30);
 				double w = in.battery[0] + in.battery[1] + in.battery[2];	/* + delivering */
-				if (in.command == BP_CHARGE) w = -w;
+				if (ch) w = -w;
 				if (dt > 0 && w > 0) pulse.wh += w*dt/3600;
 			}
 			pulse.last = now_d;
-			pulse_w = fmin(pw, max_power_dp);
-			pulse_target = dp_power*DAYPLAN_QUARTER/3600;
-			if (pulse.wh >= pulse_target) {
-				pulse_done = 1;
-				in.command = BP_IDLE;
-			} else {
-				p.max_power = pulse_w;
-				limit = pulse_cmd == BP_CHARGE ?
-					"the day planner (charging at the most efficient power for part of the quarter)" :
-					"the day planner (discharging at the most efficient power for part of the quarter)";
+			if (pw > dp_power && follow == BP_FOLLOW_FLOOR && !isnan(fw) && fw <= 0) {
+				pulse_w = fmin(pw, max_power_dp);
+				pulse_target = dp_power*DAYPLAN_QUARTER/3600;
+				if (pulse.wh >= pulse_target) {
+					pulse_done = 1;
+					follow = BP_FOLLOW_NONE;
+					in.command = ch ? BP_NODISC : BP_NOCHRG;
+				} else {
+					p.max_power = follow_power = pulse_w;
+					limit = ch ? "the day planner (charging at the most efficient power for part of the quarter)" :
+						"the day planner (discharging at the most efficient power for part of the quarter)";
+				}
 			}
-		} else pulse.last = NAN;
+			if (follow != BP_FOLLOW_NONE)
+				in.command = bp_follow(in.command, follow, follow_power, est, &pulse.following);
+		} else {
+			pulse.last = NAN;
+			pulse.following = 0;
+		}
 	}
 
 	bp_plan(&in, &p, &o, reason, sizeof(reason));
+	if (follow != BP_FOLLOW_NONE) {
+		size_t len = strlen(reason);
+		int ch = pulse_cmd == BP_CHARGE;
+		snprintf(reason + len, sizeof(reason) - len, "; the day planner's %s at %s %.0f W (the plan "
+				"expects %s this quarter)%s", bp_command_name(pulse_cmd), bp_follow_name(follow),
+				follow_power, follow == BP_FOLLOW_FLOOR ? (ch ? "no export" : "no import") :
+				(ch ? "export" : "import"), !pulse.following ? "" : follow == BP_FOLLOW_FLOOR ?
+				(ch ? ": taking the bigger surplus" : ": covering the bigger load") :
+				(ch ? ": only the smaller surplus" : ": only the smaller load"));
+	}
 	if (!isnan(pulse_w)) {
 		size_t len = strlen(reason);
 		int ch = pulse_cmd == BP_CHARGE;
 		if (pulse_done) snprintf(reason + len, sizeof(reason) - len, "; the day planner's "
-				"%s at %.0f W of this quarter is done (%.0f Wh %s at %.0f W): idle for "
-				"the rest of the quarter", bp_command_name(pulse_cmd), dp_power, pulse.wh,
-				ch ? "charged" : "discharged", pulse_w);
+				"%s at %.0f W of this quarter is done (%.0f Wh %s at %.0f W): for the rest "
+				"of the quarter %s", bp_command_name(pulse_cmd), dp_power, pulse.wh,
+				ch ? "charged" : "discharged", pulse_w, ch ? "only a surplus is taken" :
+				"only a load is covered");
 		else snprintf(reason + len, sizeof(reason) - len, "; the day planner's %s at %.0f W "
 				"as %.0f W for part of the quarter (%.0f of %.0f Wh %s)",
 				bp_command_name(pulse_cmd), dp_power, pulse_w, pulse.wh, pulse_target,
@@ -8610,6 +8658,10 @@ static void plan_manage(data_t *d) {
 		int cmd = dayplan_command();
 		json_object_set_new(j, "dayplan", cmd >= 0 ? json_string(bp_command_name(cmd)) : json_null());
 		json_object_set_new(j, "dayplan_power", isnan(dp_power) ? json_null() : json_real(dp_power));
+		// follow: at least or at most the planner's power (bp_follow)
+		json_object_set_new(j, "follow", follow == BP_FOLLOW_NONE ? json_null() : json_pack("{s: s, s: f, s: b}",
+				"rule", follow == BP_FOLLOW_FLOOR ? "floor" : "cap", "power", follow_power,
+				"following", pulse.following));
 		// pulse: charging at the most efficient power for part of the quarter
 		json_object_set_new(j, "pulse", isnan(pulse_w) ? json_null() : json_pack("{s: s, s: f, s: f, s: f, s: b}",
 				"command", bp_command_name(pulse_cmd), "power", pulse_w, "wh", round(pulse.wh),

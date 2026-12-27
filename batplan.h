@@ -104,6 +104,25 @@ typedef struct bp_plan_s {
 void bp_plan(const bp_input_t *in, const bp_params_t *p, bp_plan_t *out,
 		char *reason, size_t size);
 
+/* a CHARGE or DISCHARGE (of the day planner) at power W that doesn't
+ * import and export in one quarter (the meter counts both apart, and
+ * they cost buy - sell): with est the loads and solar (grid + battery, W,
+ * + import, as for ZERO) and the plan's expectation for the quarter:
+ * - BP_FOLLOW_FLOOR: the plan expects no import while discharging (the
+ *   load below the power, the rest exported) or no export while charging:
+ *   at least power; a bigger load (surplus) is covered (taken) as well:
+ *   NOCHRG (NODISC) while it is above power
+ * - BP_FOLLOW_CAP: the plan expects import while discharging (the load
+ *   above the power) or export while charging: at most power; a smaller
+ *   load (surplus) is all it does: NOCHRG (NODISC) while it is below power
+ * The switch has a hysteresis of BP_FOLLOW_HYST W around power; *following
+ * keeps the state (0: at power, 1: following the load), start with 0.
+ * Returns the command to do, cmd for others and BP_FOLLOW_NONE. */
+typedef enum { BP_FOLLOW_NONE, BP_FOLLOW_FLOOR, BP_FOLLOW_CAP } bp_follow_t;
+#define BP_FOLLOW_HYST	100	/* W */
+int bp_follow(int cmd, bp_follow_t follow, double power, double est, int *following);
+const char *bp_follow_name(bp_follow_t follow);
+
 /* CHARGE and DISCHARGE power by the transformer temperature (the hottest
  * plausible one, NAN: unknown): max_power up to from degrees C, min_power
  * from to degrees C on, linear in between, rounded down to 100 W; never

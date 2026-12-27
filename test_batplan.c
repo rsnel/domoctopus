@@ -365,6 +365,58 @@ static void test_derate(void) {
 	CHECK(bp_derate(9000, 90, 78, 65, 4000) == 9000, "from >= to: no derating");
 }
 
+/* a CHARGE or DISCHARGE that doesn't import and export in one quarter */
+static void test_follow(void) {
+	int f = 0;
+
+	// DISCHARGE 1000 W expecting export: at least 1000 W, a bigger load
+	// covered (NOCHRG), with hysteresis
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_FLOOR, 1000, 400, &f) == BP_DISCHARGE && !f, "floor: a small load, at power");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_FLOOR, 1000, 1050, &f) == BP_DISCHARGE && !f, "floor: within the hysteresis");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_FLOOR, 1000, 2500, &f) == BP_NOCHRG && f, "floor: a bigger load, covered");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_FLOOR, 1000, 950, &f) == BP_NOCHRG && f, "floor: still following within it");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_FLOOR, 1000, 850, &f) == BP_DISCHARGE && !f, "floor: back at power");
+	// DISCHARGE 1000 W expecting import: at most 1000 W, a smaller load
+	// is all (NOCHRG: no export)
+	f = 0;
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_CAP, 1000, 3000, &f) == BP_DISCHARGE && !f, "cap: a big load, at power");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_CAP, 1000, 600, &f) == BP_NOCHRG && f, "cap: a smaller load, only that");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_CAP, 1000, -500, &f) == BP_NOCHRG && f, "cap: a surplus, nothing (NOCHRG idles)");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_CAP, 1000, 1150, &f) == BP_DISCHARGE && !f, "cap: back at power");
+	// CHARGE 2000 W: the surplus (-est) the other way round
+	f = 0;
+	CHECK(bp_follow(BP_CHARGE, BP_FOLLOW_FLOOR, 2000, 500, &f) == BP_CHARGE && !f, "charge floor: a load, at power");
+	CHECK(bp_follow(BP_CHARGE, BP_FOLLOW_FLOOR, 2000, -3000, &f) == BP_NODISC && f, "charge floor: a bigger surplus taken");
+	CHECK(bp_follow(BP_CHARGE, BP_FOLLOW_FLOOR, 2000, -1800, &f) == BP_CHARGE && !f, "charge floor: back at power");
+	f = 0;
+	CHECK(bp_follow(BP_CHARGE, BP_FOLLOW_CAP, 2000, -3000, &f) == BP_CHARGE && !f, "charge cap: a big surplus, at power");
+	CHECK(bp_follow(BP_CHARGE, BP_FOLLOW_CAP, 2000, -1000, &f) == BP_NODISC && f, "charge cap: a smaller surplus, only that");
+	CHECK(bp_follow(BP_CHARGE, BP_FOLLOW_CAP, 2000, 800, &f) == BP_NODISC && f, "charge cap: a load, nothing (NODISC idles)");
+	// nothing to follow
+	f = 1;
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_NONE, 1000, 3000, &f) == BP_DISCHARGE && !f, "none: as it was");
+	CHECK(bp_follow(BP_IDLE, BP_FOLLOW_FLOOR, 1000, 3000, &f) == BP_IDLE && !f, "IDLE: as it was");
+	CHECK(bp_follow(BP_DISCHARGE, BP_FOLLOW_FLOOR, 1000, NAN, &f) == BP_DISCHARGE && !f, "no estimate: as it was");
+	CHECK(!strcmp(bp_follow_name(BP_FOLLOW_FLOOR), "at least") && !strcmp(bp_follow_name(BP_FOLLOW_CAP), "at most"), "names");
+
+	// NOCHRG and NODISC do what is meant through bp_plan: the load covered,
+	// nothing the other way
+	bp_input_t in = { .command = BP_NOCHRG, .meter_valid = 1, .battery_valid = 1,
+		.grid = { 800, 800, 900 }, .battery = { 0, 0, 0 }, .voltage = { 230, 230, 230 },
+		.allowed = { 25, 25, 25 }, .soc = 60, .vbat = 52, .est_valid = 1, .est_soc = 60 };
+	bp_params_t p = { .max_power = 9000, .limit = 13800, .soc_min = 11, .vbat_min = 44.8, .bias = 20 };
+	bp_plan_t o;
+	char r[512];
+	bp_plan(&in, &p, &o, r, sizeof(r));
+	CHECK(o.mode == BP_MODE_ZERO && o.effective == BP_ZERO, "NOCHRG with a load: the cluster covers it (%s)", r);
+	in.grid[0] = in.grid[1] = in.grid[2] = -800;
+	bp_plan(&in, &p, &o, r, sizeof(r));
+	CHECK(o.mode == BP_MODE_IDLE, "NOCHRG with a surplus: idle (%s)", r);
+	in.command = BP_NODISC;
+	bp_plan(&in, &p, &o, r, sizeof(r));
+	CHECK(o.mode == BP_MODE_ZERO && o.effective == BP_ZERO, "NODISC with a surplus: taken (%s)", r);
+}
+
 int main(void) {
 	test_derate();
 	test_names();
@@ -373,6 +425,7 @@ int main(void) {
 	test_keep();
 	test_fuse();
 	test_sim();
+	test_follow();
 	printf("test_batplan: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }

@@ -71,35 +71,47 @@ double dp_pulse_ac(const dp_params_t *p, int cmd) {
 	return dp_min(sqrt(k[0]/k[2])/4, p->pmax);
 }
 
-double dp_dc_out_discharge(const dp_params_t *p, double a) {
+double dp_dc_out_discharge(const dp_params_t *p, double a, double net) {
 	double ap = dp_pulse_ac(p, BP_DISCHARGE);
 
 	if (a <= 0) return 0;
-	if (ap <= 0 || a >= ap) return dp_dc_out(p, a);
+	// a load keeps the inverter running (it is covered): no pulse
+	if (ap <= 0 || a >= ap || net > 0) return dp_dc_out(p, a);
 	return a/ap*dp_dc_out(p, ap);
 }
 
-double dp_dc_in_charge(const dp_params_t *p, double a) {
+double dp_dc_in_charge(const dp_params_t *p, double a, double net) {
 	double ap = dp_pulse_ac(p, BP_CHARGE);
 
 	if (a <= 0) return 0;
-	if (ap <= 0 || a >= ap) return dp_dc_in(p, a);
+	// a surplus keeps the inverter running (it is taken): no pulse
+	if (ap <= 0 || a >= ap || net < 0) return dp_dc_in(p, a);
 	// a/ap of the quarter at P*, the rest idle (its loss is p->loss,
 	// which every command has)
 	return a/ap*dp_dc_in(p, ap);
 }
 
+/* DC in or out of a kWh AC: as a CHARGE or DISCHARGE with the net load
+ * net (pulse), or following the net load */
+static double dp_in_as(const dp_params_t *p, double a, int pulse, double net) {
+	return pulse ? dp_dc_in_charge(p, a, net) : dp_dc_in(p, a);
+}
+
+static double dp_out_as(const dp_params_t *p, double a, int pulse, double net) {
+	return pulse ? dp_dc_out_discharge(p, a, net) : dp_dc_out(p, a);
+}
+
 /* the most AC (at most amax) that stores at most room DC; pulse: as a
- * CHARGE (dp_dc_in_charge), else following the net load (dp_dc_in) */
-static double dp_ac_for_room(const dp_params_t *p, double amax, double room, int pulse) {
+ * CHARGE with the net load net (dp_dc_in_charge), else following the net
+ * load (dp_dc_in) */
+static double dp_ac_for_room(const dp_params_t *p, double amax, double room, int pulse, double net) {
 	double a = amax;
-	double (*in)(const dp_params_t *, double) = pulse ? dp_dc_in_charge : dp_dc_in;
 
 	if (room <= 0) return 0;
-	if (in(p, amax) <= room) return amax;
+	if (dp_in_as(p, amax, pulse, net) <= room) return amax;
 	// the efficiency at the power, twice (it hardly changes)
 	for (int k = 0; k < 3; k++) {
-		double eff = a > 0 ? in(p, a)/a : 0;
+		double eff = a > 0 ? dp_in_as(p, a, pulse, net)/a : 0;
 		if (eff <= 0) return 0;
 		a = dp_min(amax, room/eff);
 	}
@@ -107,15 +119,15 @@ static double dp_ac_for_room(const dp_params_t *p, double amax, double room, int
 }
 
 /* the most AC out (at most amax) that takes at most e DC; pulse: as a
- * DISCHARGE (dp_dc_out_discharge), else following the net load */
-static double dp_ac_for_e(const dp_params_t *p, double amax, double e, int pulse) {
+ * DISCHARGE with the net load net (dp_dc_out_discharge), else following
+ * the net load */
+static double dp_ac_for_e(const dp_params_t *p, double amax, double e, int pulse, double net) {
 	double a = amax;
-	double (*out)(const dp_params_t *, double) = pulse ? dp_dc_out_discharge : dp_dc_out;
 
 	if (e <= 0) return 0;
-	if (out(p, amax) <= e) return amax;
+	if (dp_out_as(p, amax, pulse, net) <= e) return amax;
 	for (int k = 0; k < 3; k++) {
-		double r = a > 0 ? out(p, a)/a : 0;
+		double r = a > 0 ? dp_out_as(p, a, pulse, net)/a : 0;
 		if (r <= 0) return 0;
 		a = dp_min(amax, e/r);
 	}
@@ -127,17 +139,17 @@ double dp_step(const dp_params_t *p, int cmdl, double e, double net, double *gri
 
 	switch (DP_CMD(cmdl)) {
 	case BP_CHARGE:
-		a = dp_ac_for_room(p, pm, p->emax - e, 1);
+		a = dp_ac_for_room(p, pm, p->emax - e, 1, net);
 		*grid = net + a;
-		return e + dp_dc_in_charge(p, a) - p->loss;
+		return e + dp_dc_in_charge(p, a, net) - p->loss;
 	case BP_DISCHARGE:
-		a = dp_ac_for_e(p, pm, e, 1);
+		a = dp_ac_for_e(p, pm, e, 1, net);
 		*grid = net - a;
-		return e - dp_dc_out_discharge(p, a) - p->loss;
+		return e - dp_dc_out_discharge(p, a, net) - p->loss;
 	case BP_ZERO:
 	case BP_NOCHRG:
 		if (net > 0) {
-			a = dp_ac_for_e(p, dp_min(net, p->pmax), e, 0);
+			a = dp_ac_for_e(p, dp_min(net, p->pmax), e, 0, net);
 			e -= dp_dc_out(p, a);
 			g -= a;
 		}
@@ -145,7 +157,7 @@ double dp_step(const dp_params_t *p, int cmdl, double e, double net, double *gri
 		/* fall through, ZERO also charges */
 	case BP_NODISC:
 		if (net < 0) {
-			a = dp_ac_for_room(p, dp_min(-net, p->pmax), p->emax - e, 0);
+			a = dp_ac_for_room(p, dp_min(-net, p->pmax), p->emax - e, 0, net);
 			e += dp_dc_in(p, a);
 			g += a;
 		}

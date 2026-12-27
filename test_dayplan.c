@@ -468,12 +468,27 @@ static void test_pulse(void) {
 			"P* is the most efficient continuous power");
 	// below P*: the efficiency of P*, better than continuous
 	double a = 0.05*p.pmax;	/* 5 %: 0.69 kW */
-	CHECK(fabs(dp_dc_in_charge(&p, a) - a*eff) < 1e-12, "below P*: as P* for a/P* of the quarter");
-	CHECK(dp_dc_in_charge(&p, a) > dp_dc_in(&p, a), "below P*: more stored than continuously "
-			"(%.4f against %.4f kWh)", dp_dc_in_charge(&p, a), dp_dc_in(&p, a));
-	CHECK(dp_dc_in_charge(&p, 2*ap) == dp_dc_in(&p, 2*ap) && dp_dc_in_charge(&p, ap) == dp_dc_in(&p, ap),
+	CHECK(fabs(dp_dc_in_charge(&p, a, 0) - a*eff) < 1e-12, "below P*: as P* for a/P* of the quarter");
+	CHECK(dp_dc_in_charge(&p, a, 0) > dp_dc_in(&p, a), "below P*: more stored than continuously "
+			"(%.4f against %.4f kWh)", dp_dc_in_charge(&p, a, 0), dp_dc_in(&p, a));
+	CHECK(dp_dc_in_charge(&p, 2*ap, 0) == dp_dc_in(&p, 2*ap) && dp_dc_in_charge(&p, ap, 0) == dp_dc_in(&p, ap),
 			"at and above P*: continuous");
-	CHECK(dp_dc_in_charge(&p, 0) == 0, "nothing: nothing");
+	CHECK(dp_dc_in_charge(&p, 0, 0) == 0, "nothing: nothing");
+
+	// a surplus (CHARGE) or a load (DISCHARGE) keeps the inverter running:
+	// no pulse; the other way round it can (a load while charging goes
+	// through the grid, not the battery inverter)
+	CHECK(dp_dc_in_charge(&p, a, -0.05) == dp_dc_in(&p, a), "CHARGE with a surplus: not pulsed");
+	CHECK(dp_dc_in_charge(&p, a, 0.3) == dp_dc_in_charge(&p, a, 0), "CHARGE with a load: pulsed");
+	CHECK(dp_dc_out_discharge(&p, a, 0.05) == dp_dc_out(&p, a), "DISCHARGE with a load: not pulsed");
+	CHECK(dp_dc_out_discharge(&p, a, -0.3) == dp_dc_out_discharge(&p, a, 0), "DISCHARGE with a surplus: pulsed");
+	{
+		double g2, e3 = dp_step(&p, BP_DISCHARGE | 19 << DP_LEVEL_SHIFT, 10, 0.1, &g2);
+		CHECK(fabs(e3 - (10 - dp_dc_out(&p, a))) < 1e-12 && fabs(g2 - (0.1 - a)) < 1e-12,
+				"DISCHARGE at 5 %% with a load: steady");
+		e3 = dp_step(&p, BP_CHARGE | 19 << DP_LEVEL_SHIFT, 10, -0.1, &g2);
+		CHECK(fabs(e3 - (10 + dp_dc_in(&p, a))) < 1e-12, "CHARGE at 5 %% with a surplus: steady");
+	}
 
 	// the step: CHARGE at 5 % pulsed, ZERO (the net load) not
 	double g, e2 = dp_step(&p, BP_CHARGE | 19 << DP_LEVEL_SHIFT, 0, 0, &g);
@@ -491,10 +506,10 @@ static void test_pulse(void) {
 	double effo = dp_dc_out(&p, dp_)/dp_;
 	CHECK(effo < dp_dc_out(&p, 0.9*dp_)/(0.9*dp_) && effo < dp_dc_out(&p, 1.1*dp_)/(1.1*dp_),
 			"DISCHARGE: P* is the most efficient continuous power");
-	CHECK(fabs(dp_dc_out_discharge(&p, a) - a*effo) < 1e-12 && dp_dc_out_discharge(&p, a) < dp_dc_out(&p, a),
-			"DISCHARGE below P*: less DC taken (%.4f against %.4f kWh)", dp_dc_out_discharge(&p, a),
+	CHECK(fabs(dp_dc_out_discharge(&p, a, 0) - a*effo) < 1e-12 && dp_dc_out_discharge(&p, a, 0) < dp_dc_out(&p, a),
+			"DISCHARGE below P*: less DC taken (%.4f against %.4f kWh)", dp_dc_out_discharge(&p, a, 0),
 			dp_dc_out(&p, a));
-	CHECK(dp_dc_out_discharge(&p, 2*dp_) == dp_dc_out(&p, 2*dp_), "DISCHARGE above P*: continuous");
+	CHECK(dp_dc_out_discharge(&p, 2*dp_, 0) == dp_dc_out(&p, 2*dp_), "DISCHARGE above P*: continuous");
 	e2 = dp_step(&p, BP_DISCHARGE | 19 << DP_LEVEL_SHIFT, 10, 0, &g);
 	CHECK(fabs(g + a) < 1e-12 && fabs(e2 - (10 - a*effo)) < 1e-12, "DISCHARGE at 5 %%: pulsed");
 	e2 = dp_step(&p, BP_ZERO, 10, a, &g);

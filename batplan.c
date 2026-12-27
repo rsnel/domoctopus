@@ -210,3 +210,27 @@ double bp_derate(double max_power, double temp, double from, double to, double m
 	p = floor(p/100)*100;
 	return p < min_power ? min_power : p;
 }
+
+int bp_follow(int cmd, bp_follow_t follow, double power, double est, int *following) {
+	// what the battery would do following the load: the load (DISCHARGE)
+	// or the surplus (CHARGE), W
+	double w = cmd == BP_DISCHARGE ? est : cmd == BP_CHARGE ? -est : NAN;
+
+	if (follow == BP_FOLLOW_NONE || isnan(w) || isnan(est) || isnan(power)) {
+		*following = 0;
+		return cmd;
+	}
+	if (follow == BP_FOLLOW_FLOOR) {
+		if (w > power + BP_FOLLOW_HYST) *following = 1;
+		else if (w < power - BP_FOLLOW_HYST) *following = 0;
+	} else {
+		if (w < power - BP_FOLLOW_HYST) *following = 1;
+		else if (w > power + BP_FOLLOW_HYST) *following = 0;
+	}
+	if (!*following) return cmd;
+	return cmd == BP_DISCHARGE ? BP_NOCHRG : BP_NODISC;
+}
+
+const char *bp_follow_name(bp_follow_t follow) {
+	return follow == BP_FOLLOW_FLOOR ? "at least" : follow == BP_FOLLOW_CAP ? "at most" : "";
+}

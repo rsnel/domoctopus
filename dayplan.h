@@ -38,7 +38,17 @@
  *   direction (the fixed loss c0 weighs more at a low power), CHARGE or
  *   DISCHARGE at P* for part of the quarter and idle the rest (the battery
  *   plan does that): the loss is that part of the loss of a quarter at P*,
- *   so a slow CHARGE or DISCHARGE is as efficient as one at P*
+ *   so a slow CHARGE or DISCHARGE is as efficient as one at P*; only when
+ *   the inverter can be idle for the rest: a DISCHARGE without a load in
+ *   the forecast (net <= 0, else the battery covers the load all quarter),
+ *   a CHARGE without a surplus (net >= 0, else it takes the surplus); with
+ *   the inverter running anyway the loss is convex and a steady power is
+ *   best
+ * - the battery plan never imports and exports in one quarter more than
+ *   the plan expects (the meter counts both apart): a DISCHARGE that
+ *   expects export covers at least the load, one that expects import
+ *   exports nothing; CHARGE the same with the surplus. With the forecast
+ *   the battery does a in both cases, so the model needs nothing for it
  * - the cost of the grid: import x buy, export x sell
  *
  * Dynamic programming over a grid of levels values of E, backwards from
@@ -118,12 +128,14 @@ double dp_dc_out(const dp_params_t *p, double a);
  * model, c0 or c2 is 0, another command); a CHARGE or DISCHARGE below it
  * is done as P* for part of the quarter */
 double dp_pulse_ac(const dp_params_t *p, int cmd);
-/* DC kWh stored by a CHARGE of a kWh AC in one quarter: dp_dc_in, or with
- * pulse below P* that part of a quarter at P* */
-double dp_dc_in_charge(const dp_params_t *p, double a);
-/* DC kWh taken by a DISCHARGE of a kWh AC in one quarter: dp_dc_out, or
- * with pulse below P* that part of a quarter at P* */
-double dp_dc_out_discharge(const dp_params_t *p, double a);
+/* DC kWh stored by a CHARGE of a kWh AC in one quarter with the net load
+ * net (kWh, + import): dp_dc_in, or with pulse below P* and no surplus
+ * (net >= 0) that part of a quarter at P* */
+double dp_dc_in_charge(const dp_params_t *p, double a, double net);
+/* DC kWh taken by a DISCHARGE of a kWh AC in one quarter with the net load
+ * net: dp_dc_out, or with pulse below P* and no load (net <= 0) that part
+ * of a quarter at P* */
+double dp_dc_out_discharge(const dp_params_t *p, double a, double net);
 /* one quarter: E and the command (with its level), returns the new E
  * (not clipped) and the grid (AC kWh, + import) in *grid */
 double dp_step(const dp_params_t *p, int cmd, double e, double net, double *grid);
