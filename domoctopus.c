@@ -5208,6 +5208,7 @@ static struct {
 	long long start[DAYPLAN_MAX];
 	double buy[DAYPLAN_MAX], sell[DAYPLAN_MAX];	/* EUR/kWh */
 	char valid[DAYPLAN_MAX];
+	uint64_t prices_hash;		/* of the rows above (dayplan_prices_hash) */
 	time_t fetched;			/* monotonic, 0: never */
 	int failed;
 	/* the plan */
@@ -6587,10 +6588,32 @@ static int dayplan_ned(data_t *d, long long q, long long until, time_t now) {
 	return dayplan.ned_n != old_n || (dayplan.ned_n && dayplan.ned_start[dayplan.ned_n - 1] != old_last);
 }
 
-/* the prices from quarter q on; 1 if they changed (a new plan is due) */
+/* FNV-1a over the price rows of the planner (start, known, buy and sell in
+ * millicent): a price that changed with the same quarters (a correction
+ * of a tax, our own prices replacing the ones of Zonneplan) is a change */
+static uint64_t dayplan_prices_hash(void) {
+	uint64_t h = 1469598103934665603ULL;
+
+	for (int k = 0; k < dayplan.n; k++) {
+		long long v[4] = { dayplan.start[k], dayplan.valid[k],
+			dayplan.valid[k] ? llround(dayplan.buy[k]*1e5) : 0,
+			dayplan.valid[k] ? llround(dayplan.sell[k]*1e5) : 0 };
+		const unsigned char *b = (const unsigned char *)v;
+		for (size_t i = 0; i < sizeof(v); i++) {
+			h ^= b[i];
+			h *= 1099511628211ULL;
+		}
+	}
+	return h;
+}
+
+/* the prices from quarter q on; 1 if they changed (a new plan is due):
+ * other quarters, or the same ones with other prices */
 static int dayplan_prices(data_t *d, long long q, time_t now) {
 	long long from = q, old_last = dayplan.n ? dayplan.start[dayplan.n - 1] : 0;
 	int old_n = dayplan.n;
+	long long old_first = dayplan.n ? dayplan.start[0] : 0;
+	uint64_t old_hash = dayplan.prices_hash;
 	dayplan_row_t r;
 	MYSQL_BIND param[3] = {
 		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from },
@@ -6620,9 +6643,17 @@ static int dayplan_prices(data_t *d, long long q, time_t now) {
 	}
 	dayplan.failed = 0;
 	dayplan.fetched = now;
+	dayplan.prices_hash = dayplan_prices_hash();
 	// the gas: for the heat pump, and for the prices after the known ones
 	if (d->cfg.dayplan_heat_pump || (dayplan.mask & DPM_GAS)) dayplan_gas(d, q);
-	return dayplan.n != old_n || (dayplan.n && dayplan.start[dayplan.n - 1] != old_last);
+	if (dayplan.n != old_n || (dayplan.n && dayplan.start[dayplan.n - 1] != old_last)) return 1;
+	// the same quarters from the same one on: other prices are a change
+	// too (a new quarter shifts the rows, and makes a new plan anyway)
+	if (old_n && dayplan.n && old_first == q && dayplan.start[0] == q && dayplan.prices_hash != old_hash) {
+		VERBOSE("day planner: prices changed (the same quarters), a new plan");
+		return 1;
+	}
+	return 0;
 }
 
 static double dayplan_drain_w = -1;	/* W, from the soc thread, -1: none */

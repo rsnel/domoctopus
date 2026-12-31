@@ -19,6 +19,7 @@ static int zp_missing, zp_queries;	/* no views of Zonneplan; queries that used t
 static char dayplan_cmd[16];
 static double netload_hp = -2, netload_heat = -2, netload_dhw = -2;
 static long long gas_millicent = 120000;	/* 1.20 EUR/m3 */
+static long long sell_minus;	/* millicent less for sell (a tax correction) */
 static char dayplan_heat[16];
 static int ned_fit_queries, ned_hours = 48;
 static long long ned_until, ned_last_fetched = 1000;
@@ -118,7 +119,7 @@ static void answer(mysql_command_t *c) {
 			long long v = h < 5 ? 20000 : h >= 16 && h < 20 ? 45000 : 30000;
 			*(long long*)r[0].buffer = t;
 			*(long long*)r[1].buffer = v; *r[1].is_null = 0;
-			*(long long*)r[2].buffer = v; *r[2].is_null = 0;
+			*(long long*)r[2].buffer = v - sell_minus; *r[2].is_null = 0;
 			c->row(c->row_priv);
 		}
 	} else if (strstr(q, "FROM v_gas_price")) {
@@ -406,6 +407,24 @@ int main(int argc, char *argv[]) {
 				"energy.json: the rules of the battery plan (v_follow), today and 7 days");
 		free(txt);
 		json_decref(e);
+	}
+	{	// the same quarters with other prices (a correction of a tax): a
+		// new plan within DAYPLAN_PRICES_REFRESH, not at the next quarter
+		time_t t = time(NULL);
+		long long q = t - t%DAYPLAN_QUARTER;
+		dayplan.fetched = 0;
+		dayplan_prices(&data, q, monotonic_s());
+		dayplan.fetched = 0;
+		CHECK(dayplan_prices(&data, q, monotonic_s()) == 0, "the same prices again: no change");
+		sell_minus = 10650;
+		dayplan.fetched = 0;
+		CHECK(dayplan_prices(&data, q, monotonic_s()) == 1 && fabs(dayplan.sell[0] - (dayplan.buy[0] - 0.1065)) < 1e-9,
+				"other prices for the same quarters: a change (a new plan)");
+		dayplan.fetched = 0;
+		CHECK(dayplan_prices(&data, q, monotonic_s()) == 0, "and then not again");
+		sell_minus = 0;
+		dayplan.fetched = 0;
+		dayplan_prices(&data, q, monotonic_s());
 	}
 	{	// the tally of a quarter that is over goes into its row of dayplan
 		time_t t = time(NULL);
