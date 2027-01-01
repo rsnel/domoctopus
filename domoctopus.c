@@ -5220,6 +5220,16 @@ static struct {
 	double t_fc[DAYPLAN_MAX];	/* C, the outdoor temperature forecast, NAN */
 	double pv_fc[DAYPLAN_MAX];	/* kW of our panels, from NED's forecast, NAN */
 	double cop_q[DAYPLAN_MAX];	/* the COP per quarter at the forecast temperature */
+	// the heat pump in the net load (dayplan_plan_heat): what the aircos
+	// did then in the net load of the forecast (kWh, scaled to the
+	// forecast temperature), what they would draw if the plan chooses
+	// them (kWh, NAN: not known); the heat rate of the aircos learned from
+	// the history (kW heat per K, NAN), over k_hp_n quarters
+	double hp_net[DAYPLAN_MAX], hp_on[DAYPLAN_MAX], hp_in[DAYPLAN_MAX];	/* hp_in: in the plan's net */
+	double k_hp;
+	int k_hp_n;
+	int heat_rounds;		/* of the last plan; heat_cycle: it went round */
+	int heat_cycle;
 	double pv_sky[DAYPLAN_MAX];	/* kWh of our panels, the map and the radiation at
 					   home (solar_map, fetch.solar), NAN: not known */
 	int sky_quarters;		/* of the plan with pv_sky */
@@ -6753,25 +6763,26 @@ static double dayplan_power_of(const config_t *c, const dp_params_t *p, int cmdl
  * included: from the grid, not exported, or out of the battery) divided
  * by the COP against the gas price per kWh of heat; the heat pump when it
  * is cheaper (the rooms with an airco; the others always gas) */
-static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
+static void dayplan_heat_decide(data_t *d, double e, double emax, int known, const double *hp_in) {
 	config_t *c = &d->cfg;
 	dp_params_t p;
 
-	dayplan.t_out = dayplan_t_out(d);
-	dayplan.cop = dayplan_cop(d, dayplan.t_out);
-	// the COP per quarter at the forecast of the outdoor temperature (now:
-	// the measured one; no forecast: the measured one)
-	for (int k = 0; k < known; k++) {
-		double t = k == 0 && isfinite(dayplan.t_out) ? dayplan.t_out :
-			isfinite(dayplan.t_fc[k]) ? dayplan.t_fc[k] : dayplan.t_out;
-		dayplan.cop_q[k] = dayplan_cop(d, t);
-	}
 	dayplan_params(d, emax, &p);
 	for (int k = 0; k < known; k++) {
 		double g, gas = dayplan_gas_price(dayplan.plan_start + (long long)k*DAYPLAN_QUARTER);
 		double e2 = dp_step(&p, dp_command_qfull(&p, &dayplan.plan, dayplan.q, k, e), e, dayplan.q[k].net, &g);
+		double hp = dayplan.hp_on[k];
 
-		dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e,
+		// what the heat pump's own electricity costs: the plan with it
+		// against without it (the net load without the heat pump that is
+		// in it now), per kWh; a battery covers a little cheaply, not
+		// always its whole load; not known: a kWh at the margin
+		if (isfinite(hp) && hp > 0.01) {
+			double saved = dayplan.q[k].net;
+			dayplan.q[k].net = saved - hp_in[k];
+			dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e, hp)/hp;
+			dayplan.q[k].net = saved;
+		} else dayplan.eprice[k] = dp_marginal(&p, &dayplan.plan, dayplan.q, k, e,
 				DAYPLAN_HP_KWH)/DAYPLAN_HP_KWH;
 		dayplan.gas_heat[k] = gas/(DAYPLAN_KWH_PER_M3*c->boiler_efficiency);
 		dayplan.heat[k] = isnan(dayplan.cop_q[k]) || isnan(gas) || isnan(dayplan.eprice[k]) ? -1 :
@@ -6811,6 +6822,128 @@ static void dayplan_heat_decide(data_t *d, double e, double emax, int known) {
 		cur = -1;
 		k = m;
 	}
+}
+
+/* what the aircos would draw per quarter if the plan chooses them
+ * (dayplan.hp_on, kWh): the earlier day of the forecast where the aircos
+ * heated then (scaled to the forecast temperature), else the heat rate of
+ * the aircos learned from the history (kW heat per K of indoor minus
+ * outdoor temperature when they heated) at the forecast temperature, by
+ * the COP; with the COP per quarter (now: the measured temperature) */
+#define DAYPLAN_HP_LEARN_MIN	16	/* quarters of the aircos heating, to learn */
+static void dayplan_hp_model(data_t *d, int total, double t_in) {
+	double heat = 0, dh = 0;
+	int n = 0;
+
+	dayplan.t_out = dayplan_t_out(d);
+	dayplan.cop = dayplan_cop(d, dayplan.t_out);
+	for (int k = 0; k < total; k++) {
+		double t = k == 0 && isfinite(dayplan.t_out) ? dayplan.t_out :
+			isfinite(dayplan.t_fc[k]) ? dayplan.t_fc[k] : dayplan.t_out;
+		dayplan.cop_q[k] = dayplan_cop(d, t);
+	}
+	// the heat rate: the quarters in memory where the aircos heated (more
+	// than 2 K colder outside: not cooling)
+	for (int i = 0; i < DAYPLAN_HIST; i++) {
+		double hp = dayplan.hist_hp[i], to = dayplan.hist_t_out[i], cop;
+		if (!dayplan.hist_start[i] || !(hp > 0.02) || isnan(to) || t_in - to < 2) continue;
+		cop = dayplan_cop(d, to);
+		if (!isfinite(cop)) continue;
+		heat += hp*cop;
+		dh += (t_in - to)*DAYPLAN_QUARTER/3600.0;
+		n++;
+	}
+	dayplan.k_hp_n = n;
+	dayplan.k_hp = n >= DAYPLAN_HP_LEARN_MIN && dh > 0 ? heat/dh : NAN;
+	for (int k = 0; k < total; k++) {
+		double t = isfinite(dayplan.t_fc[k]) ? dayplan.t_fc[k] : dayplan.t_out;
+		if (dayplan.hp_net[k] > 0.02) dayplan.hp_on[k] = dayplan.hp_net[k];
+		else if (isfinite(dayplan.k_hp) && isfinite(t) && isfinite(dayplan.cop_q[k]) && dayplan.cop_q[k] > 0)
+			dayplan.hp_on[k] = dayplan.k_hp*fmax(0, t_in - t)*DAYPLAN_QUARTER/3600.0/dayplan.cop_q[k];
+		else dayplan.hp_on[k] = NAN;
+	}
+}
+
+/* the plan and heat pump or gas together: the heat pump's electricity is
+ * part of the net load the battery is planned for, and what it costs
+ * depends on that plan (solar, the battery): a loop. In rounds: round 0
+ * plans with the forecast as it is (the aircos as they were then) and
+ * decides; every next round plans with the heat pump where the round
+ * before chose it (hp_on) and nothing where it chose gas, and decides
+ * again. The same choice twice: done. Else (it goes round, or after
+ * DAYPLAN_HEAT_ROUNDS) the round whose plan and choice belong together
+ * (the plan of round r is made for the choice of round r - 1) that costs
+ * least: the plan's expected cost plus the gas. Returns -1 if planning
+ * failed; the plan in dayplan.plan, the choice in dayplan.heat */
+#define DAYPLAN_HEAT_ROUNDS	4
+static int dayplan_plan_heat(data_t *d, dp_params_t *p, double e, double emax, int total, double term) {
+	static signed char h[DAYPLAN_HEAT_ROUNDS][DAYPLAN_MAX];
+	static double ep[DAYPLAN_HEAT_ROUNDS][DAYPLAN_MAX], net[DAYPLAN_HEAT_ROUNDS][DAYPLAN_MAX];
+	static double hin[DAYPLAN_HEAT_ROUNDS][DAYPLAN_MAX], base[DAYPLAN_MAX], hp_in[DAYPLAN_MAX];
+	dp_plan_t plans[DAYPLAN_HEAT_ROUNDS];
+	double cost[DAYPLAN_HEAT_ROUNDS];
+	int rounds = 0, chosen = -1, modelled = 0;
+
+	memset(plans, 0, sizeof(plans));
+	for (int k = 0; k < total; k++) {
+		base[k] = dayplan.q[k].net - dayplan.hp_net[k];
+		hp_in[k] = dayplan.hp_net[k];
+		if (isfinite(dayplan.hp_on[k])) modelled = 1;
+	}
+	for (int r = 0; r < DAYPLAN_HEAT_ROUNDS; r++) {
+		if (r) for (int k = 0; k < total; k++) {
+			int hk = h[r - 1][k];
+			hp_in[k] = !isfinite(dayplan.hp_on[k]) || hk < 0 ? dayplan.hp_net[k] : hk ? dayplan.hp_on[k] : 0;
+			dayplan.q[k].net = base[k] + hp_in[k];
+		}
+		if (dp_plan(p, dayplan.q, total, term, &plans[r])) {
+			for (int i = 0; i <= r; i++) dp_free(&plans[i]);
+			memset(&dayplan.plan, 0, sizeof(dayplan.plan));
+			return -1;
+		}
+		rounds = r + 1;
+		dayplan.plan = plans[r];
+		for (int k = 0; k < total; k++) dayplan.heat[k] = -1;
+		dayplan_heat_decide(d, e, emax, total, hp_in);
+		for (int k = 0; k < total; k++) {
+			h[r][k] = dayplan.heat[k];
+			ep[r][k] = dayplan.eprice[k];
+			net[r][k] = dayplan.q[k].net;
+			hin[r][k] = hp_in[k];
+		}
+		cost[r] = INFINITY;
+		if (r) {	// this plan with the choice of the round before
+			cost[r] = dp_value(&plans[r], e);
+			for (int k = 0; k < total; k++)
+				if (h[r - 1][k] == 0 && isfinite(dayplan.hp_on[k]) && isfinite(dayplan.cop_q[k]) &&
+						isfinite(dayplan.gas_heat[k]))
+					cost[r] += dayplan.hp_on[k]*dayplan.cop_q[k]*dayplan.gas_heat[k];
+		}
+		if (!modelled) { chosen = 0; break; }
+		if (r && !memcmp(h[r], h[r - 1], total)) { chosen = r; break; }
+		int cycle = 0;
+		for (int j = 0; j + 1 < r; j++) if (!memcmp(h[r], h[j], total)) cycle = 1;
+		if (cycle) break;
+	}
+	dayplan.heat_cycle = chosen < 0;
+	if (chosen < 0) {	// the cheapest round whose plan and choice belong together
+		chosen = 1;
+		for (int r = 2; r < rounds; r++) if (cost[r] < cost[chosen]) chosen = r;
+	}
+	for (int r = 0; r < rounds; r++) if (r != chosen) dp_free(&plans[r]);
+	dayplan.plan = plans[chosen];
+	dayplan.heat_rounds = rounds;
+	// the choice that belongs to the plan (converged: both the same)
+	const signed char *hc = chosen && dayplan.heat_cycle ? h[chosen - 1] : h[chosen];
+	for (int k = 0; k < total; k++) {
+		dayplan.heat[k] = hc[k];
+		dayplan.eprice[k] = ep[chosen][k];
+		dayplan.q[k].net = net[chosen][k];
+		dayplan.hp_in[k] = hin[chosen][k];
+	}
+	if (rounds > 1) VERBOSE("day planner: heat pump and plan: %d rounds, %s", rounds,
+			dayplan.heat_cycle ? "it goes round: the cheapest plan with its choice" : "the same choice twice");
+	return 0;
 }
 
 static const char *dayplan_heat_name(int heat) {
@@ -7168,6 +7301,16 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 					json_real(round(100000*dayplan.eprice[k]/dayplan.cop_q[k])/100000) : json_null());
 		json_object_set_new(j, "hp_heat_from", json_integer(dayplan.plan_start + (long long)k0*DAYPLAN_QUARTER));
 		json_object_set_new(j, "hp_heat", hp);
+		// the heat pump's electricity in the plan's net load per quarter
+		// (kWh), and how the loop of plan and choice ended
+		json_t *hk = json_array();
+		for (int k = k0; k < dayplan.plan.n; k++)
+			json_array_append_new(hk, json_real(round(1000*dayplan.hp_in[k])/1000));
+		json_object_set_new(j, "hp_kwh", hk);
+		json_object_set_new(j, "heat_rounds", json_integer(dayplan.heat_rounds));
+		json_object_set_new(j, "heat_cycle", dayplan.heat_cycle ? json_true() : json_false());
+		json_object_set_new(j, "hp_rate", isfinite(dayplan.k_hp) ? json_real(round(1000*dayplan.k_hp)/1000) : json_null());
+		json_object_set_new(j, "hp_rate_quarters", json_integer(dayplan.k_hp_n));
 	}
 	json_object_set_new(j, "forecast_unknown_first", unknown ? json_integer(unknown_first) : json_null());
 	json_object_set_new(j, "predicted_until", dayplan.predicted ? json_integer(dayplan.plan_end) : json_null());
@@ -7937,11 +8080,15 @@ static void dayplan_manage(data_t *d) {
 				break;
 			}
 		// the heat pump of that day, for the outdoor temperature forecast
+		dayplan.hp_net[k] = 0;
 		if (dayplan.fc_age[k] && !dayplan_hist_heat(s - dayplan.fc_age[k]*86400LL, &hp, &t_hist) &&
-				hp > 0 && !isnan(dayplan.t_fc[k]))
-			dayplan.fc_hp[k] = hp*(dayplan_hp_scale(heatloss.nd ? heatloss.t_in : NAN, t_hist,
-						dayplan.t_fc[k], heatloss_pv_day(s - dayplan.fc_age[k]*86400LL),
-						dayplan_pv_day(q, total, s)) - 1);
+				hp > 0) {
+			if (!isnan(dayplan.t_fc[k]))
+				dayplan.fc_hp[k] = hp*(dayplan_hp_scale(heatloss.nd ? heatloss.t_in : NAN, t_hist,
+							dayplan.t_fc[k], heatloss_pv_day(s - dayplan.fc_age[k]*86400LL),
+							dayplan_pv_day(q, total, s)) - 1);
+			dayplan.hp_net[k] = hp + dayplan.fc_hp[k];
+		}
 		dayplan.q[k].net = dayplan.fc_age[k] ? kwh + dayplan.fc_hp[k] : 0;
 		// our panels from the radiation forecast at home instead of the
 		// sun of that earlier day (it is in its net load)
@@ -7960,17 +8107,25 @@ static void dayplan_manage(data_t *d) {
 	// at any moment, so the plan charges ahead of it at a good time
 	dayplan_deficit = dp_deficit_price(dayplan.q, total, d->cfg.dayplan_eta);
 	dayplan_params(d, emax, &p);
-	if (dp_plan(&p, dayplan.q, total, dp_term_price(dayplan.q, total, p.eta), &dayplan.plan)) {
+	// (the heat decision needs plan_start for the gas prices)
+	dayplan.plan_start = q;
+	dayplan.plan_until = q + (long long)known*DAYPLAN_QUARTER;
+	dayplan.plan_end = q + (long long)total*DAYPLAN_QUARTER;
+	for (int k = 0; k < total; k++) dayplan.heat[k] = -1;
+	if (c->dayplan_heat_pump) {
+		dayplan_hp_model(d, total, heatloss.nd ? heatloss.t_in : 20);
+		if (dayplan_plan_heat(d, &p, e, emax, total, dp_term_price(dayplan.q, total, p.eta))) {
+			WARNING("day planner: planning failed (out of memory?)");
+			dayplan.plan_start = 0;
+			dayplan.cmd_start = 0;
+			return;
+		}
+	} else if (dp_plan(&p, dayplan.q, total, dp_term_price(dayplan.q, total, p.eta), &dayplan.plan)) {
 		WARNING("day planner: planning failed (out of memory?)");
 		dayplan.plan_start = 0;
 		dayplan.cmd_start = 0;
 		return;
 	}
-	dayplan.plan_start = q;
-	dayplan.plan_until = q + (long long)known*DAYPLAN_QUARTER;
-	dayplan.plan_end = q + (long long)total*DAYPLAN_QUARTER;
-	for (int k = 0; k < total; k++) dayplan.heat[k] = -1;
-	if (c->dayplan_heat_pump) dayplan_heat_decide(d, e, emax, total);
 
 	if (newq) {
 		// the command of this quarter, kept until the next
@@ -13214,6 +13369,58 @@ static json_t *soc_history(data_t *d, long long from) {
 	return r.rows;
 }
 
+/* the price of a kWh of heat from the aircos in the past quarters since
+ * from, as it really was: the electricity of an extra kWh by what the
+ * quarter did (anything imported: the grid, buy; else exported: solar,
+ * sell; else the battery delivered: its cost price at the start of the
+ * quarter, dayplan_cost; else buy) by the COP at the measured outdoor
+ * temperature; [start, EUR/kWh heat or null, EUR/kWh electricity or
+ * null, "grid" | "solar" | "battery"] */
+#define HP_HIST_KWH	0.01	/* kWh in a quarter that counts as flowing */
+typedef struct hp_hist_row_s {
+	long long start;
+	double v[6];		/* grid_in, grid_out, bat_out, t_out, buy, sell (millicent) */
+	double cost;		/* EUR/kWh */
+	my_bool null[6], cost_null;
+	data_t *d;
+	json_t *rows;
+} hp_hist_row_t;
+
+static void hp_hist_row(void *priv) {
+	hp_hist_row_t *r = priv;
+	double in = r->null[0] ? 0 : r->v[0], out = r->null[1] ? 0 : r->v[1], bat = r->null[2] ? 0 : r->v[2];
+	double buy = r->null[4] ? NAN : r->v[4]/1e5, sell = r->null[5] ? NAN : r->v[5]/1e5, price;
+	double cop = r->null[3] ? NAN : dayplan_cop(r->d, r->v[3]);
+	const char *src;
+
+	if (in > HP_HIST_KWH || (out <= HP_HIST_KWH && bat <= HP_HIST_KWH)) { price = buy; src = "grid"; }
+	else if (out > HP_HIST_KWH) { price = sell; src = "solar"; }
+	else if (!r->cost_null && isfinite(r->cost)) { price = r->cost; src = "battery"; }
+	else { price = buy; src = "grid"; }
+	json_array_append_new(r->rows, json_pack("[I, o, o, s]", (json_int_t)r->start,
+				isfinite(price) && isfinite(cop) && cop > 0 ? json_real(round(1e5*price/cop)/1e5) : json_null(),
+				isfinite(price) ? json_real(round(1e5*price)/1e5) : json_null(), src));
+}
+
+static json_t *hp_heat_history(data_t *d, long long from) {
+	hp_hist_row_t r = { .d = d, .rows = json_array() };
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[8] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start } };
+
+	for (int k = 0; k < 6; k++) result[1 + k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE,
+		.buffer = &r.v[k], .is_null = &r.null[k] };
+	result[7] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.cost, .is_null = &r.cost_null };
+	if (do_mysql_query_rows(d, result, "SELECT n.netload_start, n.netload_grid_in, n.netload_grid_out, "
+				"n.netload_bat_out, n.netload_t_out, p.buy, p.sell, dp.dayplan_cost FROM netload n "
+				"LEFT JOIN v_electricity_price p ON p.epex_start = n.netload_start "
+				"LEFT JOIN dayplan dp ON dp.dayplan_start = n.netload_start "
+				"WHERE n.netload_start >= ? ORDER BY n.netload_start", param, hp_hist_row, &r)) {
+		json_decref(r.rows);
+		return json_null();
+	}
+	return r.rows;
+}
+
 /* what the planner decided in the past quarters (the table dayplan), from
  * from until the current quarter, for the strips of the charts:
  * [start, command, heat (null), kW AC of CHARGE/DISCHARGE (null)]; without
@@ -13519,6 +13726,8 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		json_object_set_new(p, "soc", soc_history(d,
 					json_integer_value(json_object_get(p, "day_start"))));
 		json_object_set_new(p, "cost", cost_history(d,
+					json_integer_value(json_object_get(p, "day_start"))));
+		json_object_set_new(p, "hp_heat_hist", hp_heat_history(d,
 					json_integer_value(json_object_get(p, "day_start"))));
 		json_object_set_new(p, "plan_hist", plan_history(d,
 					json_integer_value(json_object_get(p, "day_start"))));

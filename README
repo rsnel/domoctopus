@@ -822,14 +822,39 @@ Heat pump or gas (day_planner "heat_pump")
 Only the rooms with an airco can be heated either way (the basement is
 one of them, with the airco of the kelderhal); the heat demand of the
 other rooms is always answered by gas. For every quarter of the plan the
-planner decides: what an extra kWh of electricity costs at the margin in
-that quarter (dp_marginal: with the plan of the battery after it, so the
-grid price when it comes from the grid, the sell price when it would
-otherwise be exported, the value of the stored energy when it comes out
-of the battery) divided by the COP (cop.c at the outdoor temperature,
-all the indoor units that heat a room running at half load) against the
-gas price of the gas day (v_gas_price) / (9.7694 kWh/m3 x
-boiler_efficiency). Against flipping every choice lasts at least
+planner decides: what the heat pump's own electricity costs in that
+quarter (dp_marginal: the plan with its load against without it, with
+the plan of the battery after it, so the grid price when it comes from
+the grid, the sell price when it would otherwise be exported, the value
+of the stored energy when it comes out of the battery; per kWh) divided
+by the COP (cop.c at the outdoor temperature, all the indoor units that
+heat a room running at half load) against the gas price of the gas day
+(v_gas_price) / (9.7694 kWh/m3 x boiler_efficiency). Its whole load, not
+one kWh at the margin: a battery covers a little cheaply, not always
+some kW for hours.
+
+What the heat pump would draw in a quarter: the earlier day the net load
+forecast comes from, where the aircos heated then (scaled to the
+forecast temperature), else the heat rate of the aircos learned from the
+history (kW of heat per K of indoor minus outdoor temperature in the
+quarters they heated; hp_rate in the plan) at the forecast temperature,
+by the COP. That load is part of the net load the battery is planned
+for: where the plan chooses the heat pump its load is in, where it
+chooses gas it is out (the forecast has what the aircos did then). And
+what it costs depends on that plan: a loop, solved in rounds
+(dayplan_plan_heat): plan with the load of the choice before, decide
+again; the same choice twice ends it (usually after 2 rounds); if it
+goes round (or after 4 rounds), the round whose plan and choice belong
+together that costs least (the plan's expected cost plus the gas). The
+plan has hp_kwh (the heat pump in the net load per quarter),
+heat_rounds and heat_cycle; the heat chart says how many rounds.
+
+The heat chart on the status page shows the airco's price of a kWh of
+heat: in the past as it really was (the electricity of the quarter: the
+grid price if anything was imported, the sell price if solar was
+exported, else the cost price of the battery; by the COP at the outdoor
+temperature then, prices.json hp_heat_hist; the tooltip says where it
+came from), from now as planned (hp_heat). Against flipping every choice lasts at least
 heat_min_run (default 3600 s), and the planner looks ahead over the
 known prices (dp_heat_runs): the cheapest sequence of heat pump and gas
 in which every run lasts that long, so it doesn't switch for a short dip

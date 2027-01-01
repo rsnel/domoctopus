@@ -185,6 +185,20 @@ static void answer(mysql_command_t *c) {
 			*r[7].is_null = 1;	/* the heat of the inverters unknown */
 			c->row(c->row_priv);
 		}
+	} else if (strstr(q, "FROM netload n LEFT JOIN v_electricity_price")) {
+		/* the past for the heat chart: imported, exported, the battery
+		 * alone, nothing (buy 30000, sell 10000 millicent, cost 0.18) */
+		long long from = *(long long*)p[0].buffer;
+		double rows[4][3] = { { 0.5, 0, 0 }, { 0, 0.4, 0 }, { 0, 0, 0.6 }, { 0, 0, 0 } };
+		for (int k = 0; k < 4; k++) {
+			*(long long*)r[0].buffer = from + k*900;
+			for (int j = 0; j < 3; j++) { *(double*)r[1 + j].buffer = rows[k][j]; *r[1 + j].is_null = 0; }
+			*(double*)r[4].buffer = 7; *r[4].is_null = 0;
+			*(double*)r[5].buffer = 30000; *r[5].is_null = 0;
+			*(double*)r[6].buffer = 10000; *r[6].is_null = 0;
+			*(double*)r[7].buffer = 0.18; *r[7].is_null = 0;
+			c->row(c->row_priv);
+		}
 	} else if (strstr(q, "FROM v_follow")) {
 		/* the rules of the battery plan: one group, DISCHARGE at most */
 		strcpy((char *)r[0].buffer, "DISCHARGE"); *r[0].length = 9;
@@ -676,6 +690,84 @@ int main(int argc, char *argv[]) {
 	}
 	printf("  switches over the gas prices 0.30-2.00 EUR/m3: %d\n", switches[0]);
 	CHECK(switches[0] > 0, "every run of heat pump or gas at least an hour (and it does switch)");
+
+	{	// the heat pump in the plan: a history where the aircos heated
+		// (0.25 kWh a quarter at 5 C, gas at night), the heat rate learned
+		// from it; the plan's net load has the heat pump where it is
+		// chosen and not where gas is; plan and choice in rounds
+		time_t t = time(NULL);
+		long long q = t - t%DAYPLAN_QUARTER;
+		for (long long s = q - 2*86400; s < q; s += 900) {
+			int hr = (int)(s/3600%24);
+			dayplan_hist_put(s, 0.3 + (hr >= 6 ? 0.25 : 0), hr >= 6 ? 0.25 : 0, 5, NAN);
+		}
+		gas_millicent = 120000; dayplan.fetched = 0; dayplan.cmd_start = 0;
+		mangrid_manage(&data, MANGRID_EMETER);
+		double t_in = heatloss.nd ? heatloss.t_in : 20, cop5 = dayplan_cop(&data, 5);
+		double want = 0.25*cop5/((t_in - 5)*0.25);
+		printf("      heat rate %.3f kW/K (want %.3f) over %d quarters, %d rounds%s\n", dayplan.k_hp, want,
+				dayplan.k_hp_n, dayplan.heat_rounds, dayplan.heat_cycle ? " (it went round)" : "");
+		CHECK(fabs(dayplan.k_hp - want) < 1e-6 && dayplan.k_hp_n > 100, "the heat rate of the aircos learned from the history");
+		int from_hist = 0, from_model = 0, in_ok = 1, hpq = 0, gasq = 0;
+		for (int k = 0; k < dayplan.plan.n; k++) {
+			if (dayplan.hp_net[k] > 0.02) from_hist += fabs(dayplan.hp_on[k] - dayplan.hp_net[k]) < 1e-12;
+			else if (isfinite(dayplan.hp_on[k])) from_model++;
+			if (!isfinite(dayplan.hp_on[k]) || dayplan.heat[k] < 0) continue;
+			if (dayplan.heat[k] == 1) { hpq++; if (fabs(dayplan.hp_in[k] - dayplan.hp_on[k]) > 1e-9) in_ok = 0; }
+			else { gasq++; if (dayplan.hp_in[k] != 0) in_ok = 0; }
+		}
+		printf("      heat pump load: %d quarters from the history, %d from the heat rate; heat pump %d, gas %d\n",
+				from_hist, from_model, hpq, gasq);
+		CHECK(from_hist > 0 && from_model > 0, "what the heat pump would draw: from the history where it heated, else the heat rate");
+		CHECK(in_ok && hpq + gasq > 0, "the plan's net load: the heat pump where chosen, nothing where gas");
+		CHECK(dayplan.heat_rounds >= 2 && dayplan.heat_rounds <= DAYPLAN_HEAT_ROUNDS, "plan and choice in rounds");
+		CHECK(has("\"hp_kwh\":[") && has("\"heat_rounds\":") && has("\"hp_rate\":"), "in the plan: the heat pump load, the rounds");
+		// the choice that ended it belongs to the plan: deciding again with
+		// this plan gives the same (converged), or it was the cheapest
+		if (!dayplan.heat_cycle) {
+			signed char keep[DAYPLAN_MAX];
+			double e0 = dayplan.cmd_e;
+			memcpy(keep, dayplan.heat, dayplan.plan.n);
+			for (int k = 0; k < dayplan.plan.n; k++) dayplan.heat[k] = -1;
+			dayplan_heat_decide(&data, e0, dayplan.plan.emax, dayplan.plan.n, dayplan.hp_in);
+			CHECK(!memcmp(keep, dayplan.heat, dayplan.plan.n), "converged: this plan gives the same choice again");
+			memcpy(dayplan.heat, keep, dayplan.plan.n);
+		}
+		// the past for the chart: the electricity by what the quarter did
+		json_t *hh = hp_heat_history(&data, 1000);
+		double cop7 = dayplan_cop(&data, 7);
+		const char *src[4] = { "grid", "solar", "battery", "grid" };
+		double el[4] = { 0.30, 0.10, 0.18, 0.30 };
+		int ok = json_array_size(hh) == 4;
+		for (int k = 0; ok && k < 4; k++) {
+			json_t *r = json_array_get(hh, k);
+			ok = !strcmp(json_string_value(json_array_get(r, 3)), src[k]) &&
+				fabs(json_number_value(json_array_get(r, 2)) - el[k]) < 1e-9 &&
+				fabs(json_number_value(json_array_get(r, 1)) - round(1e5*el[k]/cop7)/1e5) < 1e-9;
+		}
+		CHECK(ok, "the past: imported the grid (buy), exported solar (sell), else the battery (cost price), by the COP then");
+		json_decref(hh);
+		// around the crossing: both choices; the load still as chosen, and the
+		// rounds end (converged or the cheapest)
+		int both = 0, maxr = 0, cycles = 0, all_ok = 1;
+		for (long long g = 20000; g <= 80000; g += 5000) {
+			gas_millicent = g; dayplan.fetched = 0; dayplan.cmd_start = 0;
+			mangrid_manage(&data, MANGRID_EMETER);
+			int h1 = 0, h0 = 0;
+			for (int k = 0; k < dayplan.plan.n; k++) {
+				if (!isfinite(dayplan.hp_on[k]) || dayplan.heat[k] < 0) continue;
+				if (dayplan.heat[k] == 1) { h1++; if (fabs(dayplan.hp_in[k] - dayplan.hp_on[k]) > 1e-9) all_ok = 0; }
+				else { h0++; if (dayplan.hp_in[k] != 0) all_ok = 0; }
+			}
+			both += h1 > 0 && h0 > 0;
+			if (dayplan.heat_rounds > maxr) maxr = dayplan.heat_rounds;
+			cycles += dayplan.heat_cycle;
+		}
+		printf("      gas 0.20-0.80 EUR/m3: %d prices with both, up to %d rounds, %d went round\n", both, maxr, cycles);
+		CHECK(all_ok && both > 0 && maxr <= DAYPLAN_HEAT_ROUNDS,
+				"around the crossing: both choices, the net load as chosen, the rounds end");
+		for (long long s = q - 2*86400; s < q; s += 900) dayplan_hist_put(s, 0.3, -1, NAN, NAN);
+	}
 
 	gas_millicent = 120000; dayplan.fetched = 0; dayplan.cmd_start = 0;
 	mangrid_manage(&data, MANGRID_EMETER);

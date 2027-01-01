@@ -536,6 +536,18 @@ static void test_pulse(void) {
 		dp_free(&pl);
 	}
 	printf("  a little room: %.4f EUR continuous, %.4f EUR pulsed\n", cost[0], cost[1]);
+	{	// the expected cost from a state of charge: value0 at 0, in between
+		// interpolated, NAN without a plan
+		dp_params_t pv = p;
+		dp_plan_t pl2;
+		CHECK(dp_plan(&pv, q, N, 0.30*0.95, &pl2) == 0, "plan for dp_value");
+		CHECK(dp_value(&pl2, 0) == pl2.value0 && dp_value(&pl2, pv.emax) == pl2.value[pl2.levels - 1] &&
+				dp_value(&pl2, pv.emax) < dp_value(&pl2, 0), "dp_value: from 0 and full (a full battery saves)");
+		double mid = dp_value(&pl2, pv.emax/2);
+		CHECK(mid <= dp_value(&pl2, 0) && mid >= dp_value(&pl2, pv.emax), "dp_value: in between");
+		dp_free(&pl2);
+		CHECK(isnan(dp_value(&pl2, 1)), "dp_value: no plan");
+	}
 	CHECK(cost[1] < cost[0], "pulsed: cheaper");
 
 	// discharging a little: 2 kWh, dear quarters spread over the day,

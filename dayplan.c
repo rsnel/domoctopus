@@ -350,6 +350,11 @@ static double dp_best(const dp_params_t *p, const dp_plan_t *pl, const dp_quarte
 	return best;
 }
 
+double dp_value(const dp_plan_t *pl, double e) {
+	if (!pl->value || pl->levels < 2) return NAN;
+	return dp_interp(pl->value, pl->levels, pl->emax, e);
+}
+
 double dp_marginal(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t,
 		double e, double extra) {
 	if (!pl->value || t < 0 || t >= pl->n) return NAN;

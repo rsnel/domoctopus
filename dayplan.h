@@ -177,6 +177,9 @@ int dp_command_qfull(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter
  * quarter without the margin, so this is the price the house pays at
  * the margin: buy when it comes from the grid, sell when it is not
  * exported, what it is worth in the battery when it comes from there */
+/* the expected cost (EUR, with the margin) of the plan from its start with
+ * e kWh in the battery; NAN without a plan */
+double dp_value(const dp_plan_t *pl, double e);
 double dp_marginal(const dp_params_t *p, const dp_plan_t *pl, const dp_quarter_t *q, int t,
 		double e, double extra);
 
