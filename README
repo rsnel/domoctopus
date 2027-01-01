@@ -202,6 +202,19 @@ kWh/m3), dashed; the electricity prices set the time axis, the gas line
 is cut off there or stops where its prices end. /prices.json is that
 data, cached for 5 minutes.
 
+The chart also has the cost price of the energy in the battery (ct per
+extractable kWh, the rule of batsoc, bs_cost: charging adds what it cost
+compared with not charging, grid at buy and solar surplus at sell;
+delivering takes the average cost with it; losses leave the value, so
+they raise the cost price a little). The past: the value at the start of
+each quarter (dayplan_cost, stored with the command; ALTER in
+dayplan.sql) and now, prices.json "cost". The future, dashed: the same
+rule over the plan of the day planner (what each quarter charges and
+delivers and the prices), from the cost price now, status.json
+day_planner "cost_plan"; unknown (no line) while batsoc has no cost
+price, broken where the battery is empty. Where it is below the buy
+price, using the battery beats buying.
+
 The gas price per gas day comes into the table egsi with egsi_fetch.php
 (cron, every 6 minutes from 18:00 until midnight) from two sources:
 EnergyZero (the 'base' series) and Frank Energie (GraphQL marketPrices,

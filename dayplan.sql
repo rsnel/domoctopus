@@ -66,12 +66,17 @@ CREATE TABLE IF NOT EXISTS dayplan (
 	-- no pulse)
 	dayplan_follow VARCHAR(8) NULL,
 	dayplan_follow_s DOUBLE NULL,
-	dayplan_pulse_wh DOUBLE NULL
+	dayplan_pulse_wh DOUBLE NULL,
+	-- the cost price of the energy in the battery at the start of the
+	-- quarter (EUR per extractable kWh, bs_cost: average cost), NULL:
+	-- unknown (empty)
+	dayplan_cost DOUBLE NULL
 );
 ALTER TABLE dayplan ADD COLUMN IF NOT EXISTS dayplan_power DOUBLE NULL,
 	ADD COLUMN IF NOT EXISTS dayplan_follow VARCHAR(8) NULL,
 	ADD COLUMN IF NOT EXISTS dayplan_follow_s DOUBLE NULL,
-	ADD COLUMN IF NOT EXISTS dayplan_pulse_wh DOUBLE NULL;
+	ADD COLUMN IF NOT EXISTS dayplan_pulse_wh DOUBLE NULL,
+	ADD COLUMN IF NOT EXISTS dayplan_cost DOUBLE NULL;
 
 -- the planner next to the commands, per quarter (with the net load)
 CREATE OR REPLACE VIEW v_dayplan AS

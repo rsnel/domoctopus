@@ -20,6 +20,8 @@ static char dayplan_cmd[16];
 static double netload_hp = -2, netload_heat = -2, netload_dhw = -2;
 static long long gas_millicent = 120000;	/* 1.20 EUR/m3 */
 static long long sell_minus;	/* millicent less for sell (a tax correction) */
+static int cost_updates;	/* UPDATE dayplan SET dayplan_cost */
+static double cost_stored = -1;	/* its value, NAN: NULL */
 static char dayplan_heat[16];
 static int ned_fit_queries, ned_hours = 48;
 static long long ned_until, ned_last_fetched = 1000;
@@ -191,6 +193,18 @@ static void answer(mysql_command_t *c) {
 		*(long long*)r[3].buffer = 0;
 		for (int k = 0; k < 5; k++) { *(double*)r[4 + k].buffer = k + 0.5; *r[4 + k].is_null = 0; }
 		c->row(c->row_priv);
+	} else if (!strncmp(q, "UPDATE dayplan SET dayplan_cost", 31)) {
+		cost_updates++;
+		cost_stored = p[0].is_null && *p[0].is_null ? NAN : *(double*)p[0].buffer;
+	} else if (!strncmp(q, "SELECT dayplan_start, 0, dayplan_cost", 37)) {
+		/* the history of the cost price: two quarters */
+		long long from = *(long long*)p[0].buffer;
+		for (int k = 0; k < 2; k++) {
+			*(long long*)r[0].buffer = from + k*900;
+			*(double*)r[1].buffer = 0;
+			*(double*)r[2].buffer = 0.2 + k*0.01; *r[2].is_null = 0;
+			c->row(c->row_priv);
+		}
 	} else if (!strncmp(q, "UPDATE dayplan SET dayplan_follow", 33)) {
 		follow_updates++;
 		follow_rule = strndup((char *)p[0].buffer, *p[0].length);
@@ -346,6 +360,14 @@ int main(int argc, char *argv[]) {
 				"soc_plan: from the estimate now, a point per quarter, within 0..100 %");
 		json_decref(j);
 	}
+	{	// no cost price yet with 40 kWh in the battery: the plan can't know it
+		json_t *j = json_loads(data.dayplan_json, 0, NULL), *cp = json_object_get(j, "cost_plan");
+		int nulls = json_is_array(cp) && json_array_size(cp) == json_array_size(json_object_get(j, "soc_plan"));
+		for (size_t i = 0; nulls && i < json_array_size(cp); i++) nulls = json_is_null(json_array_get(json_array_get(cp, i), 1));
+		CHECK(nulls, "cost_plan: a point per quarter, all unknown without a cost price now");
+		CHECK(cost_updates == 1 && isnan(cost_stored), "the cost price (unknown: NULL) stored with the command");
+		json_decref(j);
+	}
 	CHECK(has("\"expected_saving\":") && has("\"battery_kwh\":") && has("\"battery_price_source\":\"median buy price\""),
 			"the expected saving, the battery valued (no cost price yet: the median buy price)");
 	CHECK(has("\"command\":\"CHARGE\"") && has("\"command\":\"DISCHARGE\""),
@@ -407,6 +429,68 @@ int main(int argc, char *argv[]) {
 				"energy.json: the rules of the battery plan (v_follow), today and 7 days");
 		free(txt);
 		json_decref(e);
+	}
+	{	// with a cost price: the plan from it by average cost; a quarter that
+		// only delivers keeps it, charging moves it towards what it costs
+		pthread_mutex_lock(&data.solar_mutex);
+		data.soc_cost_price = 0.25;
+		pthread_mutex_unlock(&data.solar_mutex);
+		dayplan.cmd_start = 0;	/* a new plan */
+		mangrid_manage(&data, MANGRID_EMETER);
+		json_t *j = json_loads(data.dayplan_json, 0, NULL), *cp = json_object_get(j, "cost_plan");
+		int k0 = (dayplan.cmd_start - dayplan.plan_start)/DAYPLAN_QUARTER, kept = 1, bounded = 1, moved = 0, n = 0, checked = 0;
+		double maxbuy = 0;
+		for (int k = k0; k < dayplan.plan.n; k++) maxbuy = fmax(maxbuy, dayplan.q[k].buy);
+		double first = json_number_value(json_array_get(json_array_get(cp, 0), 1));
+		for (size_t i = 1; i < json_array_size(cp); i++) {
+			json_t *a = json_array_get(json_array_get(cp, i - 1), 1), *b = json_array_get(json_array_get(cp, i), 1);
+			if (!json_is_number(a) || !json_is_number(b)) continue;
+			double va = json_number_value(a), vb = json_number_value(b);
+			n++;
+			if (vb < 0 || vb > fmax(0.25, maxbuy/0.6)) bounded = 0;
+			if (fabs(vb - va) > 1e-4) moved++;
+		}
+		// a quarter that only delivers: the same, or a little higher (the
+		// standby loss takes energy but no value), never lower (checked
+		// through the planned energy going down)
+		{	// (the energy after a quarter from the planned state of charge:
+			// the battery of this test has a state of charge that doesn't
+			// match its energy, so from the plan's own kWh and scale)
+			json_t *sp = json_object_get(j, "soc_plan");
+			double kmax = json_number_value(json_object_get(j, "kwh_max"));
+			double per = kmax > 0 ? (100 - data.cfg.soc_reserve)/kmax : 1;
+			double sfirst = json_number_value(json_array_get(json_array_get(sp, 0), 1));
+			double efirst = fmax(0, dayplan.cmd_e);
+			for (size_t i = 1; i < json_array_size(cp) && i < json_array_size(sp); i++) {
+				double s0 = json_number_value(json_array_get(json_array_get(sp, i - 1), 1));
+				double s1 = json_number_value(json_array_get(json_array_get(sp, i), 1));
+				double e1 = efirst + (s1 - sfirst)/per;
+				json_t *a = json_array_get(json_array_get(cp, i - 1), 1), *b = json_array_get(json_array_get(cp, i), 1);
+				// (near empty the fixed standby loss is a big share of what
+				// is left, 0.025 kWh of 0.9 is 2.5 %: only where at least
+				// 10 kWh is left, a fraction of a percent)
+				if (json_is_number(a) && json_is_number(b) && s1 < s0 - 0.2 && e1 >= 10) {
+					double va = json_number_value(a), vb = json_number_value(b);
+					checked++;
+					if (vb < va - 1e-5 || vb > va*1.01) kept = 0;
+				}
+			}
+		}
+		printf("      cost plan: from %.4f, %d quarters, %d changed, %d delivering checked\n", first, n, moved, checked);
+		CHECK(fabs(first - 0.25) < 1e-9 && n > 100 && bounded, "cost_plan: from the cost price now, within bounds");
+		CHECK(kept && checked > 0, "cost_plan: a quarter that delivers keeps the cost price (average cost; the standby loss a little up)");
+		CHECK(moved > 0, "cost_plan: charging moves it");
+		CHECK(fabs(cost_stored - 0.25) < 1e-9, "the cost price stored with the command");
+		json_decref(j);
+		pthread_mutex_lock(&data.solar_mutex);
+		data.soc_cost_price = NAN;
+		pthread_mutex_unlock(&data.solar_mutex);
+	}
+	{	// the history of the cost price in prices.json: the stored quarters and now
+		json_t *h = cost_history(&data, 1000);
+		CHECK(json_array_size(h) == 3 && fabs(json_number_value(json_array_get(json_array_get(h, 1), 1)) - 0.21) < 1e-9 &&
+				json_is_null(json_array_get(json_array_get(h, 2), 1)), "the history of the cost price: stored, and now");
+		json_decref(h);
 	}
 	{	// the same quarters with other prices (a correction of a tax): a
 		// new plan within DAYPLAN_PRICES_REFRESH, not at the next quarter

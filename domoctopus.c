@@ -5294,7 +5294,7 @@ static struct {
 	/* of this quarter */
 	int cmd_heat;
 	double cmd_eprice, cmd_gas_heat;
-	int warned_store, warned_power, warned_net, warned_hist, warned_soc, warned_prices, warned_gas;
+	int warned_store, warned_power, warned_cost, warned_net, warned_hist, warned_soc, warned_prices, warned_gas;
 } dayplan;
 
 typedef struct dayplan_row_s {
@@ -6902,6 +6902,21 @@ static void dayplan_store(data_t *d, double soc) {
 					"(ALTER TABLE in dayplan.sql)");
 			dayplan.warned_power = 1;
 		} else dayplan.warned_power = 0;
+		// the cost price of the battery energy now (the chart's history)
+		double cost;
+		pthread_mutex_lock(&d->solar_mutex);
+		cost = d->soc_cost_price;
+		pthread_mutex_unlock(&d->solar_mutex);
+		my_bool cost_null = !isfinite(cost);
+		MYSQL_BIND pc[2] = {
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &cost, .is_null = &cost_null },
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+		};
+		if (do_mysql_query(d, NULL, "UPDATE dayplan SET dayplan_cost = ? WHERE dayplan_start = ?", pc) < 0) {
+			if (!dayplan.warned_cost) WARNING("day planner: unable to store the cost price in "
+					"dayplan (ALTER TABLE in dayplan.sql)");
+			dayplan.warned_cost = 1;
+		} else dayplan.warned_cost = 0;
 	}
 }
 
@@ -6933,6 +6948,13 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	// the planned state of charge (%): from the estimate now, the energy
 	// above the reserve as a straight line up to 100 %
 	json_t *soc_plan = json_array();
+	// the planned cost price of the battery energy (EUR per extractable
+	// kWh AC), by the rule of batsoc (bs_cost): charging adds what it
+	// costs more than not charging (dp_cost with and without), delivering
+	// takes the average cost with it, losses leave the value; from the
+	// cost price now; [time, EUR/kWh or null (empty)]
+	json_t *cost_plan = json_array();
+	bs_state_t cst = { .cost_init = 1 };
 	json_t *run = NULL;		/* the run of the plan being filled */
 	double rsum = 0, rmin = INFINITY, rmax = -INFINITY;
 	int rn = 0;
@@ -6952,6 +6974,13 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 	pthread_mutex_unlock(&d->solar_mutex);
 	dayplan_params(d, emax, &p);
 	json_array_append_new(soc_plan, json_pack("[I, f]", (json_int_t)time(NULL), DAYPLAN_PCT(e)));
+	cst.cost_kwh = fmax(0, e)*p.eta;
+	cst.cost_value = isfinite(cost_price) ? cost_price*cst.cost_kwh : 0;
+	// not known with energy in the battery (batsoc hasn't got it yet): the
+	// plan can't know it either; empty it starts from nothing
+	int cost_unknown = !isfinite(cost_price) && cst.cost_kwh > BS_COST_MIN_KWH;
+	json_array_append_new(cost_plan, json_pack("[I, o]", (json_int_t)time(NULL),
+				isfinite(cost_price) ? json_real(round(1e5*cost_price)/1e5) : json_null()));
 	for (int k = k0; k < dayplan.plan.n; k++) {
 		dp_quarter_t *q = &dayplan.q[k];
 		int cmd = k == k0 ? dayplan.cmd_full : dp_command_qfull(&p, &dayplan.plan, dayplan.q, k, fmax(0, e));
@@ -7011,6 +7040,15 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 		if (e - e2 - p.loss > 0) moved += (e - e2 - p.loss)*p.eta;
 		if (!dayplan.fc_age[k] && !unknown++)
 			unknown_first = dayplan.plan_start + (long long)k*DAYPLAN_QUARTER;
+		{	// the cost price after this quarter
+			double paid = g > q->net ? dp_cost(g, q->buy, q->sell) - dp_cost(q->net, q->buy, q->sell) : 0;
+			double out = fmax(0, (e - e2 - p.loss)*p.eta);
+			double cp = bs_cost(&cst, fmax(0, e2)*p.eta, paid, out, 0);
+			if (cost_unknown) cp = NAN;
+			json_array_append_new(cost_plan, json_pack("[I, o]",
+						dayplan.plan_start + (long long)(k + 1)*DAYPLAN_QUARTER,
+						isfinite(cp) ? json_real(round(1e5*cp)/1e5) : json_null()));
+		}
 		e = e2;
 		json_array_append_new(soc_plan, json_pack("[I, f]",
 					dayplan.plan_start + (long long)(k + 1)*DAYPLAN_QUARTER, DAYPLAN_PCT(e)));
@@ -7035,6 +7073,7 @@ static char *dayplan_json(data_t *d, double e, double emax, double soc, int know
 			"forecast_unknown", unknown,
 			"runs", runs);
 	json_object_set_new(j, "soc_plan", soc_plan);
+	json_object_set_new(j, "cost_plan", cost_plan);
 	{
 		int learned;
 		double w = dayplan_standby_w(c, &learned);
@@ -13110,14 +13149,43 @@ static time_t local_day_start(time_t t) {
  * of each quarter (the table dayplan), and now (the estimate) */
 typedef struct soc_hist_row_s {
 	long long start;
-	double soc;
-	json_t *rows;
+	double soc, cost;
+	my_bool cost_null;
+	json_t *rows, *cost_rows;
 } soc_hist_row_t;
 
 static void soc_hist_row(void *priv) {
 	soc_hist_row_t *r = priv;
 
 	json_array_append_new(r->rows, json_pack("[I, f]", (json_int_t)r->start, round(10*r->soc)/10));
+	if (r->cost_rows) json_array_append_new(r->cost_rows, json_pack("[I, o]", (json_int_t)r->start,
+				r->cost_null ? json_null() : json_real(round(1e5*r->cost)/1e5)));
+}
+
+/* the cost price of the battery energy since from: at the start of each
+ * quarter (dayplan_cost), and now; [time, EUR/kWh or null] */
+static json_t *cost_history(data_t *d, long long from) {
+	soc_hist_row_t r = { .rows = json_array(), .cost_rows = json_array() };
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+	MYSQL_BIND result[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.soc },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.cost, .is_null = &r.cost_null },
+	};
+	double now;
+
+	if (do_mysql_query_rows(d, result, "SELECT dayplan_start, 0, dayplan_cost FROM dayplan "
+				"WHERE dayplan_start >= ? ORDER BY dayplan_start", param, soc_hist_row, &r)) {
+		json_decref(r.cost_rows);
+		r.cost_rows = json_array();
+	}
+	json_decref(r.rows);
+	pthread_mutex_lock(&d->solar_mutex);
+	now = d->soc_cost_price;
+	pthread_mutex_unlock(&d->solar_mutex);
+	json_array_append_new(r.cost_rows, json_pack("[I, o]", (json_int_t)time(NULL),
+				isfinite(now) ? json_real(round(1e5*now)/1e5) : json_null()));
+	return r.cost_rows;
 }
 
 static json_t *soc_history(data_t *d, long long from) {
@@ -13449,6 +13517,8 @@ static void http_handler(const char *path, http_response_t *r, void *priv) {
 		json_object_set_new(p, "now", json_integer(time(NULL)));
 		json_object_set_new(p, "heat", heat_json(d));
 		json_object_set_new(p, "soc", soc_history(d,
+					json_integer_value(json_object_get(p, "day_start"))));
+		json_object_set_new(p, "cost", cost_history(d,
 					json_integer_value(json_object_get(p, "day_start"))));
 		json_object_set_new(p, "plan_hist", plan_history(d,
 					json_integer_value(json_object_get(p, "day_start"))));

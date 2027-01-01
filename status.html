@@ -104,9 +104,9 @@ a.ext { color: var(--accent); }
 @media (prefers-color-scheme: dark) { #trafo_c { --inv: #9775fa; --fan: #00a888; } }
 .chart .fanl { fill: var(--fan); stroke: none; opacity: .8; }
 #prices_c, #heat_c { --buy: #257de0; --sell: #f47230; --gas: #00b894; --soc: #d9a400;
-	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; }
+	--chg: #2f9e44; --dis: #c2255c; --zero: #7048e8; --cost: #8a5a2b; }
 @media (prefers-color-scheme: dark) { #prices_c, #heat_c { --buy: #338ced; --sell: #e76624; --gas: #00a888; --soc: #f2c230;
-	--chg: #40c057; --dis: #e64980; --zero: #9775fa; } }
+	--chg: #40c057; --dis: #e64980; --zero: #9775fa; --cost: #c9a27a; } }
 /* the outlook: wind and sun as lines over their sum, the load; below it
  * the price, known (solid) and estimated (dashed) */
 .ned { --wind: #257de0; --sun: #d9a400; --price: #c2255c; }
@@ -140,6 +140,8 @@ a.ext { color: var(--accent); }
 .chart .gas { stroke: var(--gas); stroke-dasharray: 7 3; }
 .chart .soc { fill: none; stroke: var(--soc); stroke-width: 2.5; stroke-linejoin: round; }
 .chart .soc.plan { stroke-dasharray: 2 4; stroke-linecap: round; }
+.chart .cost { fill: none; stroke: var(--cost); stroke-width: 2; stroke-linejoin: round; }
+.chart .cost.plan { stroke-dasharray: 6 3; }
 .chart .label { fill: var(--fg); font-size: 12px; font-weight: 600; }
 .chart .now line { stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .chart .now text { fill: var(--fg); font-size: 12px; font-weight: 600; }
@@ -1381,7 +1383,11 @@ function niceStep(range, n) {
  * the table: [{ start, end }]) */
 function stepChart(o) {
 	const at = (s, t) => { const g = s.segs.find(g => g.start <= t && t < g.end); return g ? g.v : null; };
-	const vals = o.series.flatMap(s => s.segs.filter(g => g.v !== null && g.end > o.t0 && g.start < o.t1).map(g => g.v/1000));
+	// the cost price of the battery energy (EUR/kWh, [time, value or null]),
+	// measured and planned, on the price axis in ct/kWh
+	const cost = o.cost && (o.cost.hist.some(p => p[1] !== null) || o.cost.plan.some(p => p[1] !== null)) ? o.cost : null;
+	const vals = o.series.flatMap(s => s.segs.filter(g => g.v !== null && g.end > o.t0 && g.start < o.t1).map(g => g.v/1000))
+		.concat(cost ? cost.hist.concat(cost.plan).filter(p => p[1] !== null && p[0] >= o.t0 && p[0] <= o.t1).map(p => 100*p[1]) : []);
 	let lo = Math.min(0, ...vals), hi = Math.max(1, ...vals);
 	const step = niceStep(hi - lo || 1, 5);
 	lo = Math.floor(lo/step)*step; hi = Math.ceil(hi/step)*step;
@@ -1404,6 +1410,15 @@ function stepChart(o) {
 		return null;
 	};
 	const pct = v => v === null ? "–" : v.toFixed(1) + " %";
+	// the cost price at t: the last known point (it only changes with what
+	// goes in or out), the planned one after now
+	const costAt = t => {
+		if (!cost) return null;
+		const pts = t <= now || !cost.plan.length ? cost.hist : cost.plan;
+		let v = null;
+		for (const p of pts) { if (p[0] > t) break; v = p[1]; }
+		return v === null ? null : 100*v;
+	};
 
 	let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="height:' + H + 'px" role="img" aria-label="' + esc(o.aria) + '">';
 	// past part of the day, recessive
@@ -1460,6 +1475,28 @@ function stepChart(o) {
 		svg += '<clipPath id="socclip"><rect x="' + ml + '" y="' + (mt - 2) + '" width="' + (W - ml - mr) +
 			'" height="' + (H - mt - mb + 4) + '"/></clipPath>' + line(soc.hist, "") + line(soc.plan, " plan");
 	}
+	// the cost price of the battery energy: steps (it changes only with what
+	// goes in or out), broken where the battery is empty (null)
+	if (cost) {
+		const steps = (pts, cls, tEnd) => {
+			let d = "", pen = false, last = null;
+			const q = pts.filter(p => p[0] < t1);
+			for (let i = 0; i < q.length; i++) {
+				const a = Math.max(q[i][0], t0), b = Math.min(i + 1 < q.length ? q[i+1][0] : tEnd, t1);
+				if (q[i][1] === null || b <= a) { pen = false; continue; }
+				const yy = y(100*q[i][1]).toFixed(1);
+				d += (pen ? "L" : "M") + x(a).toFixed(1) + " " + yy + "H" + x(b).toFixed(1);
+				pen = true;
+				last = { x: x(b) + 6, y: +yy };
+			}
+			return { d: d ? '<path class="cost' + cls + '" d="' + d + '"/>' : "", last: last };
+		};
+		const hs = steps(cost.hist, "", cost.plan.length ? cost.plan[0][0] : now);
+		const ps = steps(cost.plan, " plan", cost.plan.length ? cost.plan[cost.plan.length-1][0] : now);
+		svg += hs.d + ps.d;
+		const last = ps.last || hs.last;
+		if (last) labels.push({ text: "battery", x: last.x, y: last.y });
+	}
 	// direct labels at the end of each line, at least 14 px apart
 	labels.sort((a, b) => a.y - b.y);
 	for (let i = 1; i < labels.length; i++)
@@ -1493,6 +1530,8 @@ function stepChart(o) {
 			svg += '<circle class="dot" cx="' + nx + '" cy="' + y(at(s, now)/1000) + '" r="4.5" fill="var(--' + s.color + ')"/>';
 		if (socAt(now) !== null)
 			svg += '<circle class="dot" cx="' + nx + '" cy="' + ys(socAt(now)) + '" r="4.5" fill="var(--soc)"/>';
+		if (costAt(now) !== null)
+			svg += '<circle class="dot" cx="' + nx + '" cy="' + y(costAt(now)) + '" r="4.5" fill="var(--cost)"/>';
 	}
 	// hover layer
 	svg += '<line class="cross" y1="' + mt + '" y2="' + (H - mb) + '" style="display:none"/>' +
@@ -1501,16 +1540,19 @@ function stepChart(o) {
 	const sw = c => '<span class="sw" style="background:var(--' + c + ')"></span>';
 	const head = '<div class="legend">' + o.series.map(s => '<span>' + sw(s.color) + esc(s.name) + '</span>').join("") +
 		(soc ? '<span>' + sw("soc") + 'state of charge (ours; dotted: planned), right axis</span>' : '') +
+		(cost ? '<span>' + sw("cost") + 'cost price of the battery energy (dashed: planned)</span>' : '') +
 		(strip ? '<span>' + strip.legend + '</span>' : '') +
 		'<span class="muted">' + o.legend + '</span></div>';
 	const stripAt = t => strip ? strip.items.find(a => a.start <= t && t < a.end) : null;
 	const cur = o.rows.filter(r => r.start <= now).pop();
 	const table = '<details><summary>table (' + o.rows.length + ' rows)</summary><table><tr><th>from</th>' +
 		o.series.map(s => '<th class="num">' + esc(s.name) + ' ct/kWh</th>').join("") +
-		(soc ? '<th class="num">SoC</th>' : '') + '</tr>' +
+		(soc ? '<th class="num">SoC</th>' : '') + (cost ? '<th class="num">battery ct/kWh</th>' : '') + '</tr>' +
 		o.rows.map(r => '<tr' + (r === cur ? ' style="font-weight:600"' : '') + '><td>' + quarter(r.start, r.end) + '</td>' +
 			o.series.map(s => '<td class="num">' + ct(at(s, r.start)) + '</td>').join("") +
-			(soc ? '<td class="num">' + pct(socAt(r.start)) + '</td>' : '') + '</tr>').join("") + '</table></details>';
+			(soc ? '<td class="num">' + pct(socAt(r.start)) + '</td>' : '') +
+			(cost ? '<td class="num">' + (costAt(r.start) === null ? "–" : costAt(r.start).toFixed(2)) + '</td>' : '') +
+			'</tr>').join("") + '</table></details>';
 	const wasOpen = box.querySelector("details[open]") !== null;
 	box.morph = head + '<div class="chart">' + svg + '<div class="tip"></div></div>' + table;
 	if (wasOpen) box.querySelector("details").open = true;
@@ -1530,6 +1572,8 @@ function stepChart(o) {
 			' <span class="muted">ct/kWh</span>' +
 			(soc && socAt(t) !== null ? '<br>' + sw("soc") + (t <= now ? 'state of charge ' : 'planned state of charge ') +
 				pct(socAt(t)) : '') +
+			(cost && costAt(t) !== null ? '<br>' + sw("cost") + (t <= now ? 'cost price in the battery ' :
+				'planned cost price in the battery ') + costAt(t).toFixed(2) + ' <span class="muted">ct/kWh</span>' : '') +
 			(stripAt(t) ? '<br>' + esc(stripAt(t).title) : '');
 		tip.style.display = "block";
 		const px = (e.clientX - pt.left);
@@ -1641,6 +1685,7 @@ function renderPrices() {
 	const dpl = S && S.day_planner;
 	stepChart({ el: box, t0: t0, t1: t1, now: now, rows: quarters, strip: strips.battery,
 		soc: { hist: P.soc || [], plan: dpl && dpl.soc_plan ? dpl.soc_plan : [] },
+		cost: { hist: P.cost || [], plan: dpl && dpl.cost_plan ? dpl.cost_plan : [] },
 		aria: "electricity price per quarter, buy and sell, and gas price per kWh, the planned battery actions above it",
 		series: [ gas, sell, buy ],
 		legend: 'now: buy <b>' + ct(v(buy, now)) + '</b>, sell <b>' + ct(v(sell, now)) + '</b>, gas <b>' +
