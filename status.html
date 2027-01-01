@@ -186,7 +186,7 @@ a.ext { color: var(--accent); }
 	<span class="meta" id="meta">loading…</span>
 	<span id="grid"></span>
 	<nav>
-		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#follow">steering</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
+		<a href="#heating">heating</a><a href="#prices">prices</a><a href="#energy">energy</a><a href="#solaracct">solar</a><a href="#follow">steering</a><a href="#heatprice">heat</a><a href="#rooms">rooms</a><a href="#pumps">pumps</a>
 		<a href="#radiators">radiators</a><a href="#boards">relay boards</a><a href="#boiler">boiler</a>
 		<a href="#sensors">sensors</a><a href="#aircos">aircos</a><a href="#mangrid">power/fuses</a><a href="#cluster">battery</a><a href="#transformer">temperatures</a><a href="#solar">solar control</a><a href="#network">network</a><a href="status.json">json</a>
 	</nav>
@@ -201,6 +201,8 @@ a.ext { color: var(--accent); }
 	<div class="card" id="beamer_c" style="display:none"></div>
 	<h2 id="energy">Energy and money</h2>
 	<div class="card tablecard" id="energy_c"><p class="muted">loading…</p></div>
+	<h2 id="solaracct">Solar: where it went</h2>
+	<div class="card tablecard" id="solar_c"><p class="muted">loading…</p></div>
 	<h2 id="follow">Battery steering: CHARGE and DISCHARGE against the meter</h2>
 	<div class="card tablecard" id="follow_c"><p class="muted">loading…</p></div>
 	<h2 id="heatprice">Price of heat</h2>
@@ -1873,6 +1875,56 @@ function renderEnergy() {
 		b.onclick = () => { energyPeriod = b.dataset.p; renderEnergy(); };
 }
 
+/* the solar accounting (energy.json solar, SOLAR_ACCOUNTING.md): solar
+ * first to the house, then into the battery, the rest exported; from the
+ * battery the house gets its solar part first, the grid its grid part
+ * first, its loss comes from its solar part first */
+let solarPeriod = "day";
+
+function renderSolar() {
+	const box = document.getElementById("solar_c");
+	const S = E && !E.error ? E.solar : null;
+	if (!S) {
+		box.morph = '<p class="muted">' + (E && !E.error ? 'not there (the table solar_account and the view ' +
+			'v_solar_account of dayplan.sql)' : esc(E ? E.error : "loading…")) + '</p>';
+		return;
+	}
+	const rows = (S[solarPeriod] || []).slice().reverse();
+	const kwh = ["pv", "pv_bat", "pv_house", "bat_house_solar", "loss_solar", "pv_grid", "bat_grid_solar", "exported"];
+	const f = (v, d) => v === null || v === undefined || isNaN(v) ? "–" : v.toFixed(d);
+	const plus = r => Object.assign({}, r, { exported: (r.pv_grid || 0) + (r.bat_grid_solar || 0),
+		eur: (r.pv_grid_eur || 0) + (r.bat_grid_solar_eur || 0) });
+	const sum = k => rows.reduce((a, r) => r[k] === null || r[k] === undefined ? a : a + r[k], 0);
+	const dig = solarPeriod === "quarter" ? 2 : 1;
+	const cells = r => { r = plus(r); return kwh.map(k => '<td class="num">' + f(r[k], dig) + '</td>').join("") +
+		'<td class="num">' + (r.pv > 0.005 ? f(100*r.exported/r.pv, 0) + '%' : '–') + '</td>' +
+		'<td class="num">' + f(r.eur, 2) + '</td>'; };
+	const tot = Object.fromEntries(["pv", "pv_house", "pv_bat", "bat_house_solar", "loss_solar", "pv_grid", "bat_grid_solar",
+		"pv_grid_eur", "bat_grid_solar_eur"].map(k => [k, sum(k)]));
+	const pool = S.pool ? 'the battery holds now ' + f(S.pool.solar, 1) + ' kWh solar and ' + f(S.pool.grid, 1) +
+		' kWh from the grid (above the reserve); ' : '';
+	box.morph = '<div class="periods">' + ["quarter", "hour", "day", "month", "year"].map(p =>
+			'<button class="' + (p === solarPeriod ? "sel" : "") + '" data-p="' + p + '">' + p + '</button>').join("") + '</div>' +
+		(rows.length ? '<table><tr><th rowspan="2"></th><th class="num" rowspan="2">solar</th>' +
+		'<th class="num" rowspan="2">into battery</th>' +
+		'<th class="grp" colspan="3">used (kWh)</th><th class="grp" colspan="3">exported (kWh)</th>' +
+		'<th class="num" rowspan="2">of the solar exported</th><th class="num" rowspan="2">EUR (sell)</th></tr>' +
+		'<tr><th class="num">house</th><th class="num">battery → house</th>' +
+		'<th class="num">battery loss</th><th class="num">directly</th><th class="num">via battery</th><th class="num">total</th></tr>' +
+		rows.map(r => '<tr><td>' + esc(energyLabel[solarPeriod](r.start)) +
+			(energyQuarters[solarPeriod] && r.quarters < energyQuarters[solarPeriod] ?
+			' <span class="muted" title="not every quarter accounted">*</span>' : '') + '</td>' + cells(r) + '</tr>').join("") +
+		(rows.length > 1 ? '<tr class="total"><td>total</td>' + cells(tot) + '</tr>' : '') +
+		'</table>' : '<p class="muted">nothing accounted yet for this period (the replay of netload runs in the background)</p>') +
+		'<p class="muted" style="font-size:12px">per quarter: solar first to the house, then into the battery, the rest ' +
+		'exported directly; the battery keeps what it holds by origin (solar or grid): its loss comes from the solar part ' +
+		'first, the house gets the solar part first, what it exports comes from the grid part first; "into battery" ' +
+		'comes out later as "battery → house", "battery loss" or "via battery" (or is still in it). ' + pool +
+		'the EUR: the exported solar at the sell price; see SOLAR_ACCOUNTING.md</p>';
+	for (const b of box.querySelectorAll("button[data-p]"))
+		b.onclick = () => { solarPeriod = b.dataset.p; renderSolar(); };
+}
+
 /* the planner's CHARGE and DISCHARGE and the rules of the battery plan
  * (floor: at least the power, cap: at most), from v_follow: how much went
  * the wrong way (import while discharging, export while charging) and how
@@ -1914,6 +1966,7 @@ async function refreshEnergy() {
 		E = { error: "no connection with domoctopus: " + e.message };
 	}
 	renderEnergy();
+	renderSolar();
 	renderFollow();
 	if (P && !P.error) renderPrices();	/* the strip: the measured power of the past */
 }

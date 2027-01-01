@@ -15,6 +15,7 @@ fuse_sim
 test_solar
 test_batplan
 test_batsoc
+test_solaracct
 test_trafo
 test_dayplan
 __pycache__/

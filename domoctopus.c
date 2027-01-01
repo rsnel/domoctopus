@@ -53,6 +53,7 @@
 #include "solar.h"
 #include "batplan.h"
 #include "batsoc.h"
+#include "solaracct.h"
 #include "trafo.h"
 #include "schema.h"
 #include "netwatch.h"
@@ -785,6 +786,12 @@ typedef struct data_s {
 	time_t mg_when;			/* monotonic, 0: never */
 
 	p1_data_t p1;
+
+	/* the solar accounting (solar_account, SOLAR_ACCOUNTING.md): the
+	 * thread's progress for the status page, under solar_mutex */
+	long long sa_last;		/* the last quarter accounted, 0: none */
+	long long sa_done;		/* quarters accounted since the start */
+	int sa_warned;
 } data_t;
 
 typedef struct topic_s {
@@ -9557,6 +9564,145 @@ void *soc_thread(void *priv) {
 	return NULL;
 }
 
+/* the solar accounting: solar_account after netload, quarter by quarter
+ * from the last one accounted (the first time: all of netload, the
+ * replay), in its own thread so the battery control never waits for it
+ * (SOLAR_ACCOUNTING.md) */
+#define SA_CHUNK	2000	/* quarters per query (the LIMIT below) */
+#define SA_INTERVAL	300	/* s between the looks for new quarters */
+
+typedef struct sa_rows_s {
+	long long start;
+	double v[6];		/* pv, grid_in, grid_out, bat_in, bat_out, stored */
+	my_bool null[6];
+	long long *starts;
+	sa_quarter_t *q;
+	int n, max;
+} sa_rows_t;
+
+static void sa_row(void *priv) {
+	sa_rows_t *r = priv;
+
+	if (r->n >= r->max) return;
+	r->starts[r->n] = r->start;
+	r->q[r->n] = (sa_quarter_t){
+		.pv = r->null[0] ? 0 : r->v[0], .grid_in = r->null[1] ? 0 : r->v[1],
+		.grid_out = r->null[2] ? 0 : r->v[2], .bat_in = r->null[3] ? 0 : r->v[3],
+		.bat_out = r->null[4] ? 0 : r->v[4], .stored = r->null[5] ? NAN : r->v[5] };
+	r->n++;
+}
+
+static void sa_warn(data_t *d, const char *what) {
+	pthread_mutex_lock(&d->solar_mutex);
+	int warned = d->sa_warned;
+	d->sa_warned = 1;
+	pthread_mutex_unlock(&d->solar_mutex);
+	if (!warned) WARNING("solar accounting: unable to %s (solar_account, see dayplan.sql)", what);
+}
+
+/* one chunk: the number of quarters accounted, -1 on trouble */
+static int sa_catch_up(data_t *d) {
+	long long last = 0;
+	double pool[2] = { 0, 0 };
+	my_bool pool_null[2] = { 1, 1 }, last_null = 1;
+	MYSQL_BIND res_last[3] = {
+		{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &last, .is_null = &last_null },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pool[0], .is_null = &pool_null[0] },
+		{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pool[1], .is_null = &pool_null[1] },
+	};
+	sa_rows_t r = { .max = SA_CHUNK };
+	sa_pool_t p = { 0 };
+	int n;
+
+	if (do_mysql_query(d, res_last, "SELECT sa_start, sa_pool_solar, sa_pool_grid "
+				"FROM solar_account ORDER BY sa_start DESC LIMIT 1", NULL) < 0) {
+		sa_warn(d, "read");
+		return -1;
+	}
+	if (last_null) last = 0;
+	else if (!pool_null[0] && !pool_null[1]) p = (sa_pool_t){ .solar = pool[0], .grid = pool[1], .known = 1 };
+
+	r.starts = malloc(SA_CHUNK*sizeof(*r.starts));
+	r.q = malloc(SA_CHUNK*sizeof(*r.q));
+	if (!r.starts || !r.q) {
+		free(r.starts);
+		free(r.q);
+		return -1;
+	}
+	MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &last } };
+	MYSQL_BIND result[7] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start } };
+	for (int k = 0; k < 6; k++) result[1 + k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE,
+		.buffer = &r.v[k], .is_null = &r.null[k] };
+	if (do_mysql_query_rows(d, result, "SELECT netload_start, netload_pv, netload_grid_in, "
+				"netload_grid_out, netload_bat_in, netload_bat_out, netload_stored "
+				"FROM netload WHERE netload_start > ? AND netload_grid_in IS NOT NULL "
+				"ORDER BY netload_start LIMIT 2000", param, sa_row, &r)) {
+		free(r.starts);
+		free(r.q);
+		sa_warn(d, "read netload");
+		return -1;
+	}
+	for (n = 0; n < r.n && keep_running; n++) {
+		sa_flows_t f;
+		long long start = r.starts[n];
+		double ps, pg;
+		my_bool pn;
+
+		sa_step(&p, &r.q[n], &f);
+		ps = p.solar;
+		pg = p.grid;
+		pn = !p.known;
+		MYSQL_BIND ins[15] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &start },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.usage },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.pv_house },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.pv_bat },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.pv_grid },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.grid_house },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.grid_bat },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.bat_house_solar },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.bat_house_grid },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.bat_grid_solar },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.bat_grid_grid },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.loss_solar },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &f.loss_grid },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &ps, .is_null = &pn },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pg, .is_null = &pn },
+		};
+		if (do_mysql_query(d, NULL, "INSERT INTO solar_account ( sa_start, sa_usage, "
+					"sa_pv_house, sa_pv_bat, sa_pv_grid, sa_grid_house, sa_grid_bat, "
+					"sa_bat_house_solar, sa_bat_house_grid, sa_bat_grid_solar, "
+					"sa_bat_grid_grid, sa_loss_solar, sa_loss_grid, sa_pool_solar, "
+					"sa_pool_grid ) VALUES ( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )",
+					ins) < 0) {
+			sa_warn(d, "store");
+			break;
+		}
+		pthread_mutex_lock(&d->solar_mutex);
+		d->sa_last = start;
+		d->sa_done++;
+		d->sa_warned = 0;
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
+	if (n) SUBVERBOSE(LOG_BATTERY, "solar accounting: %d quarters, up to %lld", n, r.starts[n - 1]);
+	free(r.starts);
+	free(r.q);
+	return n < r.n ? -1 : n;
+}
+
+void *sa_thread(void *priv) {
+	data_t *d = priv;
+
+	verbose_set_thread_name("solaracct");
+	if (interruptible_sleep(30000)) return NULL;	/* the database first */
+	while (keep_running) {
+		int n = sa_catch_up(d);
+		// a full chunk: there is more (the replay), the next right away
+		if (interruptible_sleep(n == SA_CHUNK ? 100 : 1000*SA_INTERVAL)) break;
+	}
+	return NULL;
+}
+
 void *mangrid_thread(void *priv) {
 	data_t *d = priv;
 
@@ -13594,19 +13740,28 @@ static json_t *heat_json(data_t *d) {
 static const char *energy_cols[ENERGY_COLS] = { "pv", "bat_in", "loss", "bat_out", "grid_in",
 	"grid_out", "usage", "solar_eur", "grid_eur", "battery_eur", "savings_eur", "benefit_eur", "priced" };
 
+/* the solar accounting per period (v_solar_account, SOLAR_ACCOUNTING.md) */
+#define SOLAR_COLS	11
+static const char *solar_cols[SOLAR_COLS] = { "pv", "pv_house", "pv_bat", "pv_grid", "bat_house_solar",
+	"bat_grid_solar", "loss_solar", "grid_bat", "bat_grid_grid", "pv_grid_eur", "bat_grid_solar_eur" };
+
 typedef struct energy_row_s {
 	long long start, quarters;
-	double v[ENERGY_COLS];
-	my_bool null[ENERGY_COLS];
+	double v[ENERGY_COLS > SOLAR_COLS ? ENERGY_COLS : SOLAR_COLS];
+	my_bool null[ENERGY_COLS > SOLAR_COLS ? ENERGY_COLS : SOLAR_COLS];
+	const char **cols;	/* NULL: energy_cols */
+	int ncols;
 	json_t *rows;
 } energy_row_t;
 
 static void energy_row(void *priv) {
 	energy_row_t *r = priv;
 	json_t *o = json_pack("{s: I, s: I}", "start", (json_int_t)r->start, "quarters", (json_int_t)r->quarters);
+	const char **cols = r->cols ? r->cols : energy_cols;
+	int ncols = r->cols ? r->ncols : ENERGY_COLS;
 
-	for (int k = 0; k < ENERGY_COLS; k++)
-		json_object_set_new(o, energy_cols[k], r->null[k] ? json_null() :
+	for (int k = 0; k < ncols; k++)
+		json_object_set_new(o, cols[k], r->null[k] ? json_null() :
 				json_real(round(1000*r->v[k])/1000));
 	json_array_append_new(r->rows, o);
 }
@@ -13699,6 +13854,53 @@ static json_t *energy_json(data_t *d) {
 		}
 		json_object_set_new(j, per[i].name, r.rows);
 	}
+	// where the solar went, per period (null: not there, or not yet
+	// accounted)
+	json_t *sj = json_object();
+	for (size_t i = 0; i < sizeof(per)/sizeof(per[0]); i++) {
+		char q[1200];
+		long long from = per[i].back ? today - per[i].back : today;
+		energy_row_t r = { .rows = json_array(), .cols = solar_cols, .ncols = SOLAR_COLS };
+		MYSQL_BIND param[1] = { { .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &from } };
+		MYSQL_BIND result[2 + SOLAR_COLS];
+		memset(result, 0, sizeof(result));
+		result[0] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.start };
+		result[1] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &r.quarters };
+		for (int k = 0; k < SOLAR_COLS; k++)
+			result[2 + k] = (MYSQL_BIND){ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &r.v[k],
+				.is_null = &r.null[k] };
+		snprintf(q, sizeof(q), "SELECT MIN(start), COUNT(*), SUM(pv), SUM(pv_house), SUM(pv_bat), "
+				"SUM(pv_grid), SUM(bat_house_solar), SUM(bat_grid_solar), SUM(loss_solar), "
+				"SUM(grid_bat), SUM(bat_grid_grid), SUM(pv_grid_eur), SUM(bat_grid_solar_eur) "
+				"FROM v_solar_account WHERE start >= ? GROUP BY %s ORDER BY 1", per[i].group);
+		if (do_mysql_query_rows(d, result, q, param, energy_row, &r)) {
+			json_decref(r.rows);
+			json_decref(sj);
+			sj = NULL;
+			break;
+		}
+		json_object_set_new(sj, per[i].name, r.rows);
+	}
+	if (sj) {
+		// what the battery holds now, by origin (the last quarter)
+		long long last = 0;
+		double pool[2];
+		my_bool pn[2] = { 1, 1 }, ln = 1;
+		MYSQL_BIND res[3] = {
+			{ .buffer_type = MYSQL_TYPE_LONGLONG, .buffer = &last, .is_null = &ln },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pool[0], .is_null = &pn[0] },
+			{ .buffer_type = MYSQL_TYPE_DOUBLE, .buffer = &pool[1], .is_null = &pn[1] },
+		};
+		if (do_mysql_query(d, res, "SELECT sa_start, sa_pool_solar, sa_pool_grid "
+					"FROM solar_account ORDER BY sa_start DESC LIMIT 1", NULL) < 0) ln = 1;
+		json_object_set_new(sj, "pool", ln || pn[0] || pn[1] ? json_null() :
+				json_pack("{s: I, s: f, s: f}", "start", (json_int_t)last,
+					"solar", round(1000*pool[0])/1000, "grid", round(1000*pool[1])/1000));
+		pthread_mutex_lock(&d->solar_mutex);
+		json_object_set_new(sj, "accounted", json_integer(d->sa_done));
+		pthread_mutex_unlock(&d->solar_mutex);
+	}
+	json_object_set_new(j, "solar", sj ? sj : json_null());
 	// the rules of the battery plan with the planner's CHARGE and
 	// DISCHARGE (v_follow; null: not there, see dayplan.sql)
 	json_object_set_new(j, "follow", json_pack("{s: o, s: o}", "today", follow_json(d, today),
@@ -15611,6 +15813,10 @@ int main(int argc, char *argv[]) {
 
 	if (data.cfg.soc_mode != SOC_MODE_OFF)
 		pthread_create(&soc, NULL, &soc_thread, &data);
+	// the solar accounting follows netload, which the day planner fills
+	pthread_t solaracct;
+	int sa_on = data.cfg.dayplan_mode != PLAN_MODE_OFF;
+	if (sa_on) pthread_create(&solaracct, NULL, &sa_thread, &data);
 
 	for (int i = 0; i < data.no_inverters; i++) {
 		pthread_create(&inverter_threads[i], NULL, inverter_thread, &data.inverters[i]);
@@ -15666,6 +15872,10 @@ int main(int argc, char *argv[]) {
 	if (data.cfg.soc_mode != SOC_MODE_OFF) {
 		VERBOSE("waiting on batsoc thread");
 		pthread_join(soc, NULL);
+	}
+	if (sa_on) {
+		VERBOSE("waiting on solaracct thread");
+		pthread_join(solaracct, NULL);
 	}
 	pthread_join(mysql, NULL);
 	VERBOSE("mysql thread exited");

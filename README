@@ -773,6 +773,15 @@ price of each quarter:
 
 A row with * has quarters that were not measured or not priced.
 
+Where the solar went (SOLAR_ACCOUNTING.md): per quarter solar first to
+the house, then into the battery, the rest exported directly; the
+battery keeps what it holds by origin (solar or grid), its loss comes
+from its solar part first, the house gets its solar part first, what it
+exports comes from its grid part first. A thread fills solar_account
+after netload (the first time: the replay of all of netload), the card
+"Solar: where it went" shows the solar exported directly and via the
+battery per quarter, hour, day, month and year.
+
 Zonneplan prices
 ----------------
 

@@ -5,7 +5,7 @@ LDLIBS=-lmosquitto -ljansson -lm -lpthread -lev -lmodbus -lmariadb -lcurl
 
 all: domoctopus strenum_helper
 
-DOMOCTOPUS_DEPS = domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h cantext.c cantext.h candecode.c candecode.h beamer.c beamer.h
+DOMOCTOPUS_DEPS = domoctopus.c verbose.c verbose.h shashtbl.c shashtbl.h llist.c llist.h utils.h mq.c mq.h strenum.c strenum.h sma.c sma.h codec.c codec.h mbcmd.c modbus_regs.c modbus_regs.h config.c config.h http.c http.h cop.c cop.h cluster.c cluster.h fuse.c fuse.h solar.c solar.h batplan.c batplan.h batsoc.c batsoc.h solaracct.c solaracct.h trafo.c trafo.h dayplan.c dayplan.h aircomode.c aircomode.h heatloss.c heatloss.h sky.c sky.h status_html.c schema.c schema.h schema_sql.c netwatch.c netwatch.h pricefetch.c pricefetch.h openmeteo.c openmeteo.h plants.c plants.h ned.c ned.h zp.c zp.h gas.c gas.h cantext.c cantext.h candecode.c candecode.h beamer.c beamer.h
 
 domoctopus: $(DOMOCTOPUS_DEPS)
 
@@ -97,6 +97,10 @@ test_trafo: test_trafo.c trafo.c trafo.h
 fuse_sim: fuse_sim.c fuse.c fuse.h
 	$(CC) $(CFLAGS) -o $@ fuse_sim.c fuse.c -lm
 
+# where the solar energy went (SOLAR_ACCOUNTING.md)
+test_solaracct: test_solaracct.c solaracct.c solaracct.h
+	$(CC) $(CFLAGS) -o $@ test_solaracct.c solaracct.c -lm
+
 # the COP estimate against the values of the Python model it was ported from
 test_cop: test_cop.c cop.c cop.h test_cop.ref
 	$(CC) $(CFLAGS) -o $@ test_cop.c cop.c -lm
@@ -105,7 +109,7 @@ test_cop: test_cop.c cop.c cop.h test_cop.ref
 test_config: test_config.c config.c config.h verbose.c verbose.h batplan.c batplan.h sky.c sky.h trafo.h domoctopus.jsonc
 	$(CC) $(CFLAGS) -o $@ test_config.c config.c verbose.c batplan.c sky.c -ljansson -lpthread -lm
 
-check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext test_beamer
+check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_solaracct test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext test_beamer
 	./test_cop
 	./test_codec
 	./test_mbcmd
@@ -115,6 +119,7 @@ check: test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_so
 	./test_solar
 	./test_batplan
 	./test_batsoc
+	./test_solaracct
 	./test_trafo
 	./test_dayplan
 	./test_aircomode
@@ -150,7 +155,7 @@ regs:
 	mv modbus_regs.c.new modbus_regs.c
 
 clean:
-	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext test_beamer fuse_sim status_html.c schema_sql.c
+	rm -f domoctopus strenum_helper cansniff test_codec test_mbcmd test_config test_cop test_cluster test_fuse test_solar test_batplan test_batsoc test_solaracct test_trafo test_dayplan test_aircomode test_heatloss test_sky test_schema test_netwatch test_pricefetch test_fetchers test_cantext test_beamer fuse_sim status_html.c schema_sql.c
 
 # the old binary is kept as domoctopus.old for 'make restore', on the
 # very first install there is no old binary to keep

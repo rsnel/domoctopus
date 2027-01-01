@@ -163,3 +163,44 @@ CREATE TABLE IF NOT EXISTS solar_skyline_obs (
 	sso_s FLOAT NOT NULL,				-- the part of the sun beam that got through
 	PRIMARY KEY (sso_device, sso_time)
 );
+
+-- where the solar energy went, per quarter of netload (solaracct.c,
+-- SOLAR_ACCOUNTING.md): solar first to the house, then into the battery,
+-- the rest exported; the battery's loss first from its solar part, to
+-- the house from its solar part first, exported from its grid part
+-- first; pool: what it holds at the end by origin (NULL: not known yet);
+-- domoctopus fills it after netload, the first time over all of netload
+-- (DELETE FROM solar_account: all over again)
+CREATE TABLE IF NOT EXISTS solar_account (
+	sa_start BIGINT NOT NULL PRIMARY KEY,		-- netload_start
+	sa_usage DOUBLE NOT NULL,
+	sa_pv_house DOUBLE NOT NULL,
+	sa_pv_bat DOUBLE NOT NULL,
+	sa_pv_grid DOUBLE NOT NULL,			-- solar exported directly
+	sa_grid_house DOUBLE NOT NULL,
+	sa_grid_bat DOUBLE NOT NULL,
+	sa_bat_house_solar DOUBLE NOT NULL,
+	sa_bat_house_grid DOUBLE NOT NULL,
+	sa_bat_grid_solar DOUBLE NOT NULL,		-- solar exported via the battery
+	sa_bat_grid_grid DOUBLE NOT NULL,
+	sa_loss_solar DOUBLE NOT NULL,
+	sa_loss_grid DOUBLE NOT NULL,
+	sa_pool_solar DOUBLE NULL,
+	sa_pool_grid DOUBLE NULL
+);
+
+-- with the price: what the exported solar brought (sell)
+CREATE OR REPLACE VIEW v_solar_account AS
+SELECT sa_start AS start, netload_pv AS pv, sa_usage AS e_usage,
+	sa_pv_house AS pv_house, sa_pv_bat AS pv_bat, sa_pv_grid AS pv_grid,
+	sa_grid_house AS grid_house, sa_grid_bat AS grid_bat,
+	sa_bat_house_solar AS bat_house_solar, sa_bat_house_grid AS bat_house_grid,
+	sa_bat_grid_solar AS bat_grid_solar, sa_bat_grid_grid AS bat_grid_grid,
+	sa_loss_solar AS loss_solar, sa_loss_grid AS loss_grid,
+	sa_pool_solar AS pool_solar, sa_pool_grid AS pool_grid,
+	sell/100000 AS sell,
+	sa_pv_grid*sell/100000 AS pv_grid_eur,
+	sa_bat_grid_solar*sell/100000 AS bat_grid_solar_eur
+FROM solar_account
+JOIN netload ON netload_start = sa_start
+LEFT JOIN v_electricity_price ON epex_start = sa_start;
